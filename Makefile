@@ -52,11 +52,11 @@ build/test-native: tests/test_native.c src/island_native.c src/island_native.h s
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
 		$(LDFLAGS) -o "$@" tests/test_native.c src/island_native.c $$(pkg-config --libs gio-2.0) $(LDLIBS)
 
-build/test-notifications: tests/test_notifications.c src/island_notifications.c src/island_notifications.h src/island_inbox.c src/island_inbox.h src/island_native.c src/island_native.h Makefile
+build/test-notifications: tests/test_notifications.c src/island_notifications.c src/island_notifications.h src/island_inbox.c src/island_inbox.h src/island_native.c src/island_native.h src/island_focus.c src/island_focus.h Makefile
 	mkdir -p -- build
-	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-unix-2.0) \
-		$(LDFLAGS) -o "$@" tests/test_notifications.c src/island_notifications.c src/island_inbox.c src/island_native.c \
-		$$(pkg-config --libs gio-unix-2.0) $(LDLIBS)
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-unix-2.0 json-glib-1.0) \
+		$(LDFLAGS) -o "$@" tests/test_notifications.c src/island_notifications.c src/island_inbox.c src/island_native.c src/island_focus.c \
+		$$(pkg-config --libs gio-unix-2.0 json-glib-1.0) $(LDLIBS)
 
 build/test-shelf-store: tests/test_shelf_store.c src/island_shelf_store.c src/island_shelf_store.h Makefile
 	mkdir -p -- build

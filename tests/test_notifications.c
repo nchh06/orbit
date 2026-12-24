@@ -4,6 +4,7 @@
 #include <glib/gstdio.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 #define NOTIFICATIONS "org.freedesktop.Notifications"
 #define NOTIFICATIONS_PATH "/org/freedesktop/Notifications"
@@ -508,6 +509,53 @@ static void test_native_history_action(GDBusConnection *client, const char *laun
     island_notifications_free(n);
 }
 
+static void test_history_focus(GDBusConnection *client, const char *dir, const char *launch_log)
+{
+    g_autofree char *helper = g_build_filename(dir, "hyprctl", NULL);
+    g_autofree char *log = g_build_filename(dir, "focus-log", NULL);
+    g_autofree char *binary = g_file_read_link("/proc/self/exe", NULL);
+    g_autoptr(GFile) link = g_file_new_for_path(helper);
+    g_assert_true(g_file_make_symbolic_link(link, binary, NULL, NULL));
+    g_assert_true(g_file_set_contents(log, "", 0, NULL));
+    g_setenv("HYPRLAND_INSTANCE_SIGNATURE", "synthetic", TRUE);
+    g_setenv("ORBIT_TEST_FOCUS_LOG", log, TRUE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE,
+        FALSE, ISLAND_NATIVE_FREE_ONLY);
+    island_notifications_enable_center(n);
+    island_notifications_enable_fallback(n);
+
+    g_test_message("Native center: resolve the bus sender without a desktop hint");
+    NativeReply call = {0};
+    native_notify(client, "Unrelated display name", 0, FALSE, 0, &call);
+    native_wait(&call, 1);
+    guint id = native_id(&call);
+    poll_notifications(n);
+    g_assert_true(island_notifications_open(n, id));
+    expect_launches(log, 1);
+    g_test_message("Native center: expired action focuses an existing window without replay");
+    id = native_notify_fixture(client, TRUE, FALSE, 10);
+    g_usleep(50000);
+    poll_notifications(n);
+    g_assert_false(expect_history(n, 0, id, TRUE)->action);
+    g_assert_true(island_notifications_open(n, id));
+    expect_launches(log, 2);
+    g_test_message("Native center: focus an actionless notification instead of launching twice");
+    id = native_notify_fixture(client, FALSE, FALSE, 0);
+    poll_notifications(n);
+    g_assert_true(island_notifications_open(n, id));
+    expect_launches(log, 3);
+    expect_launches(launch_log, 0);
+    g_assert_true(island_notifications_open(n, id));
+    island_notifications_remove(n, id);
+    island_notifications_free(n);
+    dispatch();
+    expect_launches(log, 3);
+    g_unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
+    g_unsetenv("ORBIT_TEST_FOCUS_LOG");
+    g_assert_cmpint(g_remove(helper), ==, 0);
+    g_assert_cmpint(g_remove(log), ==, 0);
+}
+
 static void test_native_remove_replaced_history(GDBusConnection *client)
 {
     g_test_message("Native history: removing a stale row leaves its unpolled replacement actionable");
@@ -933,6 +981,7 @@ static void test_notifications(void)
     g_assert_no_error(error);
     g_assert_nonnull(service);
     test_hidden_replacement(service);
+    test_history_focus(service, dir, launch_log);
     test_native_history_action(service, launch_log);
     g_assert_true(g_file_set_contents(launch_log, "", 0, &error));
     g_assert_no_error(error);
@@ -1101,6 +1150,20 @@ static void test_notifications(void)
 int main(int argc, char **argv)
 {
     g_autofree char *helper = g_path_get_basename(argv[0]);
+    if (g_str_equal(helper, "hyprctl")) {
+        if (argc == 3 && !strcmp(argv[1], "-j") && !strcmp(argv[2], "clients")) {
+            printf("[{\"address\":\"0xabc\",\"pid\":%d,\"class\":\"Synthetic\","
+                   "\"mapped\":true,\"hidden\":false,\"workspace\":{\"id\":7}}]", (int)getppid());
+            return 0;
+        }
+        FILE *file = g_fopen(g_getenv("ORBIT_TEST_FOCUS_LOG"), "a");
+        if (!file)
+            return 1;
+        const gboolean ok = argc == 3 && !strcmp(argv[1], "dispatch") &&
+            !strcmp(argv[2], "hl.dsp.focus({window=\"address:0xabc\"})");
+        fputc(ok ? '+' : 'x', file);
+        return fclose(file) != 0;
+    }
     const gboolean sound = g_str_equal(helper, "canberra-gtk-play");
     if (sound || g_str_equal(helper, "synthetic-launch") ||
         g_str_equal(helper, "xterm") || g_str_equal(helper, "xdg-terminal-exec")) {

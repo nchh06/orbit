@@ -26,7 +26,7 @@ guint island_notifications_count(const IslandNotifications *n);
 void island_notifications_read(IslandNotifications *n, guint id);
 /* ID 0 clears history and all queued banners. */
 void island_notifications_remove(IslandNotifications *n, guint id);
-/* TRUE only when the default action was dispatched, not for an app fallback. */
+/* TRUE for a dispatched default action or a pending Native window lookup. */
 gboolean island_notifications_open(IslandNotifications *n, guint id);
 /* Consume banners without presenting them or playing sound; history remains enabled. */
 void island_notifications_suppress_banners(IslandNotifications *n, gboolean suppress);

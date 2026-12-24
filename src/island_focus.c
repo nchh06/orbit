@@ -117,3 +117,99 @@ GHashTable *island_focus_outputs(const char *monitors_json, const char *clients_
     }
     return result;
 }
+
+static gboolean safe_address(const char *address)
+{
+    if (!g_str_has_prefix(address, "0x") || !address[2])
+        return FALSE;
+    for (const char *p = address + 2; *p; ++p)
+        if (!g_ascii_isxdigit(*p))
+            return FALSE;
+    return TRUE;
+}
+
+static gboolean same_class(const char *name, const char *identity)
+{
+    return *name && identity && *identity && !g_ascii_strcasecmp(name, identity);
+}
+
+/* NULL means uncertain, "" means no match. Any match that cannot be focused
+ * still counts: launching another copy could duplicate an existing window. */
+static const char *target_for(JsonArray *windows, const char *desktop_class,
+    const char *wm_class, guint32 pid)
+{
+    const char *target = NULL;
+    for (guint i = 0; i < json_array_get_length(windows); ++i) {
+        JsonNode *item = json_array_get_element(windows, i);
+        if (!JSON_NODE_HOLDS_OBJECT(item))
+            return NULL;
+        JsonObject *client = json_node_get_object(item);
+
+        if (pid) {
+            JsonNode *client_pid = field(client, "pid", G_TYPE_INT64);
+            if (!client_pid || json_node_get_int(client_pid) <= 0 ||
+                json_node_get_int(client_pid) > G_MAXUINT32)
+                return NULL;
+            if (json_node_get_int(client_pid) != pid)
+                continue;
+        } else {
+            const char *current = text(client, "class");
+            const char *initial = text(client, "initialClass");
+            if ((!*current && !*initial) ||
+                (json_object_has_member(client, "class") && !field(client, "class", G_TYPE_STRING)) ||
+                (json_object_has_member(client, "initialClass") && !field(client, "initialClass", G_TYPE_STRING)))
+                return NULL;
+            if (!same_class(current, desktop_class) && !same_class(initial, desktop_class) &&
+                !same_class(current, wm_class) && !same_class(initial, wm_class))
+                continue;
+        }
+
+        JsonNode *mapped = field(client, "mapped", G_TYPE_BOOLEAN);
+        JsonNode *hidden = field(client, "hidden", G_TYPE_BOOLEAN);
+        const char *address = text(client, "address");
+        if (target || !mapped || !json_node_get_boolean(mapped) ||
+            !hidden || json_node_get_boolean(hidden) || !safe_address(address))
+            return NULL;
+        target = address;
+    }
+    return target ? target : "";
+}
+
+char *island_focus_target(const char *clients_json, const char *desktop_id,
+    const char *wm_class, guint32 sender_pid)
+{
+    if (!clients_json)
+        return NULL;
+    /* JSON-GLib exposes strings as NUL-terminated; a decoded NUL could hide
+     * part of an address or class from validation. Skip escaped backslashes. */
+    for (const char *p = clients_json; *p; ++p)
+        if (*p == '\\' && p[1]) {
+            if (g_str_has_prefix(p + 1, "u0000"))
+                return NULL;
+            ++p;
+        }
+
+    g_autofree char *desktop_class = g_strdup(desktop_id ? desktop_id : "");
+    gsize length = strlen(desktop_class);
+    const gsize suffix = sizeof(".desktop") - 1;
+    if (length >= suffix && !g_ascii_strcasecmp(desktop_class + length - suffix, ".desktop"))
+        desktop_class[length - suffix] = '\0';
+    gboolean have_class = *desktop_class || (wm_class && *wm_class);
+    if (!sender_pid && !have_class)
+        return NULL;
+
+    g_autoptr(JsonParser) parser = json_parser_new();
+#if JSON_CHECK_VERSION(1, 10, 0)
+    json_parser_set_strict(parser, TRUE);
+#endif
+    JsonArray *windows = read_array(parser, clients_json);
+    if (!windows)
+        return NULL;
+
+    if (sender_pid) {
+        const char *address = target_for(windows, NULL, NULL, sender_pid);
+        if (!address || *address || !have_class)
+            return g_strdup(address);
+    }
+    return g_strdup(target_for(windows, desktop_class, wm_class, 0));
+}

@@ -474,6 +474,8 @@ static GVariant *notice_dict(const Notice *notice, gboolean history)
     add_text(&dict, "body", notice->body);
     add_text(&dict, "icon", notice->icon);
     add_text(&dict, "desktop_entry", notice->desktop);
+    /* The bus assigned this unique name; never use a PID from notification hints. */
+    add_text(&dict, "sender", notice->sender);
     static const char *const action[] = { "default", "", NULL };
     g_variant_builder_add(&dict, "{sv}", "actions",
         g_variant_new_strv(notice->action ? action : NULL, notice->action ? 2 : 0));
@@ -482,6 +484,11 @@ static GVariant *notice_dict(const Notice *notice, gboolean history)
     g_variant_builder_add(&dict, "{sv}", "default_timeout",
                           g_variant_new_boolean(notice->default_timeout));
     return g_variant_builder_end(&dict);
+}
+
+GDBusConnection *island_native_connection(IslandNative *native)
+{
+    return native->connection;
 }
 
 GVariant *island_native_snapshot(IslandNative *native)

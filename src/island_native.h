@@ -13,6 +13,8 @@ IslandNative *island_native_new(void);
 /* Never queue. Replacement requires explicit consent and a verified owner. */
 gboolean island_native_acquire(IslandNative *native, IslandNativePolicy policy);
 gboolean island_native_owned(IslandNative *native);
+/* Borrowed connection for resolving a notification's original sender. */
+GDBusConnection *island_native_connection(IslandNative *native);
 void island_native_free(IslandNative *native);
 
 /* Full, nonfloating aa{sv} reference, ordered oldest first. */

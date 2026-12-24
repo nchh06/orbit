@@ -1,5 +1,6 @@
 #include "island_notifications.h"
 #include "island_native.h"
+#include "island_focus.h"
 #include <gio/gdesktopappinfo.h>
 #include <gio/gio.h>
 #include <string.h>
@@ -53,6 +54,10 @@ struct FallbackClick {
     char *owner;
     gboolean expired;
     guint id;
+    guint32 pid;
+    char *hyprctl;
+    GSubprocess *query;
+    guint timeout;
 };
 
 static void message_clear(IslandMessage *message)
@@ -137,13 +142,17 @@ static char *desktop_id(GVariant *dict)
     return has_suffix ? g_strdup(raw) : g_strconcat(raw, ".desktop", NULL);
 }
 
-/* Keep action availability, an identity fingerprint and (opt-in) the exact desktop ID. */
+/* The last two fields are used only on explicit fallback-enabled clicks. */
 static GVariant *active_metadata(GVariant *dict, gboolean fallback)
 {
     g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(dict);
     g_autofree char *fingerprint = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
     g_autofree char *desktop = fallback ? desktop_id(dict) : NULL;
-    return g_variant_new("(bss)", has_default(dict), fingerprint, desktop ? desktop : "");
+    const char *sender = NULL;
+    if (fallback)
+        g_variant_lookup(dict, "sender", "&s", &sender);
+    return g_variant_new("(bsss)", has_default(dict), fingerprint, desktop ? desktop : "",
+                         sender ? sender : "");
 }
 
 static gboolean pending_id(const IslandNotifications *n, guint id)
@@ -170,7 +179,7 @@ static gboolean same_identity(GVariant *a, GVariant *b)
 static GVariant *active_snapshot(IslandNotifications *n)
 {
     GVariantBuilder builder;
-    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{u(bss)}"));
+    g_variant_builder_init(&builder, G_VARIANT_TYPE("a{u(bsss)}"));
     GVariantIter iter;
     g_variant_iter_init(&iter, n->snapshot);
     GVariant *dict;
@@ -178,7 +187,7 @@ static GVariant *active_snapshot(IslandNotifications *n)
         g_autoptr(GVariant) entry = dict;
         guint id;
         if (g_variant_lookup(entry, "id", "u", &id) && id)
-            g_variant_builder_add(&builder, "{u@(bss)}", id, active_metadata(entry, pending_id(n, id)));
+            g_variant_builder_add(&builder, "{u@(bsss)}", id, active_metadata(entry, pending_id(n, id)));
     }
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -191,7 +200,7 @@ static GVariant *active_find(GVariant *active, guint id)
     g_variant_iter_init(&iter, active);
     GVariant *metadata;
     guint candidate;
-    while (g_variant_iter_next(&iter, "{u@(bss)}", &candidate, &metadata)) {
+    while (g_variant_iter_next(&iter, "{u@(bsss)}", &candidate, &metadata)) {
         if (candidate == id)
             return metadata;
         g_variant_unref(metadata);
@@ -321,6 +330,8 @@ static gboolean fallback_matches(FallbackClick *click, GVariant *snapshot)
 static void cancel_fallback(IslandNotifications *n, guint id)
 {
     if (n->click && (!id || n->click->id == id)) {
+        if (n->click->query)
+            g_subprocess_force_exit(n->click->query);
         g_cancellable_cancel(n->click->cancel);
         n->click = NULL;
     }
@@ -674,8 +685,97 @@ static void fallback_free(FallbackClick *click)
     g_object_unref(click->cancel);
     g_variant_unref(click->identity);
     g_free(click->owner);
+    g_clear_handle_id(&click->timeout, g_source_remove);
+    g_clear_object(&click->query);
+    g_free(click->hyprctl);
     g_free(click);
     g_rc_box_release_full(n, destroy);
+}
+
+static gboolean focus_timeout(gpointer data)
+{
+    FallbackClick *click = data;
+    click->timeout = 0;
+    if (click->n->click == click)
+        cancel_fallback(click->n, click->id);
+    return G_SOURCE_REMOVE;
+}
+
+static void clients_received(GObject *source, GAsyncResult *result, gpointer data)
+{
+    FallbackClick *click = data;
+    IslandNotifications *n = click->n;
+    g_autofree char *json = NULL;
+    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &json, NULL, NULL) &&
+        g_subprocess_get_successful(click->query) && n->click == click &&
+        island_native_owned(n->native) && history_find(n, click->id)) {
+        g_autoptr(GVariant) latest = island_native_snapshot(n->native);
+        if (fallback_matches(click, latest)) {
+            const char *desktop;
+            gboolean action;
+            g_variant_get(click->identity, "(b&s&s&s)", &action, NULL, &desktop, NULL);
+            g_autoptr(GDesktopAppInfo) app = *desktop ? g_desktop_app_info_new(desktop) : NULL;
+            const char *wm = app ? g_desktop_app_info_get_startup_wm_class(app) : NULL;
+            g_autofree char *address = island_focus_target(json, desktop, wm, click->pid);
+            if (address && *address) {
+                g_autofree char *selector =
+                    g_strdup_printf("hl.dsp.focus({window=\"address:%s\"})", address);
+                g_autoptr(GSubprocess) command = g_subprocess_new(
+                    G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+                    NULL, click->hyprctl, "dispatch", selector, NULL);
+            } else if (address && !action && app) {
+                /* Never launch a duplicate for ambiguous windows or replay a lost action. */
+                launch_desktop(click->identity);
+            }
+        }
+    }
+    fallback_free(click);
+}
+
+static void sender_resolved(GObject *source, GAsyncResult *result, gpointer data)
+{
+    FallbackClick *click = data;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(
+        G_DBUS_CONNECTION(source), result, NULL);
+    if (reply)
+        g_variant_get(reply, "(u)", &click->pid);
+    if (click->n->click == click)
+        click->query = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL, click->hyprctl, "-j", "clients", NULL);
+    if (!click->query) {
+        fallback_free(click);
+        return;
+    }
+    click->timeout = g_timeout_add(1000, focus_timeout, click);
+    g_subprocess_communicate_utf8_async(click->query, NULL, click->cancel, clients_received, click);
+}
+
+static gboolean focus_history_window(IslandNotifications *n, const HistoryEntry *entry)
+{
+    if (!n->native || !entry->identity || n->dnd || !g_getenv("HYPRLAND_INSTANCE_SIGNATURE"))
+        return FALSE;
+    const char *sender;
+    g_variant_get_child(entry->identity, 3, "&s", &sender);
+    if (!g_dbus_is_unique_name(sender))
+        return FALSE;
+    g_autofree char *helper = g_find_program_in_path("hyprctl");
+    if (!helper)
+        return FALSE;
+    /* A non-resident default action can close the notice synchronously. */
+    const guint id = entry->message.id;
+    FallbackClick *click = g_new0(FallbackClick, 1);
+    click->n = g_rc_box_acquire(n);
+    click->id = id;
+    click->expired = !island_native_arrival_revision(n->native, id);
+    click->identity = g_variant_ref(entry->identity);
+    click->cancel = g_cancellable_new();
+    click->hyprctl = g_steal_pointer(&helper);
+    n->click = click;
+    g_dbus_connection_call(island_native_connection(n->native), "org.freedesktop.DBus",
+        "/org/freedesktop/DBus", "org.freedesktop.DBus", "GetConnectionUnixProcessID",
+        g_variant_new("(s)", sender), G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NO_AUTO_START,
+        500, click->cancel, sender_resolved, click);
+    return TRUE;
 }
 
 static void fallback_received(GObject *object, GAsyncResult *result, gpointer data)
@@ -699,7 +799,7 @@ static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, 
         return;
     gboolean action;
     const char *desktop;
-    g_variant_get(identity, "(b&s&s)", &action, NULL, &desktop);
+    g_variant_get(identity, "(b&s&s&s)", &action, NULL, &desktop, NULL);
     /* A lost action is not permission to launch a new app window. */
     if (!*desktop || action)
         return;
@@ -738,10 +838,13 @@ gboolean island_notifications_open(IslandNotifications *n, guint id)
         return FALSE;
     HistoryEntry *entry = link->data;
     entry->unread = FALSE;
+    cancel_fallback(n, 0);
     gboolean dispatched = FALSE;
     if (entry->active && entry->message.action)
         dispatched = invoke_default(n, id);
-    else if (n->fallback)
+    if (n->fallback && focus_history_window(n, entry))
+        dispatched = TRUE;
+    else if (n->fallback && !dispatched)
         fallback_open(n, id, entry->identity, !entry->active);
     island_inbox_remove(n->inbox, id);
     if (n->native)
