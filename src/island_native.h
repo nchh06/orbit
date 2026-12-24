@@ -6,9 +6,8 @@ typedef struct IslandNative IslandNative;
 
 /* Use from the thread that owns the thread-default GMainContext at creation. */
 IslandNative *island_native_new(void);
+/* Claim only an unowned name; never queue or replace another daemon. */
 gboolean island_native_acquire(IslandNative *native);
-/* Explicit managed opt-in only. Never queues or asks to replace an unverified owner. */
-gboolean island_native_handoff(IslandNative *native);
 gboolean island_native_owned(IslandNative *native);
 void island_native_free(IslandNative *native);
 

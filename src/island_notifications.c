@@ -21,44 +21,38 @@ typedef struct {
     guint64 revision;
 } NativeArrival;
 
-typedef struct {
-    guint64 revision;
-    gboolean hidden;
-} MirrorPending;
-
 typedef struct FallbackClick FallbackClick;
 
 struct IslandNotifications {
     GDBusProxy *proxy;
     IslandNative *native;
     char *(*activation_provider)(void);
-    gboolean managed, silent, dnd, banners_suppressed;
+    gboolean silent, dnd, banners_suppressed;
     guint64 native_revision, presented_revision, suppressed_revision;
     guint sounded;
     gint64 sound_after;
     GCancellable *cancel;
-    GSubprocess *status;
     IslandInbox *inbox;
     char *owner, *allow, *block;
     gboolean hide, fetching, discard, center, fallback;
     gboolean mirror_boundary, fetch_suppressed, snapshot_suppressed;
-    GHashTable *mirror_pending;
+    gboolean mirror_ready, mirror_unsupported;
+    GHashTable *mirror_hidden;
     GVariant *snapshot, *active, *presented;
     FallbackClick *click;
     GQueue history, arrivals;
-    guint64 pending_revision, checking_revision, verified_revision, captured_revision;
-    gint64 next_poll, checked_at;
-    guint verified, checking, timeout, presented_id;
+    guint64 pending_revision, captured_revision;
+    gint64 next_poll;
+    guint presented_id;
 };
 
 struct FallbackClick {
     IslandNotifications *n;
     GVariant *identity;
-    GSubprocess *status;
     GCancellable *cancel;
     char *owner;
     gboolean expired;
-    guint id, timeout;
+    guint id;
 };
 
 static void message_clear(IslandMessage *message)
@@ -306,9 +300,8 @@ static void native_capture_history(IslandNotifications *n)
     if (g_queue_is_empty(&n->arrivals))
         return;
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
-    const NativeArrival *first;
-    while ((first = g_queue_peek_head(&n->arrivals)) && first->revision <= n->verified_revision) {
-        NativeArrival *arrival = g_queue_pop_head(&n->arrivals);
+    NativeArrival *arrival;
+    while ((arrival = g_queue_pop_head(&n->arrivals))) {
         gboolean active = island_native_arrival_revision(n->native, arrival->message->id) ==
                           arrival->revision;
         history_store(n, arrival->message, arrival->identity, active, now);
@@ -329,8 +322,6 @@ static void cancel_fallback(IslandNotifications *n, guint id)
 {
     if (n->click && (!id || n->click->id == id)) {
         g_cancellable_cancel(n->click->cancel);
-        if (n->click->status)
-            g_subprocess_force_exit(n->click->status);
         n->click = NULL;
     }
 }
@@ -361,26 +352,21 @@ static void update_inbox(IslandNotifications *n)
         }
     }
     if (!n->native) {
-        GHashTable *pending = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+        GHashTable *hidden = g_hash_table_new(g_direct_hash, g_direct_equal);
         const IslandMessage *message;
         for (guint i = 0; (message = island_inbox_at(n->inbox, i)); i++) {
             gpointer key = GUINT_TO_POINTER(message->id);
-            const MirrorPending *old = g_hash_table_lookup(n->mirror_pending, key);
             g_autoptr(GVariant) previous = active_find(n->active, message->id);
             g_autoptr(GVariant) current = active_find(active, message->id);
-            MirrorPending *item = g_new0(MirrorPending, 1);
-            if (old && same_identity(previous, current))
-                *item = *old;
-            else {
-                /* New/changed pending content needs its own successful DND check. */
-                item->revision = ++n->pending_revision;
-            }
-            if (n->banners_suppressed || n->snapshot_suppressed)
-                item->hidden = TRUE;
-            g_hash_table_insert(pending, key, item);
+            const gboolean unchanged = same_identity(previous, current);
+            if (!unchanged)
+                ++n->pending_revision;
+            if (n->banners_suppressed || n->snapshot_suppressed ||
+                (unchanged && g_hash_table_contains(n->mirror_hidden, key)))
+                g_hash_table_add(hidden, key);
         }
-        g_hash_table_unref(n->mirror_pending);
-        n->mirror_pending = pending;
+        g_hash_table_unref(n->mirror_hidden);
+        n->mirror_hidden = hidden;
     }
     g_clear_pointer(&n->active, g_variant_unref);
     n->active = active;
@@ -398,16 +384,12 @@ void island_notifications_free(IslandNotifications *n)
         return;
     cancel_fallback(n, 0);
     g_cancellable_cancel(n->cancel);
-    g_clear_handle_id(&n->timeout, g_source_remove);
-    if (n->status)
-        g_subprocess_force_exit(n->status);
-    g_clear_object(&n->status);
     g_clear_object(&n->proxy);
     g_clear_pointer(&n->native, island_native_free);
     g_clear_pointer(&n->snapshot, g_variant_unref);
     g_clear_pointer(&n->active, g_variant_unref);
     g_clear_pointer(&n->presented, g_variant_unref);
-    g_clear_pointer(&n->mirror_pending, g_hash_table_unref);
+    g_clear_pointer(&n->mirror_hidden, g_hash_table_unref);
     g_queue_clear_full(&n->history, history_free);
     native_pending_remove(n, 0);
     island_inbox_free(n->inbox);
@@ -431,21 +413,20 @@ static IslandNotifications *new_inbox(const char *allow, const char *block, gboo
 }
 
 IslandNotifications *island_notifications_native(const char *allow, const char *block,
-    gboolean hide, int seconds, gboolean managed, gboolean silent, gboolean dnd)
+    gboolean hide, int seconds, gboolean silent, gboolean dnd)
 {
     IslandNative *native = island_native_new();
     if (!native)
         return NULL;
     island_native_configure(native, hide || dnd, seconds);
     IslandNotifications *n = new_inbox(allow, block, hide, native);
-    n->managed = managed;
     n->silent = silent;
     n->dnd = dnd;
     /* Prime the empty baseline before accepting the first Notify. */
     n->snapshot = island_native_snapshot(native);
     update_inbox(n);
     n->native_revision = island_native_revision(native);
-    if (!(managed ? island_native_handoff(native) : island_native_acquire(native))) {
+    if (!island_native_acquire(native)) {
         island_notifications_free(n);
         return NULL;
     }
@@ -463,7 +444,7 @@ IslandNotifications *island_notifications_new(const char *allow, const char *blo
     IslandNotifications *n = new_inbox(allow, block, hide, NULL);
     n->proxy = proxy;
     n->owner = g_dbus_proxy_get_name_owner(proxy);
-    n->mirror_pending = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
+    n->mirror_hidden = g_hash_table_new(g_direct_hash, g_direct_equal);
     return n;
 }
 
@@ -538,9 +519,7 @@ static gboolean banner_hidden(const IslandNotifications *n, const IslandMessage 
         return TRUE;
     if (n->native)
         return message->revision <= n->suppressed_revision;
-    const MirrorPending *pending = g_hash_table_lookup(n->mirror_pending,
-                                                       GUINT_TO_POINTER(message->id));
-    return pending && pending->hidden;
+    return g_hash_table_contains(n->mirror_hidden, GUINT_TO_POINTER(message->id));
 }
 
 static const IslandMessage *banner_head(const IslandNotifications *n)
@@ -561,8 +540,7 @@ static void native_sync_queue(IslandNotifications *n)
     for (guint i = 0; (message = island_inbox_at(n->inbox, i)); i++)
         if (message->default_timeout && !banner_hidden(n, message))
             ids[count++] = message->id;
-    /* A replacement can be waiting for DND after its original banner was
-     * dismissed. Hold its default action independently of the banner queue. */
+    /* Pending history replacements may no longer have a queued banner. */
     for (GList *link = n->arrivals.head; link; link = link->next) {
         const NativeArrival *arrival = link->data;
         message = arrival->message;
@@ -597,9 +575,6 @@ void island_notifications_remove(IslandNotifications *n, guint id)
         }
     } else
         update_inbox(n);
-    const IslandMessage *head = island_inbox_peek(n->inbox);
-    if (!n->native && (!id || (head && head->id == id)))
-        n->checking = n->verified = 0;
     if (!id) {
         g_queue_clear_full(&n->history, history_free);
         island_inbox_clear(n->inbox);
@@ -631,7 +606,7 @@ static gboolean invoke_default(IslandNotifications *n, guint id)
         return FALSE;
     }
     g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
-    if (!owner || g_strcmp0(owner, n->owner))
+    if (!n->mirror_ready || !owner || g_strcmp0(owner, n->owner))
         return FALSE;
     if (n->snapshot) {
         g_autoptr(GVariant) latest = snapshot_find(n->snapshot, id);
@@ -696,21 +671,11 @@ static void fallback_free(FallbackClick *click)
     IslandNotifications *n = click->n;
     if (n->click == click)
         n->click = NULL;
-    g_clear_handle_id(&click->timeout, g_source_remove);
-    g_clear_object(&click->status);
     g_object_unref(click->cancel);
     g_variant_unref(click->identity);
     g_free(click->owner);
     g_free(click);
     g_rc_box_release_full(n, destroy);
-}
-
-static gboolean fallback_timeout(gpointer data)
-{
-    FallbackClick *click = data;
-    click->timeout = 0;
-    g_subprocess_force_exit(click->status);
-    return G_SOURCE_REMOVE;
 }
 
 static void fallback_received(GObject *object, GAsyncResult *result, gpointer data)
@@ -728,30 +693,6 @@ static void fallback_received(GObject *object, GAsyncResult *result, gpointer da
     fallback_free(click);
 }
 
-static void fallback_checked(GObject *object, GAsyncResult *result, gpointer data)
-{
-    FallbackClick *click = data;
-    IslandNotifications *n = click->n;
-    g_autofree char *out = NULL;
-    gboolean ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result, &out, NULL, NULL);
-    g_clear_handle_id(&click->timeout, g_source_remove);
-    ok = ok && g_subprocess_get_successful(click->status) && out &&
-         g_str_equal(g_strstrip(out), "off");
-    g_clear_object(&click->status);
-    if (ok && n->click == click && n->native) {
-        g_autoptr(GVariant) latest = island_native_snapshot(n->native);
-        if (fallback_matches(click, latest))
-            launch_desktop(click->identity);
-        fallback_free(click);
-    } else if (ok && n->click == click) {
-        g_dbus_connection_call(g_dbus_proxy_get_connection(n->proxy), click->owner, OBJECT_PATH,
-            NOTIFICATIONS, "GetNotifications", NULL, G_VARIANT_TYPE("(aa{sv})"),
-            G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, click->cancel, fallback_received, click);
-    } else {
-        fallback_free(click);
-    }
-}
-
 static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, gboolean expired)
 {
     if (!identity)
@@ -762,15 +703,15 @@ static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, 
     /* A lost action is not permission to launch a new app window. */
     if (!*desktop || action)
         return;
-    if (n->native && !n->managed) {
+    if (n->native) {
         FallbackClick probe = { .id = id, .identity = identity, .expired = expired };
         g_autoptr(GVariant) latest = island_native_snapshot(n->native);
         if (!n->dnd && fallback_matches(&probe, latest))
             launch_desktop(identity);
         return;
     }
-    g_autofree char *owner = n->native ? NULL : g_dbus_proxy_get_name_owner(n->proxy);
-    if (n->dnd || (!n->native && (!owner || g_strcmp0(owner, n->owner))))
+    g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
+    if (!n->mirror_ready || !owner || g_strcmp0(owner, n->owner))
         return;
     FallbackClick probe = { .id = id, .identity = identity, .expired = expired };
     g_autoptr(GVariant) current = active_find(n->active, id);
@@ -778,20 +719,16 @@ static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, 
         (n->snapshot && !fallback_matches(&probe, n->snapshot)))
         return;
     cancel_fallback(n, 0);
-    GSubprocess *status = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-        NULL, "noctalia", "msg", "notification-dnd-status", NULL);
-    if (!status)
-        return;
     FallbackClick *click = g_new(FallbackClick, 1);
     *click = probe;
     click->identity = g_variant_ref(identity);
     click->owner = g_steal_pointer(&owner);
     click->n = g_rc_box_acquire(n);
-    click->status = status;
     click->cancel = g_cancellable_new();
     n->click = click;
-    click->timeout = g_timeout_add(1000, fallback_timeout, click);
-    g_subprocess_communicate_utf8_async(status, NULL, click->cancel, fallback_checked, click);
+    g_dbus_connection_call(g_dbus_proxy_get_connection(n->proxy), click->owner, OBJECT_PATH,
+        NOTIFICATIONS, "GetNotifications", NULL, G_VARIANT_TYPE("(aa{sv})"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, click->cancel, fallback_received, click);
 }
 
 gboolean island_notifications_open(IslandNotifications *n, guint id)
@@ -806,9 +743,6 @@ gboolean island_notifications_open(IslandNotifications *n, guint id)
         dispatched = invoke_default(n, id);
     else if (n->fallback)
         fallback_open(n, id, entry->identity, !entry->active);
-    const IslandMessage *head = island_inbox_peek(n->inbox);
-    if (!n->native && head && head->id == id)
-        n->checking = n->verified = 0;
     island_inbox_remove(n->inbox, id);
     if (n->native)
         native_sync_queue(n);
@@ -818,7 +752,8 @@ gboolean island_notifications_open(IslandNotifications *n, guint id)
 static void received(GObject *object, GAsyncResult *result, gpointer data)
 {
     IslandNotifications *n = data;
-    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(object), result, NULL);
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(object), result, &error);
     if (!g_cancellable_is_cancelled(n->cancel)) {
         n->fetching = FALSE;
         if (n->discard)
@@ -826,54 +761,24 @@ static void received(GObject *object, GAsyncResult *result, gpointer data)
         else if (reply) {
             n->snapshot = g_variant_get_child_value(reply, 0);
             n->snapshot_suppressed = n->fetch_suppressed;
+            n->mirror_ready = TRUE;
         } else {
+            /* A standard daemon need not implement this extension. Do not
+             * probe again until the bus name moves to a different owner. */
+            n->mirror_unsupported =
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD) ||
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_INTERFACE) ||
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_OBJECT) ||
+                g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_INVALID_ARGS) ||
+                g_error_matches(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT);
             /* Retry the boundary read before re-enabling mirror banners. */
             n->mirror_boundary |= n->fetch_suppressed;
             n->next_poll = g_get_monotonic_time() + 5 * G_USEC_PER_SEC;
-            n->verified = 0;
+            n->mirror_ready = FALSE;
             cancel_fallback(n, 0);
         }
     }
     g_rc_box_release_full(n, destroy);
-}
-
-static gboolean status_timeout(gpointer data)
-{
-    IslandNotifications *n = data;
-    n->timeout = 0;
-    g_subprocess_force_exit(n->status);
-    return G_SOURCE_REMOVE;
-}
-
-static void checked(GObject *object, GAsyncResult *result, gpointer data)
-{
-    IslandNotifications *n = data;
-    g_autofree char *out = NULL;
-    gboolean ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(object), result, &out, NULL, NULL);
-    if (!g_cancellable_is_cancelled(n->cancel)) {
-        g_clear_handle_id(&n->timeout, g_source_remove);
-        n->verified = ok && g_subprocess_get_successful(n->status) && out &&
-            g_str_equal(g_strstrip(out), "off") ? n->checking : 0;
-        n->verified_revision = n->checking_revision;
-        n->checked_at = g_get_monotonic_time();
-        g_clear_object(&n->status);
-    }
-    g_rc_box_release_full(n, destroy);
-}
-
-static gboolean check_dnd(IslandNotifications *n, guint key, guint64 revision)
-{
-    n->checking = key;
-    n->checking_revision = revision;
-    n->status = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-        NULL, "noctalia", "msg", "notification-dnd-status", NULL);
-    if (!n->status) {
-        n->checking = n->verified = 0;
-        return FALSE;
-    }
-    n->timeout = g_timeout_add(1000, status_timeout, n);
-    g_subprocess_communicate_utf8_async(n->status, NULL, n->cancel, checked, g_rc_box_acquire(n));
-    return TRUE;
 }
 
 static void poll_mirror(IslandNotifications *n, gint64 now)
@@ -886,7 +791,7 @@ static void poll_mirror(IslandNotifications *n, gint64 now)
         n->discard = n->fetching;
         island_inbox_free(n->inbox);
         n->inbox = island_inbox_new(n->allow, n->block, n->hide);
-        g_hash_table_remove_all(n->mirror_pending);
+        g_hash_table_remove_all(n->mirror_hidden);
         g_clear_pointer(&n->snapshot, g_variant_unref);
         g_clear_pointer(&n->active, g_variant_unref);
         for (GList *link = n->history.head; link; link = link->next) {
@@ -894,13 +799,13 @@ static void poll_mirror(IslandNotifications *n, gint64 now)
             entry->active = entry->message.action = FALSE;
             g_clear_pointer(&entry->identity, g_variant_unref);
         }
-        n->verified = n->checking = 0;
+        n->mirror_ready = n->mirror_unsupported = FALSE;
         n->next_poll = 0;
     }
-    if (!n->owner)
+    if (!n->owner || n->mirror_unsupported)
         return;
     update_inbox(n);
-    /* Noctalia 5.8 exposes the active list but no arrival signal. Do not fetch daemon history. */
+    /* The extension exposes the active list only. Do not fetch daemon history. */
     if (!n->fetching && now >= n->next_poll) {
         n->fetching = TRUE;
         n->fetch_suppressed = n->banners_suppressed || n->mirror_boundary;
@@ -928,11 +833,9 @@ void island_notifications_suppress_banners(IslandNotifications *n, gboolean supp
     } else if (suppress) {
         n->banners_suppressed = TRUE;
         n->snapshot_suppressed = n->fetch_suppressed = TRUE;
-        GHashTableIter iter;
-        gpointer value;
-        g_hash_table_iter_init(&iter, n->mirror_pending);
-        while (g_hash_table_iter_next(&iter, NULL, &value))
-            ((MirrorPending *)value)->hidden = TRUE;
+        const IslandMessage *message;
+        for (guint i = 0; (message = island_inbox_at(n->inbox, i)); i++)
+            g_hash_table_add(n->mirror_hidden, GUINT_TO_POINTER(message->id));
     } else {
         /* Mirror has no arrival signals; a boundary snapshot accounts for notices
          * received since the last poll, even if its reply arrives after resume. */
@@ -971,80 +874,17 @@ static void sound_once(IslandNotifications *n, const IslandMessage *head, gint64
         NULL, "canberra-gtk-play", "-i", "message-new-instant", NULL);
 }
 
-static gboolean native_verified(IslandNotifications *n, guint id, gint64 now)
-{
-    const guint64 revision = island_native_arrival_revision(n->native, id);
-    return revision && n->verified && revision <= n->verified_revision &&
-           now - n->checked_at < 1500000;
-}
-
 static const IslandMessage *native_banner(IslandNotifications *n, gint64 now)
 {
     if (!island_native_owned(n->native) || n->dnd)
         return NULL;
     poll_native(n);
-    if (!n->status && n->checking && !n->verified)
-        goto discard;
+    native_capture_history(n);
+    native_sync_queue(n);
     const IslandMessage *head = banner_head(n);
-    const NativeArrival *latest = g_queue_peek_tail(&n->arrivals);
-    if (!n->managed) {
-        n->verified = TRUE;
-        n->verified_revision = n->native_revision;
-        n->checked_at = now;
-    } else if (!n->status && (head || latest) &&
-               (!n->verified || now - n->checked_at >= G_USEC_PER_SEC ||
-                (head && !native_verified(n, head->id, now)) ||
-                (latest && latest->revision > n->verified_revision))) {
-        /* Verify only arrivals that already existed when the check started.
-         * New arrivals at the tail cannot invalidate a checked head. */
-        if (!check_dnd(n, TRUE, n->native_revision))
-            goto discard;
-    }
-    if (n->verified && now - n->checked_at < 1500000)
-        native_capture_history(n);
-    native_sync_queue(n);
-    if (!head || !native_verified(n, head->id, now))
-        return NULL;
-    sound_once(n, head, now);
+    if (head)
+        sound_once(n, head, now);
     return head;
-
-discard:
-    /* Later arrivals still need their own DND check. */
-    for (guint i = 0; ; ) {
-        const IslandMessage *pending = island_inbox_at(n->inbox, i);
-        if (!pending)
-            break;
-        if (pending->revision <= n->checking_revision)
-            island_inbox_remove(n->inbox, pending->id);
-        else
-            ++i;
-    }
-    while (!g_queue_is_empty(&n->arrivals)) {
-        const NativeArrival *arrival = g_queue_peek_head(&n->arrivals);
-        if (arrival->revision > n->checking_revision)
-            break;
-        arrival_free(g_queue_pop_head(&n->arrivals));
-    }
-    n->checking = 0;
-    native_sync_queue(n);
-    return NULL;
-}
-
-static void mirror_discard_checked(IslandNotifications *n)
-{
-    for (guint i = 0; ; ) {
-        const IslandMessage *message = island_inbox_at(n->inbox, i);
-        if (!message)
-            break;
-        gpointer key = GUINT_TO_POINTER(message->id);
-        const MirrorPending *pending = g_hash_table_lookup(n->mirror_pending, key);
-        if (pending && pending->revision <= n->checking_revision) {
-            g_hash_table_remove(n->mirror_pending, key);
-            island_inbox_remove(n->inbox, message->id);
-        } else
-            ++i;
-    }
-    n->checking = 0;
 }
 
 const IslandMessage *island_notifications_poll(IslandNotifications *n, gint64 now)
@@ -1061,43 +901,22 @@ const IslandMessage *island_notifications_poll(IslandNotifications *n, gint64 no
         }
         return head;
     }
-    /* Apply a negative result before importing a newer mirror snapshot. */
-    if (!n->status && n->checking && !n->verified)
-        mirror_discard_checked(n);
     poll_mirror(n, now);
-    if (!n->owner)
-        return NULL;
-    const IslandMessage *banner = banner_head(n);
-    const IslandMessage *head = banner;
-    if (!head && n->center && n->captured_revision != n->pending_revision)
-        head = island_inbox_peek(n->inbox);
-    if (!head) {
-        n->checking = n->verified = 0;
-        return NULL;
-    }
-    const gboolean verified_batch = n->verified_revision == n->pending_revision;
-    if (!n->status && (n->verified != head->id || !verified_batch ||
-                       now - n->checked_at >= G_USEC_PER_SEC)) {
-        if (!check_dnd(n, head->id, n->pending_revision)) {
-            mirror_discard_checked(n);
-            return NULL;
-        }
-    }
-    if (n->verified != head->id || n->verified_revision != n->pending_revision ||
-        now - n->checked_at >= 1500000)
+    if (!n->mirror_ready)
         return NULL;
     if (n->center && n->captured_revision != n->pending_revision)
         history_capture(n);
+    const IslandMessage *banner = banner_head(n);
     if (banner && n->fallback) {
-        n->presented_id = head->id;
-        n->presented = active_find(n->active, head->id);
+        n->presented_id = banner->id;
+        n->presented = active_find(n->active, banner->id);
     }
     return banner;
 }
 
 static void finish_banner(IslandNotifications *n, guint id, gboolean invoke, gboolean expired)
 {
-    if (!n)
+    if (!n || (!n->native && !n->mirror_ready))
         return;
     const IslandMessage *head = banner_head(n);
     if (!head || head->id != id)
@@ -1110,14 +929,10 @@ static void finish_banner(IslandNotifications *n, guint id, gboolean invoke, gbo
             return;
     }
     if (invoke) {
-        const gint64 now = g_get_monotonic_time();
-        const gboolean verified = n->native ? native_verified(n, id, now) : n->verified == id;
         island_notifications_read(n, id);
-        if (head->action && verified)
+        if (head->action)
             invoke_default(n, id);
-        else if (n->fallback && n->presented_id == id && verified &&
-                 (n->native || n->verified_revision == n->pending_revision) &&
-                 now - n->checked_at < 1500000)
+        else if (n->fallback && n->presented_id == id)
             fallback_open(n, id, n->presented, FALSE);
     }
     if (n->native && !invoke && (!expired || head->default_timeout)) {
@@ -1128,8 +943,6 @@ static void finish_banner(IslandNotifications *n, guint id, gboolean invoke, gbo
         if (!entry || !entry->active || !entry->message.action)
             island_native_close(n->native, id, expired ? 1 : 2);
     }
-    if (!n->native)
-        n->checking = n->verified = 0;
     island_inbox_remove(n->inbox, id);
     if (n->native)
         native_sync_queue(n);

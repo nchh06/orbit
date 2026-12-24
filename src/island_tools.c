@@ -11,7 +11,7 @@ const IslandQuick *island_tools_init(IslandTools *t, GtkWidget *area,
     t->default_video_mic = q->video_mic;
     for (int i = 0; i < METRIC_COUNT; i++)
         q->values[i] = -1;
-    for (guint i = 0; i < 4; i++)
+    for (guint i = 0; i < 3; i++)
         q->state[i] = -1;
     for (guint i = 5; i < 10; i++)
         q->enabled[i] = history;
@@ -89,7 +89,7 @@ static gboolean initial_snapshot(gpointer data)
 void island_tools_open(IslandTools *t)
 {
     guint mask = 0;
-    for (guint i = 0; i < 4; i++)
+    for (guint i = 0; i < 3; i++)
         if (t->view.enabled[i])
             mask |= 1u << i;
     guint metrics = t->view.metrics;
@@ -376,7 +376,10 @@ void island_tools_action(IslandTools *t, int action)
     if (action < 0 || action >= (int)G_N_ELEMENTS(q->enabled) || !q->enabled[action])
         return;
     q->status = NULL;
-    if (action < 4) {
+    if (action == 3) {
+        /* Orbit DND belongs to the session, not the system device controls. */
+        q->state[3] = !q->state[3];
+    } else if (action < 3) {
         if (q->state[action] < 0 || !t->controls)
             q->status = "Chưa có trạng thái thiết bị";
         else {

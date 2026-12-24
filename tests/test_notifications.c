@@ -2,6 +2,8 @@
 
 #include <gio/gio.h>
 #include <glib/gstdio.h>
+#include <stdio.h>
+#include <string.h>
 
 #define NOTIFICATIONS "org.freedesktop.Notifications"
 #define NOTIFICATIONS_PATH "/org/freedesktop/Notifications"
@@ -31,7 +33,7 @@ typedef struct {
     guint visible_count, list_calls, invoke_calls, invoked_id;
     char *invoked_key;
     const char *desktop;
-    gboolean replacement, no_default;
+    gboolean replacement, no_default, unsupported;
 } MockNotifications;
 
 static guint message_id(guint index)
@@ -50,6 +52,12 @@ static void method_call(GDBusConnection *connection, const char *sender,
     (void)interface;
     MockNotifications *mock = data;
     if (g_str_equal(method, "GetNotifications")) {
+        mock->list_calls++;
+        if (mock->unsupported) {
+            g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR,
+                G_DBUS_ERROR_UNKNOWN_METHOD, "This daemon has no active-list extension");
+            return;
+        }
         GVariantBuilder list;
         g_variant_builder_init(&list, G_VARIANT_TYPE("aa{sv}"));
         for (guint i = 0; i < mock->visible_count; i++) {
@@ -73,7 +81,6 @@ static void method_call(GDBusConnection *connection, const char *sender,
                                        replaced || mock->no_default ? "alternate" : "default", "Open" }, 2));
             g_variant_builder_add_value(&list, g_variant_builder_end(&entry));
         }
-        mock->list_calls++;
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(aa{sv})", &list));
     } else {
         g_assert_cmpstr(method, ==, "InvokeAction");
@@ -88,6 +95,17 @@ static void dispatch(void)
 {
     while (g_main_context_iteration(NULL, FALSE))
         ;
+}
+
+static void expect_invocations(const MockNotifications *mock, guint count)
+{
+    const gint64 deadline = g_get_monotonic_time() + WAIT_LIMIT;
+    while (mock->invoke_calls < count && g_get_monotonic_time() < deadline) {
+        dispatch();
+        if (mock->invoke_calls < count)
+            g_usleep(1000);
+    }
+    g_assert_cmpuint(mock->invoke_calls, ==, count);
 }
 
 static const IslandMessage *poll_notifications(IslandNotifications *notifications)
@@ -158,13 +176,6 @@ static const IslandMessage *expect_history(IslandNotifications *notifications, g
     return message;
 }
 
-static void set_dnd(const char *status_path, gboolean enabled)
-{
-    g_autoptr(GError) error = NULL;
-    g_assert_true(g_file_set_contents(status_path, enabled ? "on\n" : "off\n", -1, &error));
-    g_assert_no_error(error);
-}
-
 static const struct {
     const char *id, *args, *flags;
 } desktop_files[] = {
@@ -193,7 +204,7 @@ static void expect_launches(const char *launch_log, guint count)
     g_error("Expected %u synthetic desktop launches", count);
 }
 
-static void test_fallback(MockNotifications *mock, const char *status_path, const char *launch_log)
+static void test_fallback(MockNotifications *mock, const char *launch_log)
 {
     mock->visible_count = 1;
     mock->desktop = "org.orbit.Test";
@@ -262,13 +273,12 @@ static void test_fallback(MockNotifications *mock, const char *status_path, cons
     expect_silence(n, mock);
     index = mock->visible_count++;
     expect_banner(n, index);
-    set_dnd(status_path, TRUE);
+    island_notifications_suppress_banners(n, TRUE);
     island_notifications_dismiss(n, message_id(index), TRUE);
     expect_silence(n, mock);
     expect_launches(launch_log, 1);
     island_notifications_free(n);
 
-    set_dnd(status_path, FALSE);
     mock->visible_count = 1;
     n = island_notifications_new(NULL, NULL, TRUE);
     g_assert_nonnull(n);
@@ -288,11 +298,6 @@ static void test_fallback(MockNotifications *mock, const char *status_path, cons
     mock->visible_count--;
     pump_snapshots(n, mock, FALSE);
     g_assert_null(poll_notifications(n));
-    set_dnd(status_path, TRUE);
-    island_notifications_open(n, message_id(2));
-    expect_silence(n, mock);
-    expect_launches(launch_log, 2);
-    set_dnd(status_path, FALSE);
     island_notifications_open(n, message_id(2));
     expect_silence(n, mock);
     expect_launches(launch_log, 2); /* Expiry cannot turn a default action into an app launch. */
@@ -306,7 +311,7 @@ static void test_fallback(MockNotifications *mock, const char *status_path, cons
 
 static void test_native_inbox(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, FALSE, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     for (int i = 0; i < 2; i++) {
@@ -416,7 +421,7 @@ static guint native_notify_fixture(GDBusConnection *client, gboolean action,
 
 static void test_native_history_action(GDBusConnection *client, const char *launch_log)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, FALSE, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     island_notifications_enable_fallback(n);
@@ -506,7 +511,7 @@ static void test_native_history_action(GDBusConnection *client, const char *laun
 static void test_native_remove_replaced_history(GDBusConnection *client)
 {
     g_test_message("Native history: removing a stale row leaves its unpolled replacement actionable");
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, FALSE, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeAction action = {0};
@@ -554,7 +559,7 @@ static void test_native_remove_replaced_history(GDBusConnection *client)
 
 static void test_native_burst(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, FALSE, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
 
@@ -565,7 +570,7 @@ static void test_native_burst(GDBusConnection *client)
     native_wait(&version, 1);
     const char *server_version;
     g_variant_get_child(version.reply, 2, "&s", &server_version);
-    g_assert_cmpstr(server_version, ==, "1.0.0");
+    g_assert_cmpstr(server_version, ==, "0.1.0");
     g_variant_unref(version.reply);
 
     NativeReply calls[64] = {0};
@@ -607,9 +612,9 @@ static void test_native_burst(GDBusConnection *client)
     island_notifications_free(n);
 }
 
-static void test_native_short_and_managed(GDBusConnection *client)
+static void test_native_short_and_private(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, "Blocked", TRUE, 4, TRUE, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, "Blocked", TRUE, 4, TRUE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeReply calls[4] = {0};
@@ -623,94 +628,36 @@ static void test_native_short_and_managed(GDBusConnection *client)
     native_id(&calls[2]);
     const guint head_id = native_id(&calls[3]);
     g_usleep(50 * 1000); /* Explicit deadlines pass before the first refresh. */
-    g_assert_null(island_notifications_poll(n, g_get_monotonic_time())); /* DND check starts. */
-    g_assert_cmpuint(island_notifications_count(n), ==, 0);
-
-    NativeReply tail = {0};
-    native_notify(client, "Tail", 0, FALSE, 0, &tail);
-    native_wait(&tail, 1); /* New arrival after the DND check started. */
-    const guint tail_id = native_id(&tail);
-    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
-    const IslandMessage *message;
-    do {
-        message = poll_notifications(n);
-        if (!message)
-            g_usleep(1000);
-    } while (!message && g_get_monotonic_time() < end);
+    const IslandMessage *message = poll_notifications(n);
     g_assert_nonnull(message);
     g_assert_cmpuint(message->id, ==, head_id);
+    g_assert_null(message->title);
+    g_assert_null(message->body);
     g_assert_cmpuint(island_notifications_count(n), ==, 2);
     const IslandMessage *short_row = expect_history(n, 1, short_id, TRUE);
     g_assert_false(short_row->action);
     g_assert_null(short_row->title);
     g_assert_null(short_row->body);
     island_notifications_dismiss(n, head_id, FALSE);
-    do {
-        message = poll_notifications(n);
-        if (!message)
-            g_usleep(1000);
-    } while (!message && g_get_monotonic_time() < end);
-    g_assert_nonnull(message);
-    g_assert_cmpuint(message->id, ==, tail_id);
-    g_assert_cmpuint(island_notifications_count(n), ==, 3);
-    g_assert_true(expect_history(n, 1, head_id, TRUE)->action);
+    g_assert_null(poll_notifications(n));
+    g_assert_true(expect_history(n, 0, head_id, TRUE)->action);
     island_notifications_free(n);
 }
 
-static void test_native_managed_dnd_new_arrival(GDBusConnection *client, const char *status_path)
+static void test_native_initial_hard_pause(GDBusConnection *client)
 {
-    g_test_message("Managed native: DND rejection does not discard a newer arrival");
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, TRUE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
-    g_autoptr(GError) error = NULL;
-    g_assert_true(g_file_set_contents(status_path, "on-once\n", -1, &error));
-    g_assert_no_error(error);
-
-    NativeReply original = {0};
-    native_notify(client, "Suppressed", 0, FALSE, 0, &original);
-    native_wait(&original, 1);
-    const guint original_id = native_id(&original);
-    g_assert_null(poll_notifications(n)); /* Start the check with only A on the server. */
-    g_assert_cmpuint(island_notifications_count(n), ==, 0);
-
-    /* The fixture prints "on" before resetting itself to "off". Dispatch without polling,
-     * so the first result cannot consume pending arrivals before B reaches the server. */
-    const gint64 fixture_end = g_get_monotonic_time() + WAIT_LIMIT;
-    gboolean reset = FALSE;
-    do {
-        dispatch();
-        g_autofree char *status = NULL;
-        g_assert_true(g_file_get_contents(status_path, &status, NULL, &error));
-        g_assert_no_error(error);
-        reset = g_str_equal(status, "off\n");
-        if (!reset)
-            g_usleep(1000);
-    } while (!reset && g_get_monotonic_time() < fixture_end);
-    g_assert_true(reset);
-
-    NativeReply newer = {0};
-    native_notify(client, "Allowed", 0, FALSE, 0, &newer);
-    native_wait(&newer, 1);
-    const guint newer_id = native_id(&newer);
-    g_assert_cmpuint(newer_id, !=, original_id);
-    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
-    const IslandMessage *message;
-    do {
-        message = poll_notifications(n);
-        if (!message) {
-            g_assert_cmpuint(island_notifications_count(n), ==, 0);
-            g_usleep(1000);
-        }
-    } while (!message && g_get_monotonic_time() < end);
-    g_assert_nonnull(message);
-    g_assert_cmpuint(message->id, ==, newer_id);
-    g_assert_cmpstr(message->app, ==, "Allowed");
-    g_assert_cmpuint(island_notifications_count(n), ==, 1);
-    g_assert_cmpstr(expect_history(n, 0, newer_id, TRUE)->app, ==, "Allowed");
-    island_notifications_dismiss(n, newer_id, FALSE);
+    NativeReply call = {0};
+    native_notify(client, "Paused", 0, FALSE, 0, &call);
+    native_wait(&call, 1);
+    g_assert_cmpuint(native_id(&call), >, 0);
     g_assert_null(poll_notifications(n));
-    g_assert_cmpuint(island_notifications_count(n), ==, 1);
+    island_notifications_suppress_banners(n, TRUE);
+    island_notifications_suppress_banners(n, FALSE);
+    g_assert_null(poll_notifications(n));
+    g_assert_cmpuint(island_notifications_count(n), ==, 0);
     island_notifications_free(n);
 }
 
@@ -725,10 +672,10 @@ static const IslandMessage *wait_native_banner(IslandNotifications *n, guint id)
     return message;
 }
 
-static void test_hidden_replacement(GDBusConnection *client, const char *status_path)
+static void test_hidden_replacement(GDBusConnection *client)
 {
-    g_test_message("Native: keep a hidden replacement actionable across two DND checks");
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, TRUE, FALSE);
+    g_test_message("Native: keep a hidden replacement actionable across DND");
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeReply call = {0};
@@ -738,7 +685,6 @@ static void test_hidden_replacement(GDBusConnection *client, const char *status_
     wait_native_banner(n, id);
     island_notifications_dismiss(n, id, FALSE);
     island_notifications_suppress_banners(n, TRUE);
-    g_assert_true(g_file_set_contents(status_path, "slow-off\n", -1, NULL));
     call = (NativeReply){0};
     native_notify(client, "Other", 0, FALSE, -1, &call);
     native_wait(&call, 1);
@@ -748,17 +694,8 @@ static void test_hidden_replacement(GDBusConnection *client, const char *status_
     native_notify(client, "Updated", id, FALSE, -1, &call);
     native_wait(&call, 1);
     g_assert_cmpuint(native_id(&call), ==, id);
-    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
-    const IslandMessage *row = NULL;
-    do {
-        g_assert_null(poll_notifications(n));
-        row = island_notifications_at(n, 1, NULL, NULL);
-        if (row && g_str_equal(row->app, "Updated"))
-            break;
-        g_usleep(1000);
-    } while (g_get_monotonic_time() < end);
-    set_dnd(status_path, FALSE);
-    g_assert_nonnull(row);
+    g_assert_null(poll_notifications(n));
+    const IslandMessage *row = expect_history(n, 1, id, TRUE);
     g_assert_cmpstr(row->app, ==, "Updated");
     g_assert_true(row->action);
     island_notifications_suppress_banners(n, FALSE);
@@ -769,9 +706,9 @@ static void test_hidden_replacement(GDBusConnection *client, const char *status_
 
 static void test_native_suppress_banners(GDBusConnection *client, const char *sound_log)
 {
-    g_test_message("Managed native: suppression consumes banners and sound, not verified history");
+    g_test_message("Native: suppression consumes banners and sound, not history");
     island_notifications_suppress_banners(NULL, TRUE);
-    IslandNotifications *n = island_notifications_native(NULL, "Blocked", FALSE, 1, TRUE, FALSE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, "Blocked", FALSE, 1, FALSE, FALSE);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeAction action = {0};
@@ -801,14 +738,9 @@ static void test_native_suppress_banners(GDBusConnection *client, const char *so
     native_id(&hidden[2]);
     native_id(&hidden[3]);
 
-    /* Start the new batch's DND check, but resume before dispatching its reply. */
-    g_assert_null(island_notifications_poll(n, g_get_monotonic_time()));
+    /* Resume before polling any of the hidden arrivals. */
     island_notifications_suppress_banners(n, FALSE);
-    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
-    while (island_notifications_count(n) < 4 && g_get_monotonic_time() < end) {
-        g_assert_null(poll_notifications(n));
-        g_usleep(1000);
-    }
+    g_assert_null(poll_notifications(n));
     g_assert_cmpuint(island_notifications_count(n), ==, 4);
     g_usleep(1100 * 1000); /* Past the native default and explicit deadlines. */
     g_assert_null(poll_notifications(n));
@@ -878,6 +810,73 @@ static void test_mirror_suppress_banners(MockNotifications *mock)
     mock->replacement = FALSE;
 }
 
+static void request_name(GDBusConnection *connection)
+{
+    g_autoptr(GError) error = NULL;
+    /* Deliberately allow replacement; Orbit must not request it. */
+    g_autoptr(GVariant) reply = g_dbus_connection_call_sync(connection,
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "RequestName", g_variant_new("(su)", NOTIFICATIONS, 1u), G_VARIANT_TYPE("(u)"),
+        G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(reply);
+    guint result;
+    g_variant_get(reply, "(u)", &result);
+    g_assert_cmpuint(result, ==, 1);
+}
+
+static void test_mirror_unsupported(const char *address, GDBusConnection *supported,
+                                    GDBusInterfaceInfo *interface, MockNotifications *mock)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GDBusConnection) standard = g_dbus_connection_new_for_address_sync(address,
+        G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
+        G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, &error);
+    g_assert_no_error(error);
+    static const GDBusInterfaceVTable vtable = { .method_call = method_call };
+    MockNotifications unsupported = { .unsupported = TRUE };
+    const guint registration = g_dbus_connection_register_object(standard, NOTIFICATIONS_PATH,
+        interface, &vtable, &unsupported, NULL, &error);
+    g_assert_no_error(error);
+    g_assert_cmpuint(registration, !=, 0);
+    request_name(standard);
+
+    g_assert_null(island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE));
+    g_autoptr(GVariant) name = g_dbus_connection_call_sync(supported,
+        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
+        "GetNameOwner", g_variant_new("(s)", NOTIFICATIONS), G_VARIANT_TYPE("(s)"),
+        G_DBUS_CALL_FLAGS_NONE, 1000, NULL, &error);
+    g_assert_no_error(error);
+    const char *owner;
+    g_variant_get(name, "(&s)", &owner);
+    g_assert_cmpstr(owner, ==, g_dbus_connection_get_unique_name(standard));
+    g_assert_cmpuint(unsupported.list_calls, ==, 0); /* Native never falls back to Mirror. */
+
+    IslandNotifications *n = island_notifications_new(NULL, NULL, FALSE);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n);
+    /* Skip over the transient retry interval without spending time wall-clock waiting for it. */
+    const gint64 retry = g_get_monotonic_time() + 10 * G_TIME_SPAN_SECOND;
+    for (guint i = 0; i < 100; i++) {
+        dispatch();
+        g_assert_null(island_notifications_poll(n, retry + i * G_TIME_SPAN_SECOND));
+        g_usleep(5000);
+    }
+    g_assert_cmpuint(unsupported.list_calls, ==, 1);
+    g_assert_cmpuint(unsupported.invoke_calls, ==, 0);
+    g_assert_cmpuint(island_notifications_count(n), ==, 0);
+
+    g_assert_true(g_dbus_connection_unregister_object(standard, registration));
+    g_assert_true(g_dbus_connection_close_sync(standard, NULL, &error));
+    g_assert_no_error(error);
+    request_name(supported);
+    expect_silence(n, mock); /* The successor gets a fresh, non-replayed baseline. */
+    mock->visible_count = 2;
+    expect_message(n, 1);
+    island_notifications_free(n);
+    mock->visible_count = 1;
+}
+
 static void test_notifications(void)
 {
     g_autoptr(GError) error = NULL;
@@ -895,21 +894,21 @@ static void test_notifications(void)
     g_autofree char *launch_log = g_build_filename(dir, "launch-log", NULL);
     g_autofree char *xterm = g_build_filename(dir, "xterm", NULL);
     g_autofree char *xdg_terminal = g_build_filename(dir, "xdg-terminal-exec", NULL);
+    g_autofree char *sound = g_build_filename(dir, "canberra-gtk-play", NULL);
+    g_autofree char *sound_log = g_build_filename(dir, "sound-log", NULL);
+    g_autofree char *executable = g_file_read_link("/proc/self/exe", &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(executable);
+    /* Re-enter this binary as a recorder; no shell, desktop, or audio helper runs. */
+    const char *helpers[] = { launcher, sound, xterm, xdg_terminal };
+    for (guint i = 0; i < G_N_ELEMENTS(helpers); i++) {
+        g_autoptr(GFile) link = g_file_new_for_path(helpers[i]);
+        g_assert_true(g_file_make_symbolic_link(link, executable, NULL, &error));
+        g_assert_no_error(error);
+    }
     g_assert_true(g_setenv("ORBIT_TEST_LAUNCH_LOG", launch_log, TRUE));
     g_assert_true(g_file_set_contents(launch_log, "", 0, &error));
     g_assert_no_error(error);
-    g_assert_true(g_file_set_contents(launcher,
-        "#!/bin/sh\n[ \"$#\" -eq 0 ] && mark=+ || mark=x\n"
-        "printf '%s' \"$mark\" >> \"$ORBIT_TEST_LAUNCH_LOG\"\n", -1, &error));
-    g_assert_no_error(error);
-    g_assert_cmpint(g_chmod(launcher, 0700), ==, 0);
-    const char terminal_script[] = "#!/bin/sh\nprintf x >> \"$ORBIT_TEST_LAUNCH_LOG\"\n";
-    g_assert_true(g_file_set_contents(xterm, terminal_script, -1, &error));
-    g_assert_no_error(error);
-    g_assert_cmpint(g_chmod(xterm, 0700), ==, 0);
-    g_assert_true(g_file_set_contents(xdg_terminal, terminal_script, -1, &error));
-    g_assert_no_error(error);
-    g_assert_cmpint(g_chmod(xdg_terminal, 0700), ==, 0);
     for (guint i = 0; i < G_N_ELEMENTS(desktop_files); i++) {
         g_autofree char *file = g_build_filename(applications, desktop_files[i].id, NULL);
         g_autofree char *contents = g_strdup_printf("[Desktop Entry]\nType=Application\n"
@@ -917,55 +916,31 @@ static void test_notifications(void)
         g_assert_true(g_file_set_contents(file, contents, -1, &error));
         g_assert_no_error(error);
     }
-    g_autofree char *noctalia = g_build_filename(dir, "noctalia", NULL);
-    g_autofree char *status_path = g_build_filename(dir, "dnd-status", NULL);
-    g_autofree char *sound = g_build_filename(dir, "canberra-gtk-play", NULL);
-    g_autofree char *sound_log = g_build_filename(dir, "sound-log", NULL);
     g_assert_true(g_setenv("ORBIT_TEST_SOUND_LOG", sound_log, TRUE));
     g_assert_true(g_file_set_contents(sound_log, "", 0, &error));
     g_assert_no_error(error);
-    g_assert_true(g_file_set_contents(sound,
-        "#!/bin/sh\nprintf + >> \"$ORBIT_TEST_SOUND_LOG\"\n", -1, &error));
-    g_assert_no_error(error);
-    g_assert_cmpint(g_chmod(sound, 0700), ==, 0);
-    const char script[] =
-        "#!/bin/sh\n"
-        "[ \"$#\" -eq 2 ] && [ \"$1\" = msg ] && [ \"$2\" = notification-dnd-status ] || exit 2\n"
-        "IFS= read -r status < \"$ORBIT_TEST_DND_STATUS\" || exit 3\n"
-        "if [ \"$status\" = slow-off ]; then sleep 0.65; status=off; fi\n"
-        "if [ \"$status\" = on-once ]; then\n"
-        "  printf 'on\\n'\n"
-        "  printf 'off\\n' > \"$ORBIT_TEST_DND_STATUS\"\n"
-        "  exit\n"
-        "fi\n"
-        "printf '%s\\n' \"$status\"\n";
-    g_assert_true(g_file_set_contents(noctalia, script, -1, &error));
-    g_assert_no_error(error);
-    g_assert_cmpint(g_chmod(noctalia, 0700), ==, 0);
-    set_dnd(status_path, FALSE);
-    g_autofree char *path = g_strconcat(dir, G_SEARCHPATH_SEPARATOR_S, g_getenv("PATH"), NULL);
-    g_assert_true(g_setenv("PATH", path, TRUE));
-    g_assert_true(g_setenv("ORBIT_TEST_DND_STATUS", status_path, TRUE));
-
     g_autoptr(GTestDBus) test_bus = g_test_dbus_new(G_TEST_DBUS_NONE);
     g_test_dbus_up(test_bus);
     const char *address = g_test_dbus_get_bus_address(test_bus);
     g_assert_cmpstr(g_getenv("DBUS_SESSION_BUS_ADDRESS"), ==, address);
     g_assert_true(g_setenv("DBUS_SYSTEM_BUS_ADDRESS", address, TRUE));
+    /* After the private bus starts, only our recorders are available on PATH. */
+    g_autofree char *path = g_strdup(g_getenv("PATH"));
+    g_assert_true(g_setenv("PATH", dir, TRUE));
     g_autoptr(GDBusConnection) service = g_dbus_connection_new_for_address_sync(address,
         G_DBUS_CONNECTION_FLAGS_AUTHENTICATION_CLIENT |
         G_DBUS_CONNECTION_FLAGS_MESSAGE_BUS_CONNECTION, NULL, NULL, &error);
     g_assert_no_error(error);
     g_assert_nonnull(service);
-    test_hidden_replacement(service, status_path);
+    test_hidden_replacement(service);
     test_native_history_action(service, launch_log);
     g_assert_true(g_file_set_contents(launch_log, "", 0, &error));
     g_assert_no_error(error);
     test_native_inbox(service);
     test_native_remove_replaced_history(service);
-    test_native_managed_dnd_new_arrival(service, status_path);
+    test_native_initial_hard_pause(service);
     test_native_burst(service);
-    test_native_short_and_managed(service);
+    test_native_short_and_private(service);
     test_native_suppress_banners(service, sound_log);
     g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, &error);
     g_assert_no_error(error);
@@ -975,15 +950,7 @@ static void test_notifications(void)
         node->interfaces[0], &vtable, &mock, NULL, &error);
     g_assert_no_error(error);
     g_assert_cmpuint(registration, !=, 0);
-    g_autoptr(GVariant) name_reply = g_dbus_connection_call_sync(service,
-        "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
-        "RequestName", g_variant_new("(su)", NOTIFICATIONS, 0u), G_VARIANT_TYPE("(u)"),
-        G_DBUS_CALL_FLAGS_NONE, 5000, NULL, &error);
-    g_assert_no_error(error);
-    g_assert_nonnull(name_reply);
-    guint name_result;
-    g_variant_get(name_reply, "(u)", &name_result);
-    g_assert_cmpuint(name_result, ==, 1); /* Primary owner. */
+    test_mirror_unsupported(address, service, node->interfaces[0], &mock);
 
     IslandNotifications *notifications = island_notifications_new(NULL, "Filtered App", FALSE);
     g_assert_nonnull(notifications);
@@ -1003,12 +970,13 @@ static void test_notifications(void)
     g_assert_cmpuint(mock.invoked_id, ==, messages[1].id);
     g_assert_cmpstr(mock.invoked_key, ==, "default");
 
-    set_dnd(status_path, TRUE);
+    island_notifications_suppress_banners(notifications, TRUE);
     mock.visible_count = 3;
     expect_silence(notifications, &mock);
-    g_assert_cmpuint(island_notifications_count(notifications), ==, 1);
-    set_dnd(status_path, FALSE);
+    expect_history(notifications, 0, message_id(2), TRUE);
+    island_notifications_suppress_banners(notifications, FALSE);
     expect_silence(notifications, &mock); /* The suppressed item stays in the list. */
+    island_notifications_remove(notifications, message_id(2));
     mock.visible_count = 4;
     expect_message(notifications, 3);
     island_notifications_dismiss(notifications, message_id(3), FALSE);
@@ -1050,7 +1018,7 @@ static void test_notifications(void)
     island_notifications_open(notifications, message_id(5));
     expect_message(notifications, 6); /* Opening the banner head advances the queue. */
     expect_history(notifications, 1, message_id(5), FALSE);
-    g_assert_cmpuint(mock.invoke_calls, ==, 2);
+    expect_invocations(&mock, 2);
     g_assert_cmpuint(mock.invoked_id, ==, message_id(5));
     g_assert_cmpstr(mock.invoked_key, ==, "default");
 
@@ -1105,17 +1073,17 @@ static void test_notifications(void)
     g_assert_cmpuint(island_notifications_count(notifications), ==, 0);
     island_notifications_free(notifications);
     test_mirror_suppress_banners(&mock);
-    /* Even a regression selecting a terminal must not reach real executables. */
-    g_assert_true(g_setenv("PATH", dir, TRUE));
-    test_fallback(&mock, status_path, launch_log);
+    test_fallback(&mock, launch_log);
     dispatch();
     g_free(mock.invoked_key);
     g_assert_true(g_dbus_connection_unregister_object(service, registration));
     g_assert_true(g_dbus_connection_close_sync(service, NULL, &error));
     g_assert_no_error(error);
+    if (path)
+        g_assert_true(g_setenv("PATH", path, TRUE));
+    else
+        g_unsetenv("PATH");
     g_test_dbus_down(test_bus);
-    g_assert_cmpint(g_remove(status_path), ==, 0);
-    g_assert_cmpint(g_remove(noctalia), ==, 0);
     g_assert_cmpint(g_remove(sound), ==, 0);
     g_assert_cmpint(g_remove(sound_log), ==, 0);
     for (guint i = 0; i < G_N_ELEMENTS(desktop_files); i++) {
@@ -1132,6 +1100,22 @@ static void test_notifications(void)
 
 int main(int argc, char **argv)
 {
+    g_autofree char *helper = g_path_get_basename(argv[0]);
+    const gboolean sound = g_str_equal(helper, "canberra-gtk-play");
+    if (sound || g_str_equal(helper, "synthetic-launch") ||
+        g_str_equal(helper, "xterm") || g_str_equal(helper, "xdg-terminal-exec")) {
+        const char *log = g_getenv(sound ? "ORBIT_TEST_SOUND_LOG" : "ORBIT_TEST_LAUNCH_LOG");
+        if (!log)
+            return 1;
+        FILE *file = g_fopen(log, "a");
+        if (!file)
+            return 1;
+        const gboolean ok = sound ? argc == 3 && !strcmp(argv[1], "-i") &&
+                                    !strcmp(argv[2], "message-new-instant")
+                                  : g_str_equal(helper, "synthetic-launch") && argc == 1;
+        fputc(ok ? '+' : 'x', file);
+        return fclose(file) != 0;
+    }
     g_test_init(&argc, &argv, NULL);
     g_test_add_func("/notifications/private-bus", test_notifications);
     return g_test_run();

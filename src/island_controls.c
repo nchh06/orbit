@@ -3,7 +3,7 @@
 #include <gio/gio.h>
 #include <math.h>
 
-enum { WIFI, BLUETOOTH, MIC, DND, N_CONTROLS };
+enum { WIFI, BLUETOOTH, MIC, N_CONTROLS };
 enum { COMMAND_TIMEOUT_MS = 1500 };
 
 typedef struct Command Command;
@@ -61,7 +61,6 @@ static const char *const queries[N_CONTROLS][6] = {
     [WIFI] = { "nmcli", "--colors", "no", "radio", "wifi", NULL },
     [BLUETOOTH] = { "bluetoothctl", "show", NULL },
     [MIC] = { "wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@", NULL },
-    [DND] = { "noctalia", "msg", "notification-dnd-status", NULL },
 };
 
 static int parse_state(guint index, char *output)
@@ -94,11 +93,6 @@ static int parse_state(guint index, char *output)
             if (g_ascii_isspace(*end) && g_str_equal(g_strstrip(end), "[MUTED]"))
                 return 0;
         }
-    } else if (index == DND) {
-        if (g_str_equal(output, "on"))
-            return 1;
-        if (g_str_equal(output, "off"))
-            return 0;
     }
     return -1;
 }
@@ -123,6 +117,7 @@ static void command_done(GObject *source, GAsyncResult *result, gpointer data)
     Command *command = data;
     IslandControls *controls = command->owner;
     guint index = command->index;
+    g_assert(index < N_CONTROLS);
     g_autofree char *output = NULL;
     gboolean ok = g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &output,
                                                        NULL, NULL) &&
@@ -157,7 +152,6 @@ static void start_command(IslandControls *controls, guint index, gboolean toggle
         [WIFI] = { "nmcli", "--colors", "no", "radio", "wifi", on ? "on" : "off", NULL },
         [BLUETOOTH] = { "bluetoothctl", "power", on ? "on" : "off", NULL },
         [MIC] = { "wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "toggle", NULL },
-        [DND] = { "noctalia", "msg", "notification-dnd-toggle", NULL },
     };
     g_autoptr(GSubprocessLauncher) launcher = g_subprocess_launcher_new(
         G_SUBPROCESS_FLAGS_STDERR_SILENCE |
@@ -482,7 +476,7 @@ void island_controls_toggle(IslandControls *controls, guint index)
         controls->toggle_pending[index] = TRUE;
 }
 
-void island_controls_read(IslandControls *controls, int state[4], double values[METRIC_COUNT])
+void island_controls_read(IslandControls *controls, int state[3], double values[METRIC_COUNT])
 {
     for (guint i = 0; i < N_CONTROLS; i++) {
         state[i] = controls->state[i];

@@ -2,7 +2,6 @@
 #include "island_inbox.h"
 
 #include <string.h>
-#include <sys/stat.h>
 
 #define NOTIFY_NAME "org.freedesktop.Notifications"
 #define NOTIFY_PATH "/org/freedesktop/Notifications"
@@ -11,7 +10,6 @@
 
 enum {
     DEFAULT_SECONDS = 5,
-    REPLACE_EXISTING = 2,
     DO_NOT_QUEUE = 4,
     PRIMARY_OWNER = 1,
     ALREADY_OWNER = 4,
@@ -297,7 +295,7 @@ static void method_call(GDBusConnection *connection, const char *sender, const c
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(^as)", capabilities));
     } else if (!strcmp(method, "GetServerInformation")) {
         g_dbus_method_invocation_return_value(invocation,
-            g_variant_new("(ssss)", "Orbit", "Orbit", "1.0.0", "1.2"));
+            g_variant_new("(ssss)", "Orbit", "Orbit", "0.1.0", "1.2"));
     } else if (!strcmp(method, "Notify")) {
         guint id = notify(native, sender, parameters);
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", id));
@@ -355,10 +353,14 @@ static GVariant *bus_call(IslandNative *native, const char *method, GVariant *ar
         method, args, reply_type, G_DBUS_CALL_FLAGS_NONE, 1000, NULL, error);
 }
 
-static gboolean request_name(IslandNative *native, guint flags)
+gboolean island_native_acquire(IslandNative *native)
 {
+    if (island_native_owned(native))
+        return TRUE;
+    if (!native || g_dbus_connection_is_closed(native->connection))
+        return FALSE;
     g_autoptr(GVariant) result = bus_call(native, "RequestName",
-        g_variant_new("(su)", NOTIFY_NAME, flags | DO_NOT_QUEUE), G_VARIANT_TYPE("(u)"), NULL);
+        g_variant_new("(su)", NOTIFY_NAME, DO_NOT_QUEUE), G_VARIANT_TYPE("(u)"), NULL);
     if (!result) {
         /* If the reply was lost, close rather than keep possibly owning the name. */
         g_dbus_connection_close_sync(native->connection, NULL, NULL);
@@ -368,58 +370,6 @@ static gboolean request_name(IslandNative *native, guint flags)
     g_variant_get(result, "(u)", &response);
     native->owned = response == PRIMARY_OWNER || response == ALREADY_OWNER;
     return island_native_owned(native);
-}
-
-gboolean island_native_acquire(IslandNative *native)
-{
-    if (island_native_owned(native))
-        return TRUE;
-    if (!native || g_dbus_connection_is_closed(native->connection))
-        return FALSE;
-    return request_name(native, 0);
-}
-
-gboolean island_native_handoff(IslandNative *native)
-{
-    if (island_native_owned(native))
-        return TRUE;
-    if (!native || g_dbus_connection_is_closed(native->connection))
-        return FALSE;
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GVariant) first = bus_call(native, "GetNameOwner",
-        g_variant_new("(s)", NOTIFY_NAME), G_VARIANT_TYPE("(s)"), &error);
-    if (!first)
-        return g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER) &&
-               island_native_acquire(native);
-
-    const char *owner;
-    g_variant_get(first, "(&s)", &owner);
-    if (!g_dbus_is_unique_name(owner))
-        return FALSE;
-    g_autoptr(GVariant) identity = bus_call(native, "GetConnectionUnixProcessID",
-        g_variant_new("(s)", owner), G_VARIANT_TYPE("(u)"), NULL);
-    if (!identity)
-        return FALSE;
-    guint pid;
-    g_variant_get(identity, "(u)", &pid);
-    if (!pid)
-        return FALSE;
-    g_autofree char *proc = g_strdup_printf("/proc/%u/exe", pid);
-    g_autofree char *noctalia = g_find_program_in_path("noctalia");
-    struct stat running, installed;
-    if (!noctalia || stat(proc, &running) || stat(noctalia, &installed) ||
-        running.st_dev != installed.st_dev || running.st_ino != installed.st_ino)
-        return FALSE;
-
-    g_autoptr(GVariant) current = bus_call(native, "GetNameOwner",
-        g_variant_new("(s)", NOTIFY_NAME), G_VARIANT_TYPE("(s)"), NULL);
-    if (!current)
-        return FALSE;
-    const char *confirmed;
-    g_variant_get(current, "(&s)", &confirmed);
-    /* RequestName has no compare-and-swap. The opt-in handoff accepts the narrow
-     * race between the last owner check and this replacement request. */
-    return !strcmp(owner, confirmed) && request_name(native, REPLACE_EXISTING);
 }
 
 gboolean island_native_owned(IslandNative *native)

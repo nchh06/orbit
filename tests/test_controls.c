@@ -25,23 +25,22 @@ int main(void)
     g_assert_true(g_setenv("PATH", root, TRUE));
     g_assert_true(g_setenv("ISLAND_CONTROLS_PROC_ROOT", root, TRUE));
     g_assert_true(g_setenv("ISLAND_CONTROLS_SYS_ROOT", root, TRUE));
-    const char *names[] = {"nmcli", "bluetoothctl", "wpctl", "noctalia"};
-    for (guint i = 0; i < 4; i++) {
+    const char *names[] = {"nmcli", "bluetoothctl", "wpctl"};
+    for (guint i = 0; i < 3; i++) {
         fixture(names[i], "#!/bin/sh\n"
             "case \"${0##*/} $*\" in\n"
             "'nmcli --colors no radio wifi') echo enabled;;\n"
             "'bluetoothctl show') echo 'Powered: no';;\n"
             "'wpctl get-volume @DEFAULT_AUDIO_SOURCE@') echo 'Volume: 0.9 [MUTED]';;\n"
-            "'noctalia msg notification-dnd-status') echo off;;\n"
             "'nmcli --colors no radio wifi off'|'bluetoothctl power on'|"
-            "'wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle'|'noctalia msg notification-dnd-toggle')"
+            "'wpctl set-mute @DEFAULT_AUDIO_SOURCE@ toggle')"
             " echo ok > \"${0##*/}.ok\";;\n"
             "*) exit 1;; esac\n");
         g_assert_cmpint(g_chmod(names[i], 0700), ==, 0);
     }
     fixture("stat", "cpu  20 0 10 70 0\n");
     fixture("meminfo", "MemTotal: 1000 kB\nMemAvailable: 250 kB\n");
-    int state[4];
+    int state[3];
     double values[METRIC_COUNT];
     g_assert_cmpint(g_mkdir_with_parents("class/drm/card1/0000:01:00.0/power", 0700), ==, 0);
     g_assert_cmpint(symlink("0000:01:00.0", "class/drm/card1/device"), ==, 0);
@@ -51,7 +50,7 @@ int main(void)
             "test \"$1\" = '--id=0000:01:00.0' || exit 1\n"
             "echo '00000000:01:00.0, 41, 72, 2048, 8192'\n");
     g_assert_cmpint(g_chmod("nvidia-smi", 0700), ==, 0);
-    IslandControls *c = island_controls_new(15, METRICS_ALL);
+    IslandControls *c = island_controls_new(7, METRICS_ALL);
     island_controls_read(c, state, values);
     drain(400);
     g_assert_false(g_file_test("probe", G_FILE_TEST_EXISTS));
@@ -62,7 +61,7 @@ int main(void)
     g_assert_cmpfloat(values[METRIC_RAM], ==, 75);
     g_assert_cmpfloat(values[METRIC_CPU_TEMP], ==, -1);
     g_assert_cmpfloat(values[METRIC_GPU], ==, -1);
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         g_assert_cmpint(state[i], ==, i == 0);
         island_controls_toggle(c, i);
     }
@@ -113,14 +112,14 @@ int main(void)
     g_rmdir("class/drm/card1");
     g_rmdir("class/drm");
     g_rmdir("class");
-    for (int i = 0; i < 4; i++) {
+    for (int i = 0; i < 3; i++) {
         g_autofree char *marker = g_strconcat(names[i], ".ok", NULL);
         g_assert_cmpint(g_remove(marker), ==, 0);
         g_remove(names[i]);
     }
     c = island_controls_new(1, FALSE);
     island_controls_read(c, state, values);
-    for (int i = 0; i < 4; i++)
+    for (int i = 0; i < 3; i++)
         g_assert_cmpint(state[i], ==, -1);
     g_assert_cmpfloat(values[METRIC_RAM], ==, -1);
     island_controls_free(c);
@@ -128,5 +127,5 @@ int main(void)
     g_remove("meminfo");
     g_chdir("/");
     g_assert_cmpint(g_rmdir(root), ==, 0);
-    g_print("PASS controls: four simulated toggles, CPU, RAM, NVIDIA/AMD, suspend guard, masks and missing services\n");
+    g_print("PASS controls: three simulated toggles, CPU, RAM, NVIDIA/AMD, suspend guard, masks and missing services\n");
 }

@@ -100,7 +100,6 @@ static void test_ownership(void)
     g_variant_get(requested, "(u)", &response);
     g_assert_cmpuint(response, ==, 1);
     g_assert_false(island_native_acquire(native));
-    g_assert_false(island_native_handoff(native));
     g_assert_false(island_native_owned(native));
     g_autoptr(GVariant) current = bus_call(client, "GetNameOwner", g_variant_new("(s)", NAME), &error);
     g_assert_no_error(error);
@@ -116,7 +115,7 @@ static void test_ownership(void)
     g_assert_error(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
     g_clear_error(&error);
 
-    g_assert_true(island_native_handoff(native)); /* A free name takes the ordinary path. */
+    g_assert_true(island_native_acquire(native));
     g_assert_true(island_native_owned(native));
     g_assert_true(island_native_acquire(native));
     g_autoptr(GVariant) caps = call(client, "GetCapabilities", NULL, &error);
@@ -130,8 +129,9 @@ static void test_ownership(void)
     const char *name, *vendor, *version, *spec;
     g_variant_get(info, "(&s&s&s&s)", &name, &vendor, &version, &spec);
     g_assert_cmpstr(name, ==, "Orbit");
+    g_assert_cmpstr(version, ==, "0.1.0");
     g_assert_cmpstr(spec, ==, "1.2");
-    g_autoptr(GVariant) list = call(client, "ListNotifications", NULL, &error);
+    g_autoptr(GVariant) list = call(client, "GetNotifications", NULL, &error);
     g_assert_null(list);
     g_assert_error(error, G_DBUS_ERROR, G_DBUS_ERROR_UNKNOWN_METHOD);
     g_clear_error(&error);

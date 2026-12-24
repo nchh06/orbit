@@ -146,7 +146,6 @@ typedef struct {
     gboolean privacy_ready, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
     gboolean no_device_alerts, no_audio_alerts;
     gboolean no_dnd_alerts;
-    int quick_dnd;
     gint64 notice_until;
     guint power_id, sensors_id;
     char *brightnessctl, *screen_device;
@@ -244,6 +243,8 @@ static AlertGroup event_group(IslandEventKind kind)
 
 static gboolean alert_allowed(const Preview *p, AlertGroup group)
 {
+    if (group == ALERT_APPS && p->tools.view.state[3] == 1)
+        return FALSE;
     if (p->focus == ISLAND_FOCUS_NORMAL)
         return TRUE;
     const guint mask = p->focus == ISLAND_FOCUS_GAME ? p->game_allow : p->fullscreen_allow;
@@ -1376,10 +1377,6 @@ static void privacy_lost(gpointer data)
 static void local_capture_changed(Preview *p)
 {
     const IslandQuick *q = &p->tools.view;
-    const int dnd = p->tools.controls && q->enabled[3] ? q->state[3] + 1 : 0;
-    if (!p->no_dnd_alerts && p->quick_dnd && dnd && dnd != p->quick_dnd)
-        queue_notice(p, EVENT_DND, dnd == 2 ? "Không làm phiền · Bật" : "Không làm phiền · Tắt");
-    p->quick_dnd = dnd;
     /* V4L2 bypasses PipeWire. Wait for a frame before announcing success;
      * retain the camera state across preview/recording handovers. */
     guint mask = q->camera_on && (q->frame || (p->local_capture & ISLAND_PRIVACY_CAMERA &&
@@ -1699,6 +1696,15 @@ static void display_message(Preview *p, const IslandMessage *message, gint64 now
     p->scene.app_action = message && message->action;
     if (message)
         gtk_widget_queue_draw(p->area);
+}
+
+static void sync_app_suppression(Preview *p)
+{
+    const gboolean suppress = !alert_allowed(p, ALERT_APPS);
+    if (suppress)
+        display_message(p, NULL, 0);
+    if (p->notifications)
+        island_notifications_suppress_banners(p->notifications, suppress);
 }
 
 static char *notification_activation_token(void)
@@ -2981,7 +2987,14 @@ static void dispatch_press(double x, double y, Preview *p)
     if (p->scene.page == PAGE_QUICK) {
         if (p->expanded && p->scene.expansion >= .85 && p->scene.page_progress >= .85) {
             int action = island_view_quick_action(&scene, x, y);
+            const int previous_dnd = p->tools.view.state[3];
             island_tools_action(&p->tools, action);
+            if (previous_dnd != p->tools.view.state[3]) {
+                sync_app_suppression(p);
+                if (!p->no_dnd_alerts)
+                    queue_notice(p, EVENT_DND, p->tools.view.state[3] ?
+                                 "Không làm phiền · Bật" : "Không làm phiền · Tắt");
+            }
             if (action == 4 || action == QUICK_ENLARGE) {
                 retarget_geometry(p, scene.media, 180000);
                 update_button(p);
@@ -3353,11 +3366,7 @@ static void apply_focus(Preview *p, IslandFocus focus)
         if (alert_allowed(p, event_group(p->events.items[i].kind)))
             p->events.items[kept++] = p->events.items[i];
     p->events.count = kept;
-    const gboolean suppress = !alert_allowed(p, ALERT_APPS);
-    if (suppress)
-        display_message(p, NULL, 0);
-    if (p->notifications)
-        island_notifications_suppress_banners(p->notifications, suppress);
+    sync_app_suppression(p);
     if (p->window)
         update_input_region(p);
     retarget_geometry(p, media_snapshot(p), 180000);
@@ -3658,8 +3667,8 @@ int main(int argc, char **argv)
         { "fullscreen-allow", 0, 0, G_OPTION_ARG_STRING, &fullscreen_allow, "Fullscreen alerts: battery,privacy,timer,audio,media,system,apps or none", "CSV" },
         { "monitor-mode", 0, 0, G_OPTION_ARG_STRING, &monitor_mode, "Output selection: auto, fixed, pointer or all", "MODE" },
         { "monitor-connector", 0, 0, G_OPTION_ARG_STRING, &connector, "Preferred output for fixed mode", "NAME" },
-        { "app-notifications", 0, 0, G_OPTION_ARG_NONE, &app_notifications, "Enable app notification handling", NULL },
-        { "notification-backend", 0, 0, G_OPTION_ARG_STRING, &notification_backend, "Notification receiver: mirror (default), noctalia or native", "MODE" },
+        { "app-notifications", 0, 0, G_OPTION_ARG_NONE, &app_notifications, "Enable notifications with --notification-backend", NULL },
+        { "notification-backend", 0, 0, G_OPTION_ARG_STRING, &notification_backend, "Receiver: native (unowned bus only) or mirror (requires GetNotifications)", "MODE" },
         { "no-native-sound", 0, 0, G_OPTION_ARG_NONE, &no_native_sound, "Mute Orbit Native notification sounds", NULL },
         { "banner-seconds", 0, 0, G_OPTION_ARG_INT, &p.banner_seconds, "App banner duration (1–15 seconds)", "SECONDS" },
         { "no-banner-hold", 0, 0, G_OPTION_ARG_NONE, &no_banner_hold, "Do not pause app banners on hover", NULL },
@@ -3669,7 +3678,7 @@ int main(int argc, char **argv)
         { "no-control-center", 0, 0, G_OPTION_ARG_NONE, &no_control_center, "Hide the Noctalia Control Center button", NULL },
         { "no-expanded-clock", 0, 0, G_OPTION_ARG_NONE, &p.no_expanded_clock, "Hide the centered time in expanded headers", NULL },
         { "no-collapse-control", 0, 0, G_OPTION_ARG_NONE, &p.no_collapse_control, "Keep Orbit expanded when toggling Control Center", NULL },
-        { "app-dnd", 0, 0, G_OPTION_ARG_NONE, &app_dnd, "Pause Orbit app banners", NULL },
+        { "app-dnd", 0, 0, G_OPTION_ARG_NONE, &app_dnd, "Start with Orbit app banners and sounds muted", NULL },
         { "hide-app-content", 0, 0, G_OPTION_ARG_NONE, &hide_content, "Hide titles and bodies", NULL },
         { "allow-apps", 0, 0, G_OPTION_ARG_STRING, &allow_apps, "Allowed app names or desktop IDs", "CSV" },
         { "block-apps", 0, 0, G_OPTION_ARG_STRING, &block_apps, "Blocked app names or desktop IDs", "CSV" },
@@ -3774,7 +3783,7 @@ int main(int argc, char **argv)
         { "no-quick-wifi", 0, 0, G_OPTION_ARG_NONE, &no_controls[0], "Hide Wi-Fi control", NULL },
         { "no-quick-bluetooth", 0, 0, G_OPTION_ARG_NONE, &no_controls[1], "Hide Bluetooth control", NULL },
         { "no-quick-mic", 0, 0, G_OPTION_ARG_NONE, &no_controls[2], "Hide microphone control", NULL },
-        { "no-quick-dnd", 0, 0, G_OPTION_ARG_NONE, &no_controls[3], "Hide Do Not Disturb control", NULL },
+        { "no-quick-dnd", 0, 0, G_OPTION_ARG_NONE, &no_controls[3], "Hide Orbit Do Not Disturb control", NULL },
         { "no-system-metrics", 0, 0, G_OPTION_ARG_NONE, &no_metrics, "Hide all system gauges", NULL },
         { "no-metric-cpu", 0, 0, G_OPTION_ARG_NONE, &hidden_metrics[METRIC_CPU], "Hide CPU usage", NULL },
         { "no-metric-ram", 0, 0, G_OPTION_ARG_NONE, &hidden_metrics[METRIC_RAM], "Hide RAM usage", NULL },
@@ -3832,9 +3841,9 @@ int main(int argc, char **argv)
         return 2;
     }
     const gboolean native = g_strcmp0(notification_backend, "native") == 0;
-    const gboolean mirror = !notification_backend || g_str_equal(notification_backend, "mirror");
-    if (!native && !mirror && !g_str_equal(notification_backend, "noctalia")) {
-        g_printerr("--notification-backend must be mirror, noctalia or native.\n");
+    const gboolean mirror = g_strcmp0(notification_backend, "mirror") == 0;
+    if ((app_notifications || notification_backend) && !native && !mirror) {
+        g_printerr("Choose --notification-backend native or mirror for app notifications.\n");
         return 2;
     }
     if (p.banner_seconds < 1 || p.banner_seconds > 15) {
@@ -4050,9 +4059,11 @@ int main(int argc, char **argv)
     IslandCanvas *canvas = g_object_new(island_canvas_get_type(), NULL);
     canvas->preview = &p;
     p.area = GTK_WIDGET(canvas);
+    p.tools.view.state[3] = app_dnd;
     if (!no_quick && !p.smoke && !p.scene.demo_media) {
         for (guint i = 0; i < 4; i++)
             p.tools.view.enabled[i] = !no_controls[i];
+        p.tools.view.enabled[3] &= app_notifications;
         p.tools.view.metrics = no_metrics ? 0 : METRICS_ALL;
         for (int i = 0; i < METRIC_COUNT; i++)
             if (hidden_metrics[i])
@@ -4137,14 +4148,17 @@ int main(int argc, char **argv)
     if (!p.smoke && !p.scene.demo_media && app_notifications) {
         if (native && gtk_widget_get_mapped(GTK_WIDGET(p.window))) {
             p.notifications = island_notifications_native(allow_apps, block_apps, hide_content,
-                p.banner_seconds, FALSE, no_native_sound, app_dnd);
+                p.banner_seconds, no_native_sound, FALSE);
             island_notifications_set_activation_provider(p.notifications, notification_activation_token);
             if (!p.notifications) {
-                g_warning("Native notification handoff unavailable; leaving the current receiver in place");
+                g_warning("Native notifications unavailable; leaving the current receiver in place");
                 show_notice(&p, "Không bật được Native", -1);
             }
-        } else if (mirror && !app_dnd)
+        } else if (mirror)
             p.notifications = island_notifications_new(allow_apps, block_apps, hide_content);
+        if (!p.notifications)
+            p.tools.view.enabled[3] = FALSE;
+        sync_app_suppression(&p);
         if (p.notifications && p.app_fallback)
             island_notifications_enable_fallback(p.notifications);
         if (p.notifications && !no_center) {
