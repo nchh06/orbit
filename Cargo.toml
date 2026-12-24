@@ -1,0 +1,10 @@
+[package]
+name = "orbit"
+version = "0.1.2"
+edition = "2024"
+license = "GPL-3.0-or-later"
+publish = false
+
+[build-dependencies]
+cc = "1.2"
+shlex = "1.3"

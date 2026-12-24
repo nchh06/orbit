@@ -1,15 +1,7 @@
-PKGS := gtk4-layer-shell-0 gtk4 wayland-client gio-2.0 gio-unix-2.0 pangocairo cairo \
-	libpulse-mainloop-glib libpulse fftw3f gdk-pixbuf-2.0 libpipewire-0.3 json-glib-1.0
+PKGS := $(strip $(file <native/packages.txt))
 AUDIO_TEST_PKGS := glib-2.0 libpulse libpulse-mainloop-glib fftw3f
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
-SOURCES := src/main.c src/island_tools.c src/island_controls.c src/island_camera.c src/island_privacy.c \
-	src/island_events.c src/island_fcitx.c src/island_pointer.c \
-	src/island_visibility.c src/island_focus.c src/island_playback.c \
-	src/island_history.c src/island_view.c src/island_media.c src/island_audio.c \
-	src/island_spectrum.c src/island_theme.c src/island_artwork.c src/island_session.c \
-	src/island_motion.c src/island_power.c src/island_panel.c src/island_shelf_store.c \
-	src/island_sensors.c src/island_radio.c src/island_lyrics.c src/island_sources.c \
-	src/island_timer.c src/island_agenda.c src/island_holidays.c src/island_inbox.c src/island_notifications.c src/island_native.c
+SOURCES := $(strip $(file <native/sources.txt))
 HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island_camera.h src/island_quick.h src/island_privacy.h \
 	src/island_events.h src/island_fcitx.h src/island_pointer.h \
 	src/island_visibility.h src/island_focus.h src/island_playback.h \
@@ -19,8 +11,14 @@ HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island
 	src/island_sources.h src/island_timer.h src/island_agenda.h src/island_holidays.h \
 	src/island_inbox.h src/island_notifications.h src/island_native.h src/island_shelf_store.h
 
-.PHONY: all clean test-binaries
+.PHONY: all clean test-binaries rust
 all: build/orbit build/orbit-tabs build/orbit-agenda
+
+rust: build/orbit-tabs build/orbit-agenda
+	cargo build --release --locked --target-dir target
+	install -Dm755 target/release/orbit build/rust/orbit
+	install -m755 build/orbit-tabs build/rust/orbit-tabs
+	install -m644 build/orbit-agenda build/rust/orbit-agenda
 
 test-binaries: $(subst _,-,$(patsubst tests/%.c,build/%,$(wildcard tests/test_*.c)))
 
@@ -89,7 +87,7 @@ build/orbit-tabs: src/orbit_tabs.c Makefile
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags atspi-2 gio-2.0) \
 		$(LDFLAGS) -o "$@" src/orbit_tabs.c $$(pkg-config --libs atspi-2 gio-2.0) $(LDLIBS)
 
-build/orbit: $(SOURCES) $(HEADERS) Makefile
+build/orbit: $(SOURCES) $(HEADERS) Makefile native/packages.txt native/sources.txt
 	mkdir -p -- build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags $(PKGS)) \
 		$(LDFLAGS) -o "$@" $(SOURCES) \
@@ -200,13 +198,14 @@ build/test-shape build/test-font: build/test-%: tests/test_%.c src/island_view.c
 		$(LDFLAGS) -o "$@" $< src/island_view.c src/island_panel.c src/island_holidays.c \
 		$$(pkg-config --libs pangocairo gio-2.0) -lm $(LDLIBS)
 
-build/test-interaction: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefile
+build/test-interaction: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefile native/packages.txt native/sources.txt
 	mkdir -p -- build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags $(PKGS)) \
 		$(LDFLAGS) -o "$@" tests/test_interaction.c $(filter-out src/main.c,$(SOURCES)) \
 		$$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
 
 clean:
+	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda
 	rm -f -- build/test-history build/test-camera build/test-controls
 	rm -f -- build/test-inbox build/test-notifications build/test-native build/test-shelf-store build/test-privacy
 	rm -f -- build/test-timer build/test-agenda build/test-holidays build/orbit-agenda

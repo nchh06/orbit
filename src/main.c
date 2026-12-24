@@ -3641,7 +3641,9 @@ static gboolean parse_page_order(IslandScene *s, const char *csv)
     return TRUE;
 }
 
-int main(int argc, char **argv)
+/* Called once on the main thread. GLib can reorder argv but does not own
+ * its storage. No argument or caller-owned callback survives this call. */
+int orbit_run(int argc, char **argv)
 {
     Preview p = { .close_delay_ms = DEFAULT_CLOSE_DELAY_MS, .ui_scale = 100,
                   .low_threshold = 20,
@@ -4283,3 +4285,10 @@ int main(int argc, char **argv)
         close(lock_fd);
     return p.smoke && !p.smoke_complete ? 1 : 0;
 }
+
+#ifndef ORBIT_RUST_ENTRY
+int main(int argc, char **argv)
+{
+    return orbit_run(argc, argv);
+}
+#endif
