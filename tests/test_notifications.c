@@ -618,7 +618,7 @@ static void test_native_burst(GDBusConnection *client)
     native_wait(&version, 1);
     const char *server_version;
     g_variant_get_child(version.reply, 2, "&s", &server_version);
-    g_assert_cmpstr(server_version, ==, "0.1.1");
+    g_assert_cmpstr(server_version, ==, "0.1.2");
     g_variant_unref(version.reply);
 
     NativeReply calls[64] = {0};

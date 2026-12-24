@@ -2,16 +2,16 @@
 
 Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It has two layouts, `island` and `notch`, with media controls, a calendar, timers and a file shelf.
 
-**[Orbit 0.1.1](https://github.com/nchh06/orbit/releases/tag/v0.1.1)** runs without Noctalia. Use the command line to configure this version; there is no separate Settings window yet. Open Quick Tools from Home for device controls.
+**[Orbit 0.1.2](https://github.com/nchh06/orbit/releases/tag/v0.1.2)** runs without Noctalia. Use the command line to configure this version; there is no separate Settings window yet. Open Quick Tools from Home for device controls.
 
 ## Run the Linux x86-64 build
 
 Download the archive and its `.sha256` file to an empty directory. Verify the checksum **before** extracting:
 
 ```sh
-sha256sum -c orbit-v0.1.1-linux-x86_64.tar.gz.sha256
-tar -xzf orbit-v0.1.1-linux-x86_64.tar.gz
-cd orbit-v0.1.1-linux-x86_64
+sha256sum -c orbit-v0.1.2-linux-x86_64.tar.gz.sha256
+tar -xzf orbit-v0.1.2-linux-x86_64.tar.gz
+cd orbit-v0.1.2-linux-x86_64
 ./orbit --style notch --motion dynamic
 ```
 
@@ -28,6 +28,12 @@ Orbit shares a per-display lock with the Noctalia plugin. If another instance is
 - `--app-dnd` starts Orbit with app banners and Native sounds muted. Toggle this in Quick Tools. This is **Orbit-only**: it does not read or change the desktop daemon's DND state. Notification history can still be collected in memory. Leave notifications disabled if Orbit should not receive content.
 - Shelf is RAM-only by default. `--persist-shelf` stores local references and pins in `$XDG_STATE_HOME/orbit/shelf` (normally `~/.local/state/orbit/shelf`). Running without the option leaves saved references untouched. Orbit does not migrate the plugin's shelf.
 - `./orbit --help` lists the remaining options. Shell-specific shortcuts and night-light alerts are not available in this release.
+
+### Playback and notification clicks
+
+When you scroll through videos, Orbit keeps the media view for up to two seconds if the player disappears between clips. It waits 600 ms before treating an external pause as intentional. The controls in Orbit respond as soon as the player confirms your command. Use `--no-media-alerts` to hide playback messages without disabling the media view.
+
+On Hyprland, clicking a notification in the Native notification center asks the app to open it if the action is still available. Orbit also tries to bring a matching window to the front, even on another workspace. If several windows match, Orbit leaves the choice to the app. An expired notification can still lead to an existing window, but Orbit cannot restore an expired action. Use `--no-app-fallback` to rely on notification actions alone.
 
 ### Receive notifications in Orbit instead of Noctalia
 
