@@ -2,7 +2,32 @@
 
 Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It has two layouts, `island` and `notch`, with media controls, a calendar, timers and a file shelf.
 
-**Development snapshot, not a standalone release.** The C17 application builds without a shell plugin. Settings, Control Center, theme and notification handling still contain Noctalia integrations. Native mode can request notification ownership from Noctalia. Do not enable it on a live desktop for testing. This snapshot also retains the existing session lock and optional Shelf storage path.
+**[Orbit 0.1.0](https://github.com/nchh06/orbit/releases/tag/v0.1.0)** is the first standalone release. It runs without Noctalia. Use the command line to configure this version; there is no separate Settings window yet. Open Quick Tools from Home for device controls.
+
+## Run the Linux x86-64 build
+
+Download the archive and its `.sha256` file to an empty directory. Verify the checksum **before** extracting:
+
+```sh
+sha256sum -c orbit-v0.1.0-linux-x86_64.tar.gz.sha256
+tar -xzf orbit-v0.1.0-linux-x86_64.tar.gz
+cd orbit-v0.1.0-linux-x86_64
+./orbit --style notch --motion dynamic
+```
+
+Keep `orbit`, `orbit-tabs` and `orbit-agenda` together. The archive uses system libraries, not a bundled runtime. It requires a Wayland compositor with layer-shell support. Hyprland is the primary target; pointer tracking, game detection and fullscreen policies use its IPC. See the build section for library names. If the binary is incompatible with your distribution, build from source.
+
+Orbit shares a per-display lock with the Noctalia plugin. If another instance is running, Orbit exits without stopping it. To switch, first finish recordings and save what you need from the RAM shelf and timers, then stop the other instance yourself. Exit Orbit with `Ctrl+C` before switching back. There is no automatic startup or system-wide installation.
+
+### Options
+
+- `--style island` (default) or `--style notch`. Use `--accent-color 9addcc` and `--background-color 101010` for custom colors. No shell palette is loaded.
+- `--auto-restart` retries exit status 1 at most three times per rolling minute. Omit it if another service manager handles restarts. A busy session lock exits with status 2.
+- Notifications are off by default. Use `--app-notifications --notification-backend native` to receive notifications **only if** `org.freedesktop.Notifications` is free. Orbit never replaces an existing receiver.
+- `--app-notifications --notification-backend mirror` reads active notifications from an existing daemon via its optional `GetNotifications` extension. Standard notification support alone is not enough. Mirroring can duplicate banners.
+- `--app-dnd` starts Orbit with app banners and Native sounds muted. Toggle this in Quick Tools. This is **Orbit-only**: it does not read or change the desktop daemon's DND state. Notification history can still be collected in memory. Leave notifications disabled if Orbit should not receive content.
+- Shelf is RAM-only by default. `--persist-shelf` stores local references and pins in `$XDG_STATE_HOME/orbit/shelf` (normally `~/.local/state/orbit/shelf`). Running without the option leaves saved references untouched. Orbit does not migrate the plugin's shelf.
+- `./orbit --help` lists the remaining options. Shell-specific shortcuts and night-light alerts are not available in this release.
 
 ## Build
 
@@ -27,7 +52,7 @@ bash tests/isolated-wayland.sh regression
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native
 ```
 
-The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus-run-session`. Audio tests use PipeWire, PipeWire Pulse, WirePlumber and `pactl` with a silent virtual sink. Wayland tests require virtual KWin and an accessible DRM render node. The Native test uses Python with PyGObject, `pw-cli`, a private PipeWire server and simulated Do Not Disturb state. No running Noctalia session is required.
+The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus-run-session`. Audio tests use PipeWire, PipeWire Pulse, WirePlumber and `pactl` with a silent virtual sink. Wayland tests require virtual KWin and an accessible DRM render node. The Native test uses Python with PyGObject, `pw-cli` and a private PipeWire server. It checks startup with local DND, duplicate launches, reconnection and shutdown without a shell plugin.
 
 For longer runs, use `bash tests/isolated-wayland.sh ui` to exercise both layouts or omit `ORBIT_SOAK_ROUNDS` to run all 30 Native rounds. These tests use synthetic inputs and do not establish compatibility with physical devices.
 
