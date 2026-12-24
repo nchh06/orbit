@@ -298,7 +298,7 @@ static void method_call(GDBusConnection *connection, const char *sender, const c
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(^as)", capabilities));
     } else if (!strcmp(method, "GetServerInformation")) {
         g_dbus_method_invocation_return_value(invocation,
-            g_variant_new("(ssss)", "Orbit", "Orbit", "0.1.0", "1.2"));
+            g_variant_new("(ssss)", "Orbit", "Orbit", "0.1.1", "1.2"));
     } else if (!strcmp(method, "Notify")) {
         guint id = notify(native, sender, parameters);
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(u)", id));

@@ -130,7 +130,7 @@ static void test_ownership(void)
     const char *name, *vendor, *version, *spec;
     g_variant_get(info, "(&s&s&s&s)", &name, &vendor, &version, &spec);
     g_assert_cmpstr(name, ==, "Orbit");
-    g_assert_cmpstr(version, ==, "0.1.0");
+    g_assert_cmpstr(version, ==, "0.1.1");
     g_assert_cmpstr(spec, ==, "1.2");
     g_autoptr(GVariant) list = call(client, "GetNotifications", NULL, &error);
     g_assert_null(list);
