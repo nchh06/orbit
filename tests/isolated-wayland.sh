@@ -2,13 +2,13 @@
 # KWin needs one DRM render node, not input, capture or display-control devices.
 set -euo pipefail
 case ${1:-} in
-    ui|native|regression|handoff) ;;
-    *) echo "Usage: bash tests/isolated-wayland.sh ui|native|regression|handoff" >&2; exit 2 ;;
+    ui|native|regression|handoff|control) ;;
+    *) echo "Usage: bash tests/isolated-wayland.sh ui|native|regression|handoff|control [rust]" >&2; exit 2 ;;
 esac
 app_dir="$PWD/build"
 if (( $# > 1 )); then
     if [[ $# != 2 || $2 != rust || $1 == ui ]]; then
-        echo "Only regression, native and handoff accept the optional rust argument" >&2
+        echo "Only regression, native, handoff and control accept the optional rust argument" >&2
         exit 2
     fi
     app_dir="$PWD/build/rust"
@@ -57,7 +57,7 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
             exit 1
         fi
     done
-    if [[ $1 == handoff ]]; then
+    if [[ $1 == handoff || $1 == control ]]; then
         export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/r/no-system-bus
     fi
     kwin_wayland --virtual --width 1536 --height 960 --scale 1.25 --socket orbit-test \
@@ -78,6 +78,12 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
         fi
     elif [[ $1 == handoff ]]; then
         python3 -B /tests/handoff.py
+    elif [[ $1 == control ]]; then
+        unset ISLAND_TEST_SOAK
+        if [[ $2 == rust ]]; then
+            exec bash /tests/control.sh rust
+        fi
+        exec bash /tests/control.sh
     elif [[ $1 == ui ]]; then
         G_DEBUG=fatal-warnings /build/test-interaction -p /interaction/soak | tee /tmp/ui.log
         grep -qx "ok 1 /interaction/soak" /tmp/ui.log
