@@ -105,7 +105,7 @@ static double notch_shoulder(const IslandScene *s)
 {
     /* Width includes the shoulders, so the drawing and compositor region
      * never need to extend outside the animated geometry. */
-    return s->notch && !s->round_top
+    return !s->round_top
         ? fmin(12.0, fmin(capsule_radius(s) * .46, s->height / 3.0)) : 0;
 }
 
@@ -167,7 +167,7 @@ gboolean island_view_contains(const IslandScene *s, double x, double y)
     if (!(x >= 0 && x < s->width && y >= s->y && y - s->y < s->height))
         return FALSE;
     double inset = island_view_side_inset(s, y);
-    return x >= inset && (s->notch ? x < s->width - inset : x <= s->width - inset);
+    return x >= inset && x < s->width - inset;
 }
 
 static void dot(cairo_t *cr, double x, double y, double r)
@@ -212,35 +212,19 @@ static void show_text_at(PangoLayout *layout, cairo_t *cr, double x, double y,
     pango_cairo_show_layout(cr, layout);
 }
 
-static void positioned_text(PangoLayout *layout, cairo_t *cr, const char *value,
-                            double x, double cy, double width, double size,
-                            PangoWeight weight, PangoAlignment alignment,
-                            unsigned rgb, double alpha, double slide_from_center,
-                            const char *clock_fallback)
-{
-    if (width < 1 || alpha <= 0)
-        return;
-    const gboolean customized = plain_layout(layout, cr, value, width, size,
-                                              weight, alignment, clock_fallback);
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, NULL, &logical);
-    if (slide_from_center > 0) {
-        PangoRectangle line;
-        pango_layout_line_get_extents(pango_layout_get_line_readonly(layout, 0),
-                                      NULL, &line);
-        x += fmax(0, width - (double)line.width / PANGO_SCALE) * .5 * slide_from_center;
-    }
-    ink(cr, rgb, alpha);
-    show_text_at(layout, cr, x, cy - logical.y - logical.height / 2.0, width, customized);
-}
-
 static void text(PangoLayout *layout, cairo_t *cr, const char *value,
                  double x, double cy, double width, double size,
                  PangoWeight weight, PangoAlignment alignment,
                  unsigned rgb, double alpha)
 {
-    positioned_text(layout, cr, value, x, cy, width, size, weight, alignment,
-                    rgb, alpha, 0, NULL);
+    if (width < 1 || alpha <= 0)
+        return;
+    const gboolean customized = plain_layout(layout, cr, value, width, size,
+                                              weight, alignment, NULL);
+    PangoRectangle logical;
+    pango_layout_get_pixel_extents(layout, NULL, &logical);
+    ink(cr, rgb, alpha);
+    show_text_at(layout, cr, x, cy - logical.y - logical.height / 2.0, width, customized);
 }
 
 static void artwork(cairo_t *cr, double x, double y, double size, double alpha)
@@ -555,23 +539,6 @@ static void live_cover_rounded(cairo_t *cr, const IslandScene *s, double x, doub
         cairo_restore(cr);
 }
 
-static void live_cover(cairo_t *cr, const IslandScene *s, double x, double y,
-                       double size, unsigned accent, double alpha)
-{
-    live_cover_rounded(cr, s, x, y, size, size * .24, accent, alpha);
-}
-
-static void skip_mark(cairo_t *cr, double x, double y, int dir, double alpha)
-{
-    ink(cr, 0xe0e4df, alpha);
-    cairo_move_to(cr, x - dir * 5, y - 5);
-    cairo_line_to(cr, x + dir * 2.5, y);
-    cairo_line_to(cr, x - dir * 5, y + 5);
-    cairo_close_path(cr);
-    rounded(cr, x + dir * 5 - .8, y - 5, 1.6, 10, .8);
-    cairo_fill(cr);
-}
-
 static void audio_mark(cairo_t *cr, double x, double y, gboolean mic,
                        gboolean muted, unsigned color, double alpha)
 {
@@ -611,14 +578,6 @@ static void audio_mark(cairo_t *cr, double x, double y, gboolean mic,
 }
 
 enum {
-    AUDIO_MIN_WIDTH = 280,
-    OUTPUT_X = 18,
-    OUTPUT_WIDTH = 93,
-    VOLUME_START = 119,
-    VOLUME_END_INSET = 146,
-    MIC_INSET = 101,
-    AUDIO_CONTROL_HALF = 14,
-    AUDIO_SPLIT_MIN_WIDTH = 306, AUDIO_ICON_WIDTH = 30,
     BRIGHTNESS_WIDTH = 114, BRIGHTNESS_MIN_WIDTH = 86,
     BRIGHTNESS_TRACK_INSET = 27, BRIGHTNESS_LABEL_WIDTH = 29
 };
@@ -637,204 +596,9 @@ static double brightness_end(BrightnessControl b)
     return b.right - BRIGHTNESS_LABEL_WIDTH - 4;
 }
 
-static void draw_brightness(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                            BrightnessControl b, unsigned accent, double alpha);
-static void draw_auto_sliders(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                              unsigned accent, double alpha);
-
-static double audio_y(const IslandScene *s)
-{
-    return s->demo_media || s->media.has_player ? 234 : 76;
-}
-
-static double audio_alpha(const IslandScene *s, double opened)
-{
-    double y = audio_y(s);
-    return opened * ease(y + 16, y + 22, s->height);
-}
-
-static gboolean audio_split(const IslandScene *s)
-{
-    return s->has_brightness && s->width >= AUDIO_SPLIT_MIN_WIDTH;
-}
-
-static BrightnessControl legacy_brightness(const IslandScene *s)
-{
-    return (BrightnessControl){s->width - OUTPUT_X - BRIGHTNESS_WIDTH,
-                               s->width - OUTPUT_X, audio_y(s)};
-}
-
-static double mic_start(const IslandScene *s)
-{
-    return audio_split(s) ? legacy_brightness(s).left - 12 - AUDIO_ICON_WIDTH :
-                            s->width - MIC_INSET;
-}
-
-static double volume_start(const IslandScene *s)
-{
-    return audio_split(s) ? OUTPUT_X + AUDIO_ICON_WIDTH + 10 : VOLUME_START;
-}
-
-static double volume_end(const IslandScene *s)
-{
-    return audio_split(s) ? mic_start(s) - 43 : s->width - VOLUME_END_INSET;
-}
-
 static double volume_value(const IslandAudioSnapshot *a)
 {
     return isfinite(a->output_volume) ? fmax(0.0, a->output_volume) : 0;
-}
-
-static void audio_row(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                      const IslandAudioSnapshot *a, unsigned accent, double opened)
-{
-    double cy = audio_y(s);
-    double alpha = audio_alpha(s, opened);
-    if (alpha <= 0)
-        return;
-    ink(cr, 0xffffff, .085 * alpha);
-    cairo_rectangle(cr, OUTPUT_X, cy - 20, s->width - 2 * OUTPUT_X, 1);
-    cairo_fill(cr);
-
-    if (s->auto_sliders) {
-        draw_auto_sliders(layout, cr, s, accent, alpha);
-        if (s->width >= AUDIO_MIN_WIDTH && a->has_input) {
-            const double mic = s->width - OUTPUT_X - AUDIO_ICON_WIDTH / 2;
-            ink(cr, 0xffffff, .075 * alpha);
-            rounded(cr, mic - AUDIO_ICON_WIDTH / 2, cy - 13, AUDIO_ICON_WIDTH, 26, 13);
-            cairo_fill(cr);
-            audio_mark(cr, mic, cy, TRUE, a->input_muted, 0xe0e4df, alpha);
-        } else if (!a->has_output && !a->has_input && !s->has_brightness) {
-            text(layout, cr, "Không có thiết bị âm thanh", OUTPUT_X, cy,
-                 s->width - 2 * OUTPUT_X, 12, PANGO_WEIGHT_MEDIUM,
-                 PANGO_ALIGN_CENTER, 0xb5bfba, alpha);
-        }
-        return;
-    }
-
-    const gboolean split = audio_split(s);
-    const BrightnessControl brightness = legacy_brightness(s);
-    if (split)
-        draw_brightness(layout, cr, s, brightness, accent, alpha);
-
-    if ((!a->has_output && !a->has_input) || s->width < AUDIO_MIN_WIDTH) {
-        text(layout, cr, a->has_output || a->has_input ? "Âm thanh" :
-             "Không có thiết bị âm thanh", OUTPUT_X, cy,
-             split ? brightness.left - OUTPUT_X - 10 : s->width - 2 * OUTPUT_X,
-             split ? 10 : 12, PANGO_WEIGHT_MEDIUM,
-             PANGO_ALIGN_CENTER, 0xb5bfba, alpha);
-        return;
-    }
-
-    const double mic = mic_start(s);
-    const double speaker_width = split ? AUDIO_ICON_WIDTH : OUTPUT_WIDTH;
-    const double mic_width = split ? AUDIO_ICON_WIDTH : MIC_INSET - OUTPUT_X;
-    const double start = volume_start(s);
-    const double end = volume_end(s);
-    const char *speaker = !a->has_output ? "Không có loa" :
-                          a->output_muted ? "Loa đã tắt" : "Loa";
-    const char *input = !a->has_input ? "Không có mic" :
-                        a->input_muted ? "Mic đã tắt" : "Mic bật";
-    unsigned speaker_ink = a->has_output ? 0xe0e4df : 0x9da8a3;
-    unsigned mic_ink = a->has_input ? 0xe0e4df : 0x9da8a3;
-    ink(cr, 0xffffff, (a->has_output ? .075 : .035) * alpha);
-    rounded(cr, OUTPUT_X, cy - 13, speaker_width, 26, 13);
-    cairo_fill(cr);
-    audio_mark(cr, OUTPUT_X + (split ? speaker_width / 2 : 14), cy,
-                FALSE, !a->has_output || a->output_muted,
-                speaker_ink, alpha);
-    if (!split)
-        text(layout, cr, speaker, OUTPUT_X + 26, cy, OUTPUT_WIDTH - 31, 10,
-             PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, speaker_ink, alpha);
-
-    ink(cr, 0xffffff, (a->has_output ? .17 : .065) * alpha);
-    rounded(cr, start, cy - 2, end - start, 4, 2);
-    cairo_fill(cr);
-    if (a->has_output) {
-        double level = volume_value(a);
-        double fill = (end - start) * fmin(1.0, level);
-        ink(cr, a->output_muted ? 0x9da8a3 : accent, alpha);
-        if (fill > 0) {
-            rounded(cr, start, cy - 2, fill, 4, 2);
-            cairo_fill(cr);
-        }
-        dot(cr, start + fill, cy, 3.5);
-        char percent[32];
-        g_snprintf(percent, sizeof percent, "%.0f%%", level * 100);
-        text(layout, cr, percent, end + 6, cy, mic - end - 11, 11,
-             PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, 0xc8d2cd, alpha);
-    }
-
-    ink(cr, 0xffffff, (a->has_input ? .075 : .035) * alpha);
-    rounded(cr, mic, cy - 13, mic_width, 26, 13);
-    cairo_fill(cr);
-    audio_mark(cr, mic + (split ? mic_width / 2 : 12), cy,
-                TRUE, !a->has_input || a->input_muted,
-                mic_ink, alpha);
-    if (!split)
-        text(layout, cr, input, mic + 22, cy, MIC_INSET - OUTPUT_X - 26, 10,
-             PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, mic_ink, alpha);
-}
-
-static void expanded_demo(PangoLayout *layout, cairo_t *cr,
-                          const IslandScene *s, unsigned accent, double alpha,
-                          gboolean shared_track)
-{
-    const double w = s->width, h = s->height;
-    double title_alpha = alpha * ease(101, 114, h);
-    if (title_alpha > 0) {
-        if (!shared_track) {
-            artwork(cr, 16, 44, 48, title_alpha);
-            text(layout, cr, "Midnight City", 76, 60, w - 92, 18,
-                 PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, title_alpha);
-        }
-        text(layout, cr, "M83", 76, 81, w - 92, 12, PANGO_WEIGHT_MEDIUM,
-             PANGO_ALIGN_LEFT, 0xb5bfba, title_alpha);
-    }
-    demo_spectrum(cr, 17, 122, w - 34, 38, 24, s->elapsed, accent,
-                  alpha * ease(148, 162, h));
-
-    double seek_alpha = alpha * ease(175, 186, h);
-    ink(cr, 0xffffff, .13 * seek_alpha);
-    rounded(cr, 49, 158, w - 98, 3, 1.5);
-    cairo_fill(cr);
-    ink(cr, accent, seek_alpha);
-    rounded(cr, 49, 158, (w - 98) * .42, 3, 1.5);
-    cairo_fill(cr);
-    dot(cr, 49 + (w - 98) * .42, 159.5, 3);
-    text(layout, cr, "1:42", 16, 159, 30, 10, PANGO_WEIGHT_MEDIUM,
-         PANGO_ALIGN_LEFT, 0xb5bfba, seek_alpha);
-    text(layout, cr, "4:03", w - 46, 159, 30, 10, PANGO_WEIGHT_MEDIUM,
-         PANGO_ALIGN_RIGHT, 0xb5bfba, seek_alpha);
-
-    double buttons = alpha * ease(213, 224, h);
-    ink(cr, 0xffffff, .085 * buttons);
-    dot(cr, w / 2, 193, 15);
-    pause_mark(cr, w / 2, 193, buttons);
-    skip_mark(cr, w / 2 - 43, 193, -1, buttons);
-    skip_mark(cr, w / 2 + 43, 193, 1, buttons);
-
-    const IslandAudioSnapshot example = {
-        .has_output = TRUE, .has_input = TRUE, .input_muted = TRUE,
-        .output_volume = .65,
-    };
-    audio_row(layout, cr, s, &example, accent, alpha);
-}
-
-enum {
-    LIVE_PAD = 18,
-    COMPACT_BUTTON_INSET = 25,
-    COMPACT_BUTTON_Y = 22,
-    SEEK_Y = 144,
-    SEEK_LABEL_Y = 160,
-    BUTTON_Y = 188,
-    BUTTON_STEP = 52,
-    BUTTON_HALF = 20
-};
-
-static double compact_alpha(const IslandScene *s)
-{
-    return 1 - ease(.15, .44, s->expansion);
 }
 
 static double expanded_alpha(const IslandScene *s)
@@ -854,46 +618,11 @@ static gboolean compact_timer_visible(const IslandScene *s)
            !audio_notice(s) && !s->system_notice;
 }
 
-static gboolean shared_media_track(const IslandScene *s)
-{
-    return s->elastic_motion && !audio_notice(s) &&
-           (s->demo_media || (s->media.has_player && s->media.playing));
-}
-
 static double dynamic_music_alpha(const IslandScene *s)
 {
     if (s->demo_media)
         return 1;
     return s->media.has_player ? ease(.08, .90, s->music_progress) : 0;
-}
-
-static double dynamic_notice_alpha(const IslandScene *s)
-{
-    return audio_notice(s) ? 1 - ease(.06, .36, s->expansion) : 0;
-}
-
-static double compact_button_y(const IslandScene *s)
-{
-    if (s->dynamic_motion)
-        return COMPACT_BUTTON_Y + fmin(4 * (1 - dynamic_music_alpha(s)),
-                                       fmax(0, s->height - 36));
-    return COMPACT_BUTTON_Y;
-}
-
-static double compact_controls_alpha(const IslandScene *s)
-{
-    if (s->dynamic_motion)
-        return dynamic_music_alpha(s) * (1 - dynamic_notice_alpha(s)) *
-               (1 - ease(.05, .27, s->expansion));
-    if (shared_media_track(s))
-        return 1 - ease(.05, .27, s->expansion);
-    return compact_alpha(s);
-}
-
-static double header_alpha(const IslandScene *s, double opened, gboolean shared_track)
-{
-    return opened * ease(43, 50, s->height) *
-           (shared_track ? ease(.48, .63, s->expansion) : 1);
 }
 
 static void draw_audio_notice(PangoLayout *layout, cairo_t *cr,
@@ -918,8 +647,7 @@ static void draw_audio_notice(PangoLayout *layout, cairo_t *cr,
     }
     double group = mic || muted || !available ? 112 : 146;
     double x = (s->width - group) / 2;
-    double y = s->notch ? fmin(s->height, 48) / 2
-                        : s->media.has_player && s->media.playing ? 22 : 20;
+    double y = fmin(s->height, 48) / 2;
     unsigned color = available && !muted ? accent : 0xc8d2cd;
     ink(cr, color, .12 * alpha);
     dot(cr, x + 12, y, 11);
@@ -934,7 +662,7 @@ static void draw_compact_volume(PangoLayout *layout, cairo_t *cr,
     const IslandAudioSnapshot *a = &s->audio;
     const gboolean audible = a->has_output && !a->output_muted;
     const unsigned speaker = audible ? accent : 0x9da8a3;
-    const double cy = fmin(s->height, s->notch ? 48 : 46) / 2;
+    const double cy = fmin(s->height, 48) / 2;
     const double track_x = 44;
     const double label_width = 38;
     const double label_x = s->width - 14 - label_width;
@@ -1057,16 +785,6 @@ static void draw_system_notice(PangoLayout *layout, cairo_t *cr, const IslandSce
          PANGO_ALIGN_RIGHT, 0xf4efe6, alpha);
 }
 
-static double seek_alpha(const IslandScene *s)
-{
-    return expanded_alpha(s) * ease(171, 183, s->height);
-}
-
-static double buttons_alpha(const IslandScene *s)
-{
-    return expanded_alpha(s) * ease(208, 218, s->height);
-}
-
 static gboolean can_seek(const IslandMediaSnapshot *media)
 {
     return media->can_seek && media->length_us > 0;
@@ -1079,7 +797,7 @@ static const char *track_title(const IslandMediaSnapshot *media)
 
 enum {
     PLAYER_CHIP_WIDTH = 98, PLAYER_CHIP_HALF = 11, PLAYER_CHIP_MIN_SPAN = 196,
-    IDLE_SOURCE_WIDTH = 74, IDLE_SOURCE_Y = 48, NOTCH_IDLE_SOURCE_Y = 83,
+    IDLE_SOURCE_WIDTH = 74, NOTCH_IDLE_SOURCE_Y = 83,
     OPTION_HALF = 14, LYRIC_TIME_SPACE = 53
 };
 
@@ -1309,7 +1027,7 @@ static gboolean banner_close_visible(const IslandScene *s)
 gboolean island_view_banner_close_hit(const IslandScene *s, double x, double y)
 {
     return banner_close_visible(s) && island_view_contains(s, x, y) &&
-           fabs(x - s->x - s->width + (s->notch ? 38 : 28)) <= 16 &&
+           fabs(x - s->x - s->width + 38) <= 16 &&
            fabs(y - s->y - s->height / 2) <= 16;
 }
 
@@ -1319,11 +1037,11 @@ static void draw_app_banner(PangoLayout *layout, cairo_t *cr, const IslandScene 
     const gboolean has_title = s->app_title && *s->app_title;
     const gboolean has_body = s->app_body && *s->app_body;
     const double w = s->width, h = s->height, cy = h / 2;
-    const double pad = s->notch ? 28 : 20;
-    const double target_w = s->notch ? 416 : 336;
+    const double pad = 28;
+    const double target_w = 416;
     /* The banner animates on the compact track: expansion can stay at zero.
      * Wait for room on both axes before introducing detail. */
-    const double room = ease(s->notch ? 248 : 208, target_w - 20, w);
+    const double room = ease(248, target_w - 20, w);
     const double grow = ease(40, 84, h);
     const double size = fmin(between(24, 40, grow), fmin(h * .72, w * .38));
     const double gap = between(9, 12, grow);
@@ -1331,7 +1049,7 @@ static void draw_app_banner(PangoLayout *layout, cairo_t *cr, const IslandScene 
 
     const gboolean close = banner_close_visible(s);
     if (close) {
-        const double cx = w - (s->notch ? 38 : 28);
+        const double cx = w - 38;
         cairo_save(cr);
         ink(cr, 0xffffff, .11);
         dot(cr, cx, cy, 12);
@@ -1392,21 +1110,6 @@ static void draw_app_banner(PangoLayout *layout, cairo_t *cr, const IslandScene 
     }
 }
 
-static double island_chip_reserve(const IslandScene *s)
-{
-    return player_chip_visible(s, s->width - 97) ? PLAYER_CHIP_WIDTH + 8 : 0;
-}
-
-static double island_track_alpha(const IslandScene *s)
-{
-    return expanded_alpha(s) * ease(104, 117, s->height);
-}
-
-static double island_option_x(const IslandScene *s, int side)
-{
-    return s->width / 2 + side * 2 * BUTTON_STEP;
-}
-
 static const IslandPage default_pages[] = {
     PAGE_HOME, PAGE_SHELF, PAGE_CALENDAR, PAGE_NOTIFICATIONS, PAGE_QUICK
 };
@@ -1437,35 +1140,28 @@ typedef enum {
 
 enum {
     NOTCH_HOME_X = 40, NOTCH_HEADER_Y = 21, NOTCH_HEADER_HIT = 14,
-    ISLAND_HEADER_Y = 22, NOTCH_HEADER_STEP = 26, ISLAND_HEADER_STEP = 37
+    NOTCH_HEADER_STEP = 26
 };
 
 typedef struct {
     double x[HEADER_COUNT];
-    double first, last;
+    double last;
 } HomeHeader;
 
 static HomeHeader home_header(const IslandScene *s)
 {
     const gboolean home = s->page == PAGE_HOME;
     const gboolean enabled[] = {
-        s->notch, home && (s->time_tools || s->agenda_enabled),
-        (s->notch || home) && island_view_page_enabled(s, PAGE_SHELF),
+        TRUE, home && (s->time_tools || s->agenda_enabled),
+        island_view_page_enabled(s, PAGE_SHELF),
         home && island_view_page_enabled(s, PAGE_NOTIFICATIONS),
         home && island_view_page_enabled(s, PAGE_QUICK)
     };
-    /* Anchor Island at the first enabled button's usual offset: the time and
-     * shelf stay put when later features are turned off. */
-    const double step = s->notch ? NOTCH_HEADER_STEP : ISLAND_HEADER_STEP;
-    HomeHeader row = {0};
-    for (int i = 0; i < HEADER_COUNT; ++i) {
+    HomeHeader row = {.x = {[HEADER_HOME] = NOTCH_HOME_X}, .last = NOTCH_HOME_X};
+    for (int i = HEADER_TIME; i < HEADER_COUNT; ++i) {
         if (!enabled[i])
             continue;
-        if (!row.first)
-            row.first = row.last = s->notch ? NOTCH_HOME_X :
-                       s->width - 165 + (i - HEADER_TIME) * step;
-        else
-            row.last += step;
+        row.last += NOTCH_HEADER_STEP;
         row.x[i] = row.last;
     }
 
@@ -1493,159 +1189,6 @@ static HomeHeader home_header(const IslandScene *s)
     return row;
 }
 
-static double header_slot_half(const IslandScene *s)
-{
-    return s->notch ? NOTCH_HEADER_STEP / 2.0 : 14;
-}
-
-static double home_header_y(const IslandScene *s)
-{
-    return s->notch ? NOTCH_HEADER_Y : ISLAND_HEADER_Y;
-}
-
-static double island_header_text_end(const IslandScene *s)
-{
-    const HomeHeader row = home_header(s);
-    return row.first ? row.first - header_slot_half(s) - 8 : s->width;
-}
-
-static double island_moving_title_width(const IslandScene *s, double x, double y, double width)
-{
-    if (!home_header(s).first || y >= 47)
-        return width;
-    const double reserved = fmin(width, island_header_text_end(s) - x);
-    return between(width, reserved, ease(.40, .52, s->expansion));
-}
-
-static void draw_shared_date(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                             const char *date, double header_width, gboolean clock)
-{
-    double t = ease(0, .88, s->expansion);
-    double room = ease(0, .44, s->expansion);
-    positioned_text(layout, cr, date, between(12, LIVE_PAD, t), between(17.5, 22, t),
-                    between(s->width - 24, header_width, room), 13,
-                    PANGO_WEIGHT_SEMIBOLD, t == 0 ? PANGO_ALIGN_CENTER : PANGO_ALIGN_LEFT,
-                    0xf4efe6, 1, t == 0 ? 0 : 1 - t, clock ? ISLAND_LABEL_FAMILY : NULL);
-}
-
-static CoverSlot island_moving_cover(const IslandScene *s, gboolean dynamic, double *travel)
-{
-    const gboolean demo = s->demo_media;
-    const double end_y = demo ? 44 : 45, end_size = demo ? 48 : 49;
-    const double cy = dynamic ? compact_button_y(s) : 22;
-    double t = ease(0, .88, s->expansion), alpha = 1;
-    if (dynamic) {
-        /* Height can lag expansion or lead it on reversal. Keep the shared
-         * cover inside the silhouette even while the two axes catch up. */
-        t = fmin(t, CLAMP((s->height - 4 - cy - 12) /
-                          (end_y + end_size - cy - 12), 0.0, 1.0));
-        alpha = (1 - dynamic_notice_alpha(s)) *
-            between(dynamic_music_alpha(s), 1, ease(.56, .90, t));
-    }
-    if (travel)
-        *travel = t;
-    const double size = between(24, end_size, t);
-    return (CoverSlot){between(13, demo ? 16 : LIVE_PAD, t),
-                       between(cy - 12, end_y, t), size, size * .24, alpha};
-}
-
-static void draw_shared_track(PangoLayout *layout, cairo_t *cr,
-                              const IslandScene *s, unsigned accent, gboolean wave)
-{
-    const gboolean demo = s->demo_media;
-    const gboolean artist = s->media.artist && *s->media.artist;
-    double t;
-    const CoverSlot slot = island_moving_cover(s, FALSE, &t);
-    /* Release the compact title's right-hand space only as its controls leave. */
-    double room = ease(.22, .76, s->expansion);
-    if (demo)
-        artwork(cr, slot.x, slot.y, slot.size, 1);
-    else
-        live_cover(cr, s, slot.x, slot.y, slot.size, accent, 1);
-
-    const double tx = between(46, demo ? 76 : 79, t);
-    const double ty = between(22, demo || artist ? 60 : 70, t);
-    const double span = s->width - between(demo ? 145 : wave ? 138 : 98,
-                                           demo ? 92 : 97 + island_chip_reserve(s), room);
-    text(layout, cr, demo ? "Midnight City" : track_title(&s->media), tx, ty,
-         island_moving_title_width(s, tx, ty, span),
-         between(13, demo ? 18 : 19, t),
-         (PangoWeight)lround(between(PANGO_WEIGHT_SEMIBOLD, PANGO_WEIGHT_BOLD, t)),
-          PANGO_ALIGN_LEFT, 0xf4efe6, 1);
-}
-
-static void playback_button(cairo_t *cr, double x, double y, gboolean playing,
-                            gboolean enabled, double radius, unsigned accent,
-                            double alpha);
-
-static void draw_dynamic_content(PangoLayout *layout, cairo_t *cr,
-                                 const IslandScene *s, const char *date,
-                                 double date_width, unsigned accent, gboolean wave,
-                                 double opened, gboolean clock)
-{
-    const gboolean demo = s->demo_media;
-    const double music = dynamic_music_alpha(s);
-    const double notice = dynamic_notice_alpha(s);
-    const double content = 1 - notice;
-    const double t = ease(0, .88, s->expansion);
-    const double header = header_alpha(s, opened, TRUE);
-    const double date_room = home_header(s).first ?
-        fmax(header, ease(.28, .52, s->expansion)) : header;
-
-    /* The same date moves from the center into the header; when music owns
-     * the compact capsule, reveal the date only once it has its own row. */
-    positioned_text(layout, cr, date, between(12, LIVE_PAD, t),
-                    between(17.5 - 12 * music, 22, t),
-                    between(s->width - 24, date_width, date_room),
-                    13, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4efe6,
-                    content * between(1, header, ease(0, .75, music)), 1 - t,
-                    clock ? ISLAND_LABEL_FAMILY : NULL);
-
-    if (demo || s->media.has_player) {
-        const double cy = compact_button_y(s);
-        double travel;
-        const CoverSlot slot = island_moving_cover(s, TRUE, &travel);
-        const double alpha = slot.alpha;
-        if (alpha > 0) {
-            if (demo)
-                artwork(cr, slot.x, slot.y, slot.size, alpha);
-            else
-                live_cover(cr, s, slot.x, slot.y, slot.size, accent, alpha);
-            const gboolean artist = s->media.artist && *s->media.artist;
-            const double tx = between(46, demo ? 76 : 79, travel);
-            const double ty = between(cy, demo || artist ? 60 : 70, travel);
-            const double span = s->width - between(demo ? 145 : wave ? 138 : 98,
-                demo ? 92 : 97 + island_chip_reserve(s), ease(.22, .76, s->expansion));
-            text(layout, cr, demo ? "Midnight City" : track_title(&s->media), tx, ty,
-                 island_moving_title_width(s, tx, ty, span),
-                 between(13, demo ? 18 : 19, travel),
-                 (PangoWeight)lround(between(PANGO_WEIGHT_SEMIBOLD, PANGO_WEIGHT_BOLD,
-                                              travel)),
-                 PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
-        }
-        const double controls = compact_controls_alpha(s);
-        if (controls > 0) {
-            if (demo) {
-                demo_spectrum(cr, s->width - 88, cy, 42, 16, 7, s->elapsed,
-                              accent, controls);
-                pause_mark(cr, s->width - COMPACT_BUTTON_INSET, cy, controls);
-            } else if (s->media.playing) {
-                if (wave)
-                    live_spectrum(cr, s->audio.spectrum, s->width - 84, cy, 40, 15, 7,
-                                  accent, controls);
-                playback_button(cr, s->width - COMPACT_BUTTON_INSET, cy, TRUE,
-                                s->media.can_toggle, 13, accent, controls);
-            }
-        }
-    }
-    if (notice > 0) {
-        if (s->audio_feedback == ISLAND_AUDIO_FEEDBACK_OUTPUT)
-            draw_compact_volume(layout, cr, s, accent, notice);
-        else
-            draw_audio_notice(layout, cr, s, accent, notice);
-    }
-}
-
 static void time_label(char *out, gsize size, gint64 duration)
 {
     gint64 seconds = MAX(duration, 0) / G_USEC_PER_SEC;
@@ -1669,117 +1212,6 @@ static void playback_button(cairo_t *cr, double x, double y, gboolean playing,
         play_mark(cr, x, y, alpha * (enabled ? 1 : .38));
 }
 
-static void expanded_live(PangoLayout *layout, cairo_t *cr,
-                          const IslandScene *s, unsigned accent, double alpha,
-                          gboolean shared_track)
-{
-    const IslandMediaSnapshot *m = &s->media;
-    const double w = s->width, h = s->height;
-    const gboolean show_status = !s->notification_center && !island_view_page_enabled(s, PAGE_QUICK);
-    if (!m->has_player) {
-        if (show_status)
-            text(layout, cr, "Chưa có nhạc", w - LIVE_PAD - 90, 22, 90, 11,
-                 PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_RIGHT, 0xb5bfba, header_alpha(s, alpha, shared_track));
-        source_chip(layout, cr, "Nguồn", IDLE_SOURCE_WIDTH, w - LIVE_PAD,
-                    IDLE_SOURCE_Y, accent, idle_source_alpha(s));
-        return;
-    }
-    if (show_status) {
-        const double badge = header_alpha(s, alpha, shared_track);
-        ink(cr, m->playing ? accent : 0xffffff, .10 * badge);
-        rounded(cr, w - LIVE_PAD - 90, 12, 90, 20, 10);
-        cairo_fill(cr);
-        text(layout, cr, m->playing ? "Đang phát" : "Không phát",
-             w - LIVE_PAD - 90, 22, 90, 11, PANGO_WEIGHT_SEMIBOLD,
-             PANGO_ALIGN_CENTER, m->playing ? accent : 0xc8d2cd, badge);
-    }
-
-    double title = island_track_alpha(s);
-    if (title > 0) {
-        const gboolean has_artist = m->artist && *m->artist;
-        const double reserve = island_chip_reserve(s);
-        const double span = w - 97 - reserve;
-        if (!shared_track) {
-            live_cover(cr, s, LIVE_PAD, 45, 49, accent, title);
-            text(layout, cr, track_title(m), 79, has_artist ? 60 : 70, span, 19,
-                 PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, title);
-        }
-        if (has_artist)
-            text(layout, cr, m->artist, 79, 81, span, 13, PANGO_WEIGHT_MEDIUM,
-                 PANGO_ALIGN_LEFT, 0xb5bfba, title);
-        if (reserve > 0)
-            player_chip(layout, cr, s, w - LIVE_PAD, 70, accent, title);
-        const double raise = title * raise_alpha(s);
-        const CoverSlot frame = cover_badge_frame(s, (CoverSlot){LIVE_PAD, 45, 49, 49 * .24, title});
-        raise_mark(cr, frame.x + frame.size - 10, frame.y + 10, raise);
-        cover_app_badge(cr, s->player_icon, frame.x + frame.size - 17,
-                        frame.y + frame.size - 17, 15, raise);
-    }
-    double wave = alpha * ease(136, 151, h);
-    if (wave > 0 && has_live_spectrum(s))
-        live_spectrum(cr, s->audio.spectrum, LIVE_PAD, 117, w - 2 * LIVE_PAD,
-                      26, ISLAND_SPECTRUM_BANDS, accent, wave);
-
-    double seek = seek_alpha(s);
-    if (seek > 0 && w > LIVE_PAD * 2) {
-        double span = w - LIVE_PAD * 2;
-        gint64 position = MAX(m->position_us, 0);
-        if (m->length_us > 0)
-            position = MIN(position, m->length_us);
-        ink(cr, 0xffffff, (m->length_us > 0 ? .17 : .075) * seek);
-        rounded(cr, LIVE_PAD, SEEK_Y - 2, span, 4, 2);
-        cairo_fill(cr);
-        if (m->length_us > 0) {
-            double fill = span * ((double)position / m->length_us);
-            ink(cr, accent, (can_seek(m) ? 1 : .58) * seek);
-            if (fill > 0) {
-                rounded(cr, LIVE_PAD, SEEK_Y - 2, fill, 4, 2);
-                cairo_fill(cr);
-            }
-            if (can_seek(m))
-                dot(cr, LIVE_PAD + fill, SEEK_Y, 3.5);
-        }
-        char elapsed[32] = "--:--", total[32] = "--:--";
-        if (m->position_us >= 0)
-            time_label(elapsed, sizeof elapsed, position);
-        if (m->length_us > 0)
-            time_label(total, sizeof total, m->length_us);
-        const double time_span = time_width(s, span);
-        text(layout, cr, elapsed, LIVE_PAD, SEEK_LABEL_Y, time_span, 11,
-             PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xb5bfba, seek);
-        text(layout, cr, total, w - LIVE_PAD - time_span, SEEK_LABEL_Y, time_span, 11,
-             PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_RIGHT, 0xb5bfba, seek);
-        lyric_line(layout, cr, s, LIVE_PAD, w - LIVE_PAD, SEEK_LABEL_Y, accent, seek);
-    }
-
-    double buttons = buttons_alpha(s);
-    playback_button(cr, w / 2, BUTTON_Y, m->playing, m->can_toggle, 19,
-                    accent, buttons);
-    skip_mark(cr, w / 2 - BUTTON_STEP, BUTTON_Y, -1,
-              buttons * (m->can_previous ? 1 : .32));
-    skip_mark(cr, w / 2 + BUTTON_STEP, BUTTON_Y, 1,
-              buttons * (m->can_next ? 1 : .32));
-    if (w >= AUDIO_MIN_WIDTH && buttons > 0) {
-        if (m->can_shuffle)
-            media_option(cr, island_option_x(s, -1), BUTTON_Y, FALSE, m->shuffle, accent, buttons);
-        if (m->can_loop)
-            media_option(cr, island_option_x(s, 1), BUTTON_Y, TRUE, m->loop_mode, accent, buttons);
-    }
-}
-
-static void panel_header(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                         unsigned accent)
-{
-    const gboolean calendar = s->page == PAGE_CALENDAR;
-    text(layout, cr, "‹  Quay lại", 18, 22, 82, 12, PANGO_WEIGHT_SEMIBOLD,
-         PANGO_ALIGN_LEFT, accent, 1);
-    text(layout, cr, calendar ? "Lịch" : "Khay tệp", 100, 22, s->width - 200,
-         14, PANGO_WEIGHT_BOLD, PANGO_ALIGN_CENTER, 0xf4efe6, 1);
-    if (calendar ? !s->no_file_shelf : !s->no_calendar)
-        text(layout, cr, calendar ? "Khay tệp ›" : "Lịch ›", s->width - 100, 22, 82,
-             12, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_RIGHT, accent, 1);
-}
-
 enum {
     NOTCH_PAD = 20, NOTCH_HEADER = 40,
     NOTCH_COVER_X = 28, NOTCH_COVER_Y = 58, NOTCH_COVER_SIZE = 128,
@@ -1792,7 +1224,7 @@ enum {
 
 static double notch_page_progress(const IslandScene *s)
 {
-    if (!s->notch || s->previous_page == s->page || !isfinite(s->page_progress))
+    if (s->previous_page == s->page || !isfinite(s->page_progress))
         return 1;
     return ease(0, 1, s->page_progress);
 }
@@ -1812,7 +1244,7 @@ static double notch_page_direction(const IslandScene *s)
 
 double island_view_page_offset(const IslandScene *s)
 {
-    return s->notch ? notch_page_direction(s) * 18 * (1 - notch_page_progress(s)) : 0;
+    return notch_page_direction(s) * 18 * (1 - notch_page_progress(s));
 }
 
 static double notch_header_alpha(const IslandScene *s)
@@ -1848,7 +1280,7 @@ static double notch_header_right(const IslandScene *s)
 
 static double notch_home_header_edge(const IslandScene *s)
 {
-    return home_header(s).last + header_slot_half(s);
+    return home_header(s).last + NOTCH_HEADER_STEP / 2.0;
 }
 
 static double notch_nav_alpha(const IslandScene *s)
@@ -1868,11 +1300,7 @@ static double home_shortcut_alpha(const IslandScene *s)
 {
     if (s->app_name || s->sources_open || s->time_open)
         return 0;
-    if (s->notch)
-        return notch_nav_alpha(s);
-    if (s->system_notice && !audio_notice(s))
-        return 0;
-    return expanded_alpha(s) * ease(238, 290, s->width) * ease(44, 58, s->height);
+    return notch_nav_alpha(s);
 }
 
 static gboolean notch_slider_covers_slot(const IslandScene *s, double center);
@@ -1881,10 +1309,10 @@ static gboolean home_slot_hit(const IslandScene *s, HeaderSlot slot, double x, d
 {
     const double center = home_header(s).x[slot];
     const double dx = x - s->x - center;
-    const double half = header_slot_half(s);
+    const double half = NOTCH_HEADER_STEP / 2.0;
     return center && !notch_slider_covers_slot(s, center) &&
         home_shortcut_alpha(s) >= .5 && island_view_contains(s, x, y) &&
-        dx >= -half && dx < half && fabs(y - s->y - home_header_y(s)) <= 14;
+        dx >= -half && dx < half && fabs(y - s->y - NOTCH_HEADER_Y) <= NOTCH_HEADER_HIT;
 }
 
 static double notch_header_volume_end(const IslandScene *s)
@@ -1984,7 +1412,7 @@ static double notch_calendar_alpha(const IslandScene *s)
 
 static gboolean notch_header_hit(const IslandScene *s, double x, double y, double cx)
 {
-    return s->notch && notch_header_alpha(s) >= .5 && island_view_contains(s, x, y) &&
+    return notch_header_alpha(s) >= .5 && island_view_contains(s, x, y) &&
         fabs(x - s->x - cx) <= NOTCH_HEADER_HIT &&
         fabs(y - s->y - NOTCH_HEADER_Y) <= NOTCH_HEADER_HIT;
 }
@@ -1999,8 +1427,6 @@ gboolean island_view_quick_hit(const IslandScene *s, double x, double y)
     return s->expansion >= .85 && home_slot_hit(s, HEADER_QUICK, x, y);
 }
 
-static const cairo_rectangle_t quick_back = {18, 8, 82, 28};
-
 static gboolean rect_hit(cairo_rectangle_t r, double x, double y)
 {
     return r.width > 0 && r.height > 0 && x >= r.x && x < r.x + r.width &&
@@ -2012,15 +1438,11 @@ gboolean island_view_nav_hit(const IslandScene *s, double x, double y, IslandPag
     if (s->app_name || s->sources_open || s->time_open)
         return FALSE;
     IslandPage target;
-    if ((s->notch && home_slot_hit(s, HEADER_HOME, x, y)) ||
-        (!s->notch && expanded_alpha(s) >= .5 && island_view_contains(s, x, y) &&
-         ((s->notification_center && s->page == PAGE_NOTIFICATIONS &&
-           x - s->x < 100 && y - s->y < 40) ||
-          (s->page == PAGE_QUICK && rect_hit(quick_back, x - s->x, y - s->y)))))
+    if (home_slot_hit(s, HEADER_HOME, x, y))
         target = PAGE_HOME;
-    else if (s->notch && home_slot_hit(s, HEADER_SHELF, x, y))
+    else if (home_slot_hit(s, HEADER_SHELF, x, y))
         target = PAGE_SHELF;
-    else if (s->notch && s->page == PAGE_HOME && notch_calendar_alpha(s) >= .5 &&
+    else if (s->page == PAGE_HOME && notch_calendar_alpha(s) >= .5 &&
              notch_page_progress(s) >= .12 && island_view_contains(s, x, y) &&
              x - s->x - island_view_page_offset(s) >= NOTCH_CALENDAR_X &&
              x - s->x - island_view_page_offset(s) <= notch_calendar_end(s) &&
@@ -2143,35 +1565,18 @@ static AutoSliders auto_sliders(const IslandScene *s)
 {
     AutoSliders a = {0};
     if (!s->auto_sliders || s->page != PAGE_HOME || s->app_name || s->sources_open ||
-        s->time_open || (!s->notch && s->system_notice && !audio_notice(s)))
+        s->time_open)
         return a;
 
     const gboolean output = s->demo_media || s->audio.has_output;
-    const gboolean input = s->demo_media || s->audio.has_input;
-    double left, right;
-    if (s->notch) {
-        const double first = notch_slider_left(s) + SLIDER_ICON_HALF;
-        const double speaker = notch_speaker_x(s);
-        const double sun = speaker - (output ? 34 : 0);
-        a.y = NOTCH_HEADER_Y;
-        if (output && speaker >= first)
-            a.volume = speaker;
-        if (s->has_brightness && sun >= first)
-            a.sun = sun;
-        return a;
-    } else {
-        if (s->width < AUDIO_MIN_WIDTH)
-            return a;
-        left = OUTPUT_X;
-        right = s->width - OUTPUT_X - AUDIO_ICON_WIDTH / 2 - (input ? 34 : 0);
-        a.y = audio_y(s);
-    }
-    if (output)
-        a.volume = right;
-    if (s->has_brightness) {
-        /* Leave a separate pill to the left of each stationary icon. */
-        a.sun = output ? floor((left + right - 19) / 2) : right;
-    }
+    const double first = notch_slider_left(s) + SLIDER_ICON_HALF;
+    const double speaker = notch_speaker_x(s);
+    const double sun = speaker - (output ? 34 : 0);
+    a.y = NOTCH_HEADER_Y;
+    if (output && speaker >= first)
+        a.volume = speaker;
+    if (s->has_brightness && sun >= first)
+        a.sun = sun;
     return a;
 }
 
@@ -2185,28 +1590,19 @@ static AutoSliders auto_slider_rail(const IslandScene *s, AutoSliders a, int kin
     const double anchor = auto_slider_x(a, kind);
     if (!anchor)
         return a;
-    if (s->notch) {
-        a.end = anchor - NOTCH_INLINE_INSET;
-        a.right = anchor + SLIDER_ICON_HALF;
-        const double clock_right = s->width / 2 + 30;
-        a.left = fmax(clock_right, a.end - SLIDER_PREFIX - 96);
-        a.half = 11;
-        if (a.end - a.left - SLIDER_PREFIX < SLIDER_MIN_TRACK) {
-            /* At 440 the whole row cannot fit to the right of the clock.
-             * Stay on the icon row, above the clock ink, and give up only
-             * the shortcut slots that the pill actually reaches. */
-            a.left = fmax(NOTCH_SLIDER_MIN_LEFT, a.end - SLIDER_PREFIX - NOTCH_INLINE_TRACK);
-            a.half = 8;
-        }
-        a.start = a.left + SLIDER_PREFIX;
-    } else {
-        double left = kind == SLIDER_VOLUME && a.sun ? a.sun + 19 : OUTPUT_X;
-        a.end = anchor - 28;
-        a.start = fmax(left + SLIDER_PREFIX, a.end - 96);
-        a.left = a.start - SLIDER_PREFIX;
-        a.right = a.end + 9;
-        a.half = 13;
+    a.end = anchor - NOTCH_INLINE_INSET;
+    a.right = anchor + SLIDER_ICON_HALF;
+    const double clock_right = s->width / 2 + 30;
+    a.left = fmax(clock_right, a.end - SLIDER_PREFIX - 96);
+    a.half = 11;
+    if (a.end - a.left - SLIDER_PREFIX < SLIDER_MIN_TRACK) {
+        /* At 440 the whole row cannot fit to the right of the clock.
+         * Stay on the icon row, above the clock ink, and give up only
+         * the shortcut slots that the pill actually reaches. */
+        a.left = fmax(NOTCH_SLIDER_MIN_LEFT, a.end - SLIDER_PREFIX - NOTCH_INLINE_TRACK);
+        a.half = 8;
     }
+    a.start = a.left + SLIDER_PREFIX;
     return a;
 }
 
@@ -2215,9 +1611,9 @@ static double auto_slider_progress(const IslandScene *s)
     return isfinite(s->slider_progress) ? CLAMP(s->slider_progress, 0.0, 1.0) : 0;
 }
 
-static double slider_reveal_left(const IslandScene *s, AutoSliders a, double p)
+static double slider_reveal_left(AutoSliders a, double p)
 {
-    const double collapsed = s->notch ? a.right - 2 * SLIDER_ICON_HALF : a.right;
+    const double collapsed = a.right - 2 * SLIDER_ICON_HALF;
     return between(collapsed, a.left, p);
 }
 
@@ -2228,18 +1624,18 @@ static gboolean auto_slider_has_rail(AutoSliders a)
 
 static gboolean notch_slider_covers_slot(const IslandScene *s, double center)
 {
-    if (!s->notch || !s->auto_sliders || !s->slider_kind || !center)
+    if (!s->auto_sliders || !s->slider_kind || !center)
         return FALSE;
     const double p = auto_slider_progress(s);
     const AutoSliders a = auto_slider_rail(s, auto_sliders(s), s->slider_kind);
-    const double half = header_slot_half(s);
+    const double half = NOTCH_HEADER_STEP / 2.0;
     return p > 0 && auto_slider_has_rail(a) &&
-        center + half > slider_reveal_left(s, a, p) && center - half < a.right;
+        center + half > slider_reveal_left(a, p) && center - half < a.right;
 }
 
 static gboolean notch_slider_displaces_sun(const IslandScene *s, AutoSliders a)
 {
-    if (!s->notch || s->slider_kind != SLIDER_VOLUME || !a.sun)
+    if (s->slider_kind != SLIDER_VOLUME || !a.sun)
         return FALSE;
     const AutoSliders rail = auto_slider_rail(s, a, SLIDER_VOLUME);
     return auto_slider_has_rail(rail) && a.sun + SLIDER_ICON_HALF > rail.left;
@@ -2254,7 +1650,7 @@ static void draw_auto_slider_pill(PangoLayout *layout, cairo_t *cr, const Island
     const gboolean brightness = s->slider_kind == SLIDER_BRIGHTNESS;
     const double level = brightness ? CLAMP(s->screen_percent, 0, 100) / 100.0 :
                          s->demo_media ? .65 : s->audio.output_volume;
-    const double left = slider_reveal_left(s, a, progress);
+    const double left = slider_reveal_left(a, progress);
     const unsigned color = !brightness && muted ? 0x969c98 : accent;
     cairo_save(cr);
     rounded(cr, left, a.y - a.half, a.right - left, 2 * a.half, a.half);
@@ -2281,30 +1677,15 @@ static void draw_auto_sliders(PangoLayout *layout, cairo_t *cr, const IslandScen
     const gboolean muted = !s->demo_media && s->audio.output_muted;
     const double progress = auto_slider_progress(s);
     const AutoSliders rail = auto_slider_rail(s, a, s->slider_kind);
-    /* Notch joins the pill to the icon without covering its ink. Island
-     * keeps its existing separate pill and icon buttons. */
-    if (s->notch)
-        draw_auto_slider_pill(layout, cr, s, rail, accent, muted, alpha, progress);
-    if (a.volume) {
-        if (!s->notch) {
-            ink(cr, 0xffffff, .075 * alpha);
-            rounded(cr, a.volume - AUDIO_ICON_WIDTH / 2, a.y - 13, AUDIO_ICON_WIDTH, 26, 13);
-            cairo_fill(cr);
-        }
+    /* Draw the pill first so its fill doesn't cover the icon. */
+    draw_auto_slider_pill(layout, cr, s, rail, accent, muted, alpha, progress);
+    if (a.volume)
         audio_mark(cr, a.volume, a.y, FALSE, muted, muted ? 0x858785 : 0xbec2bf, alpha);
-    }
     if (a.sun) {
-        if (!s->notch) {
-            ink(cr, accent, .075 * alpha);
-            rounded(cr, a.sun - AUDIO_ICON_WIDTH / 2, a.y - 13, AUDIO_ICON_WIDTH, 26, 13);
-            cairo_fill(cr);
-        }
         const double sun_alpha = notch_slider_displaces_sun(s, a) ? 1 - ease(0, .09, progress) : 1;
         if (sun_alpha > 0)
             sun_mark(cr, a.sun, a.y, accent, alpha * sun_alpha);
     }
-    if (!s->notch)
-        draw_auto_slider_pill(layout, cr, s, rail, accent, muted, alpha, progress);
 }
 
 static void time_clock_mark(cairo_t *cr, double x, double y, double radius,
@@ -2329,12 +1710,12 @@ static void draw_home_shortcuts(PangoLayout *layout, cairo_t *cr, const IslandSc
     for (int i = HEADER_TIME; i < HEADER_COUNT; ++i)
         if (notch_slider_covers_slot(s, row.x[i]))
             row.x[i] = 0;
-    const double y = home_header_y(s);
+    const double y = NOTCH_HEADER_Y;
     if (row.x[HEADER_TIME])
         time_clock_mark(cr, row.x[HEADER_TIME], y, 6.5, accent, alpha);
     if (row.x[HEADER_SHELF]) {
         const double x = row.x[HEADER_SHELF];
-        notch_nav_mark(cr, PAGE_SHELF, x, y, s->notch ? 0xc8d0cb : accent, alpha);
+        notch_nav_mark(cr, PAGE_SHELF, x, y, 0xc8d0cb, alpha);
         if (s->panel->count) {
             ink(cr, accent, alpha);
             dot(cr, x + 10, y - 6, 2);
@@ -2431,8 +1812,8 @@ typedef struct {
 static NoticeList notice_list(const IslandScene *s)
 {
     NoticeList list = {
-        .left = s->notch ? 28 : LIVE_PAD,
-        .right = s->width - (s->notch ? 28 : LIVE_PAD),
+        .left = 28,
+        .right = s->width - 28,
         .count = MAX(0, s->notice_count),
     };
     list.offset = MAX(0, s->notice_offset);
@@ -2564,9 +1945,6 @@ static void notice_page(PangoLayout *layout, cairo_t *cr, const IslandScene *s, 
     const double span = g.right - g.left;
     const double heading_y = NOTICE_CLEAR_Y - 1;
     char count[80], range[48];
-    if (!s->notch)
-        text(layout, cr, "‹  Quay lại", 18, 22, 82, 12, PANGO_WEIGHT_SEMIBOLD,
-             PANGO_ALIGN_LEFT, accent, alpha);
     text(layout, cr, "Thông báo", g.left, heading_y, span - (g.count ? 90 : 0), 18,
          PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
     if (g.count) {
@@ -2630,14 +2008,14 @@ typedef struct {
 static SourceList source_list(const IslandScene *s)
 {
     SourceList g = {
-        .left = s->notch ? 28 : LIVE_PAD,
-        .right = s->width - (s->notch ? 28 : LIVE_PAD),
-        .title_y = s->notch ? 59 : 64,
-        .row_top = s->notch ? 80 : 88,
-        .row_height = s->notch ? 35 : 42,
-        .row_step = s->notch ? 39 : 50,
-        .label_lift = s->notch ? 8 : 7,
-        .detail_drop = s->notch ? 6 : 8,
+        .left = 28,
+        .right = s->width - 28,
+        .title_y = 59,
+        .row_top = 80,
+        .row_height = 35,
+        .row_step = 39,
+        .label_lift = 8,
+        .detail_drop = 6,
         .count = !s->sources_loading && s->sources ? MAX(s->source_count, 0) : 0,
     };
     if (g.count) {
@@ -2788,17 +2166,13 @@ static void draw_source_notch_header(cairo_t *cr, const IslandScene *s,
 }
 
 static void draw_source_list(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                             const char *date, unsigned accent)
+                             unsigned accent)
 {
     const double alpha = source_list_alpha(s);
     if (alpha <= 0)
         return;
     const SourceList g = source_list(s);
-    if (s->notch)
-        draw_source_notch_header(cr, s, accent, alpha);
-    else
-        text(layout, cr, date, LIVE_PAD, 22, s->width - 2 * LIVE_PAD, 13,
-             PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xb5bfba, .65 * alpha);
+    draw_source_notch_header(cr, s, accent, alpha);
     const int leftmost_button = g.previous ? 2 : g.next ? 1 : 0;
     const double title_width = source_button_x(g, leftmost_button) -
         SOURCE_BUTTON_WIDTH / 2 - 10 - g.left;
@@ -2837,15 +2211,15 @@ typedef struct {
 
 static TimePanel time_panel(const IslandScene *s)
 {
-    const double width = MIN(s->width - 2 * (s->notch ? 28 : LIVE_PAD), 488);
+    const double width = MIN(s->width - 56, 488);
     const int first = s->time_tools ? 0 : 3;
     const int last = s->agenda_enabled ? 3 : 2;
     return (TimePanel){
         .left = (s->width - width) / 2, .width = width,
-        .tab_top = s->notch ? 77 : 87,
-        .card_top = s->notch ? 108 : 124,
-        .card_height = s->notch ? 54 : 75,
-        .actions_top = s->notch ? 169 : 209,
+        .tab_top = 77,
+        .card_top = 108,
+        .card_height = 54,
+        .actions_top = 169,
         .mode = CLAMP(s->time_mode, first, last),
         .first = first, .count = last - first + 1,
     };
@@ -3018,17 +2392,13 @@ static void agenda_details(PangoLayout *layout, cairo_t *cr, const IslandScene *
 }
 
 static void draw_time_panel(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                            const char *date, unsigned accent)
+                            unsigned accent)
 {
     const double alpha = source_list_alpha(s);
     if (alpha <= 0)
         return;
     const SourceList header = source_list(s);
-    if (s->notch)
-        draw_source_notch_header(cr, s, accent, alpha);
-    else
-        text(layout, cr, date, LIVE_PAD, 22, s->width - 2 * LIVE_PAD, 13,
-             PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xb5bfba, .65 * alpha);
+    draw_source_notch_header(cr, s, accent, alpha);
     time_clock_mark(cr, header.left + 8, header.title_y, 7.5, accent, alpha);
     text(layout, cr, "Thời gian", header.left + 24, header.title_y,
          header.right - header.left - SOURCE_BUTTON_WIDTH - 34, 16,
@@ -3047,7 +2417,7 @@ static void draw_time_panel(PangoLayout *layout, cairo_t *cr, const IslandScene 
     }
     if (g.mode == 3) {
         const double top = g.count == 1 ? g.tab_top : g.card_top;
-        const double step = s->notch ? 15 : 19;
+        const double step = 15;
         const double height = 45 + 3 * step;
         const double a = time_control_alpha(s, alpha, top + height);
         ink(cr, 0xffffff, .055 * a);
@@ -3063,7 +2433,7 @@ static void draw_time_panel(PangoLayout *layout, cairo_t *cr, const IslandScene 
     ink(cr, accent, .055 * a);
     rounded(cr, g.left, g.card_top, g.width, g.card_height, 11);
     cairo_fill(cr);
-    timer_digits(layout, cr, s, cx - 68, cy - 5, 136, s->notch ? 24 : 31, a);
+    timer_digits(layout, cr, s, cx - 68, cy - 5, 136, 24, a);
     if (timer_adjustable(s, g.mode)) {
         time_button(layout, cr, "−1 phút", cx - 119, cy - 16, 50, 28, FALSE, accent, a);
         time_button(layout, cr, "+1 phút", cx + 69, cy - 16, 50, 28, FALSE, accent, a);
@@ -3393,7 +2763,7 @@ static double quick_header_alpha(const IslandScene *s)
     if (!s->quick || !s->quick->enabled[4] || s->page != PAGE_QUICK ||
         s->width < 260 || s->app_name || s->sources_open || s->time_open)
         return 0;
-    return s->notch ? notch_header_alpha(s) * notch_page_progress(s) : expanded_alpha(s);
+    return notch_header_alpha(s) * notch_page_progress(s);
 }
 
 static gboolean quick_camera_is_video(const IslandQuick *q)
@@ -3407,7 +2777,7 @@ static void quick_camera_layout(const IslandScene *s, QuickLayout *g)
     const gboolean video = quick_camera_is_video(q);
     /* Follow the animated shell so the preview and its dock move together. */
     const double height = CLAMP(s->height, 256, 344);
-    const double span = s->notch ? MIN(g->span, 322 + 1.5 * (height - 256)) : g->span;
+    const double span = MIN(g->span, 322 + 1.5 * (height - 256));
     const double cx = s->width / 2, left = cx - span / 2, right = cx + span / 2;
     const double dock = height - 55;
     const double side = MIN(40, (span / 2 - 33) / 2);
@@ -3461,17 +2831,17 @@ static void quick_row(QuickLayout *g, const IslandQuick *q, int first, int end,
 static QuickLayout quick_layout(const IslandScene *s)
 {
     const IslandQuick *q = s->quick;
-    double left = s->notch ? 32 : 18;
+    const double left = 32;
     QuickLayout g = {.left = left, .span = s->width - 2 * left};
     if (q->enabled[4]) {
-        const double cx = s->notch ? 110 : s->width - 42;
-        g.button[4] = (cairo_rectangle_t){cx - 18, home_header_y(s) - 15, 36, 30};
+        const double cx = 110;
+        g.button[4] = (cairo_rectangle_t){cx - 18, NOTCH_HEADER_Y - 15, 36, 30};
     }
     if (q->camera_on) {
         quick_camera_layout(s, &g);
         return g;
     }
-    const gboolean wide = s->notch && s->width >= 570;
+    const gboolean wide = s->width >= 570;
     const gboolean extras = q->enabled[5] || q->enabled[10] ||
                             q->enabled[11] || q->enabled[12];
     const gboolean controls = q->enabled[0] || q->enabled[1] || q->enabled[2] || q->enabled[3];
@@ -3554,7 +2924,7 @@ int island_view_quick_action(const IslandScene *s, double x, double y)
     y -= s->y;
     if (quick_header_alpha(s) >= .5 && rect_hit(g.button[4], x, y))
         return 4;
-    if (s->notch && y < NOTCH_HEADER)
+    if (y < NOTCH_HEADER)
         return -1;
     x -= island_view_page_offset(s);
     if (q->camera_on) {
@@ -3950,9 +3320,6 @@ static void quick_page(PangoLayout *layout, cairo_t *cr, const IslandScene *s, u
     if (!q || s->width < 260)
         return;
     const QuickLayout g = quick_layout(s);
-    if (!s->notch)
-        text(layout, cr, "‹  Quay lại", 18, 22, 82, 12, PANGO_WEIGHT_SEMIBOLD,
-             PANGO_ALIGN_LEFT, accent, 1);
     if (q->camera_on) {
         quick_camera_page(layout, cr, q, &g, accent);
         return;
@@ -4142,20 +3509,9 @@ static void notch_content(PangoLayout *layout, cairo_t *cr, const IslandScene *s
 
 static void draw_scene_content(cairo_t *cr, const IslandScene *scene, unsigned accent);
 
-static gboolean island_uses_moving_cover(const IslandScene *s)
-{
-    return !compact_timer_visible(s) && (s->dynamic_motion || shared_media_track(s));
-}
-
-static CoverSlot island_open_cover(const IslandScene *s)
-{
-    return island_uses_moving_cover(s) ? island_moving_cover(s, s->dynamic_motion, NULL) :
-        (CoverSlot){LIVE_PAD, 45, 49, 49 * .24, island_track_alpha(s)};
-}
-
 static CoverSlot cover_raise_frame(const IslandScene *s)
 {
-    CoverSlot frame = cover_frame(s, s->notch ? notch_cover_slot(s, 1, FALSE) : island_open_cover(s));
+    CoverSlot frame = cover_frame(s, notch_cover_slot(s, 1, FALSE));
     frame.x += island_view_page_offset(s);
     return frame;
 }
@@ -4221,18 +3577,17 @@ static void draw_button_highlight(cairo_t *cr, const IslandScene *s, unsigned ac
 
 static void draw_expanded_clock(cairo_t *cr, const IslandScene *s, unsigned accent)
 {
-    if (!s->expanded_clock || s->width < 1 || s->app_name ||
-        (!s->notch && s->system_notice && !audio_notice(s)))
+    if (!s->expanded_clock || s->width < 1 || s->app_name)
         return;
 
     /* Use the lower edge of the header: its main row can be filled by
-     * shortcuts, legacy sliders or page titles, even at the full width. */
+     * shortcuts or sliders, even at the full width. */
     const double alpha = expanded_alpha(s) * ease(.62, .82, s->expansion) *
         ease(56, 86, s->height);
     if (alpha <= 0)
         return;
     g_autoptr(PangoLayout) layout = pango_cairo_create_layout(cr);
-    const double cy = s->notch ? 34 : 40;
+    const double cy = 34;
     plain_layout(layout, cr, s->expanded_clock, s->width,
         14, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_CENTER, ISLAND_NOTCH_CLOCK_FAMILY);
     g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
@@ -4246,7 +3601,7 @@ static void draw_expanded_clock(cairo_t *cr, const IslandScene *s, unsigned acce
     pango_layout_get_extents(layout, &glyphs, &logical);
     if (glyphs.width <= 0 || glyphs.height <= 0)
         return;
-    const double slot_height = s->notch ? 10 : 16;
+    const double slot_height = 10;
     const double scale = fmin(1, fmin(fmin(60, s->width) * PANGO_SCALE / glyphs.width,
                                      slot_height * PANGO_SCALE / glyphs.height));
     cairo_save(cr);
@@ -4262,8 +3617,7 @@ static void draw_expanded_clock(cairo_t *cr, const IslandScene *s, unsigned acce
 static void draw_expanded_notice(cairo_t *cr, const IslandScene *s, unsigned accent)
 {
     if (!s->expanded_notice || !*s->expanded_notice || !(s->expansion >= 1) ||
-        s->height < 86 || s->app_name || notch_page_progress(s) < 1 ||
-        (!s->notch && s->system_notice && !audio_notice(s)))
+        s->height < 86 || s->app_name || notch_page_progress(s) < 1)
         return;
 
     /* The lower edge of the header has a quiet lane to the left of the clock.
@@ -4271,20 +3625,17 @@ static void draw_expanded_notice(cairo_t *cr, const IslandScene *s, unsigned acc
      * lane for its mode switch, and the main row only has side controls. */
     const double cx = s->width / 2;
     const gboolean quick = s->page == PAGE_QUICK && s->quick;
-    const double cy = quick ? home_header_y(s) : s->notch ? 40 : 39;
+    const double cy = quick ? NOTCH_HEADER_Y : NOTCH_HEADER;
     const double height = quick ? 13 : 10;
     const double inset = island_view_side_inset(s, s->y + cy - height / 2);
-    double left = fmax(s->notch ? 28 : LIVE_PAD, inset + 6), right = cx - 34;
+    double left = fmax(28, inset + 6), right = cx - 34;
     if (quick) {
-        const double nav_end = s->notch ? notch_home_header_edge(s) : quick_back.x + quick_back.width;
+        const double nav_end = notch_home_header_edge(s);
         left = fmax(left, nav_end + 6);
-        right = (s->notch ? notch_header_right(s) : s->width - inset) - 6;
+        right = notch_header_right(s) - 6;
         if (quick_header_alpha(s) > 0) {
             const cairo_rectangle_t camera = quick_layout(s).button[4];
-            if (s->notch)
-                left = fmax(left, camera.x + camera.width + 6);
-            else
-                right = fmin(right, camera.x - 6);
+            left = fmax(left, camera.x + camera.width + 6);
         }
         const double half = fmin(104, fmin(cx - left, right - cx));
         left = cx - half;
@@ -4321,7 +3672,6 @@ static gboolean cover_home_visible(const IslandScene *s)
 {
     return s->page == PAGE_HOME && !s->app_name && !s->sources_open &&
         !(s->time_open && (s->time_tools || s->agenda_enabled)) &&
-        (s->notch || !s->system_notice || audio_notice(s)) &&
         !s->demo_media && s->media.has_player;
 }
 
@@ -4329,8 +3679,7 @@ static void draw_cover_backdrop(cairo_t *cr, const IslandScene *s, double opacit
 {
     if (!cover_home_visible(s) || !cover_image(s->cover_blur))
         return;
-    const double alpha = opacity * (s->notch ?
-        notch_track_alpha(s) * notch_page_progress(s) : island_track_alpha(s));
+    const double alpha = opacity * (notch_track_alpha(s) * notch_page_progress(s));
     if (alpha <= 0)
         return;
 
@@ -4367,34 +3716,6 @@ static void draw_interactive_content(cairo_t *cr, const IslandScene *s, unsigned
         draw_scene_content(cr, s, accent);
 }
 
-static void draw_page_layer(cairo_t *cr, const IslandScene *s, unsigned accent,
-                            double weight, gboolean page_notice)
-{
-    cairo_save(cr);
-    cairo_push_group(cr);
-    draw_interactive_content(cr, s, accent);
-    if (page_notice)
-        draw_expanded_notice(cr, s, accent);
-    cairo_pop_group_to_source(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_ADD);
-    cairo_paint_with_alpha(cr, weight);
-    cairo_restore(cr);
-}
-
-static void draw_page_crossfade(cairo_t *cr, const IslandScene *outgoing, const IslandScene *incoming,
-                                unsigned accent, double progress, gboolean page_notice)
-{
-    /* Mix premultiplied ink in a transparent group. Painting the two fades
-     * over one another would dim common ink and depend on drawing order. */
-    cairo_save(cr);
-    cairo_push_group(cr);
-    draw_page_layer(cr, outgoing, accent, 1 - progress, page_notice);
-    draw_page_layer(cr, incoming, accent, progress, page_notice);
-    cairo_pop_group_to_source(cr);
-    cairo_paint(cr);
-    cairo_restore(cr);
-}
-
 void island_view_draw(cairo_t *cr, const IslandScene *scene)
 {
     IslandScene fallback;
@@ -4415,16 +3736,6 @@ void island_view_draw(cairo_t *cr, const IslandScene *scene)
     const double w = scene->width, h = scene->height;
     if (w <= 0 || h <= 0)
         return;
-    const gboolean fade = !scene->notch && scene->page_transition &&
-        scene->page != scene->previous_page && scene->expansion >= .85 && !scene->app_name &&
-        (!scene->system_notice || audio_notice(scene)) &&
-        isfinite(scene->page_progress) && scene->page_progress < 1 &&
-        island_view_page_enabled(scene, scene->previous_page);
-    const double progress = fade ? ease(0, 1, scene->page_progress) : 1;
-    IslandQuick quick;
-    IslandScene outgoing;
-    if (progress < 1)
-        outgoing = outgoing_page(scene, &quick);
     const unsigned accent = visible_accent(scene);
     IslandFontOptions font = {scene->font_family, scene->clock_font,
                               scene->font_weight, scene->font_scale};
@@ -4456,179 +3767,43 @@ void island_view_draw(cairo_t *cr, const IslandScene *scene)
     if (!isfinite(opacity) || opacity == 0)
         opacity = 1;
     opacity = fmax(.60, fmin(1.0, opacity));
-    if (scene->background_rgb & RGB_PRESENT) {
-        ink(cr, dark_background(scene->background_rgb), opacity);
-        cairo_paint(cr);
-    } else if (scene->notch) {
-        ink(cr, 0x000000, opacity);
-        cairo_paint(cr);
-    } else {
-        cairo_pattern_t *surface = cairo_pattern_create_linear(0, 0, 0, h);
-        cairo_pattern_add_color_stop_rgba(surface, 0, .083, .094, .102, opacity);
-        cairo_pattern_add_color_stop_rgba(surface, 1, .043, .054, .060, opacity);
-        cairo_set_source(cr, surface);
-        cairo_paint(cr);
-        cairo_pattern_destroy(surface);
-    }
-    if (progress < 1 && outgoing.page == PAGE_HOME)
-        draw_cover_backdrop(cr, &outgoing, opacity * (1 - progress));
-    else if (progress > 0)
-        draw_cover_backdrop(cr, scene, opacity * progress);
+    ink(cr, scene->background_rgb & RGB_PRESENT ? dark_background(scene->background_rgb) : 0, opacity);
+    cairo_paint(cr);
+    draw_cover_backdrop(cr, scene, opacity);
     if (!scene->hide_border) {
-        ink(cr, scene->notch ? 0xffffff : 0xc5e8dd, .19);
+        ink(cr, 0xffffff, .19);
         cairo_set_line_width(cr, 2);
         cairo_stroke(cr);
     }
 
-    const gboolean page_notice = progress > 0 && progress < 1 && scene->expanded_notice &&
-        ((scene->page == PAGE_QUICK) != (outgoing.page == PAGE_QUICK));
-    if (progress > 0 && progress < 1)
-        draw_page_crossfade(cr, &outgoing, scene, accent, progress, page_notice);
-    else
-        draw_interactive_content(cr, progress == 0 ? &outgoing : scene, accent);
+    draw_interactive_content(cr, scene, accent);
     draw_expanded_clock(cr, scene, accent);
-    if (!page_notice)
-        draw_expanded_notice(cr, progress == 0 ? &outgoing : scene, accent);
+    draw_expanded_notice(cr, scene, accent);
     cairo_restore(cr);
     if (font_status == CAIRO_STATUS_SUCCESS)
         cairo_set_user_data(cr, &island_font_key, previous_font, NULL);
 }
 
-static char *date_without_clock(const char *date, const char *clock)
-{
-    const char *separator = g_strrstr(date, " · ");
-    if (separator && g_str_equal(separator + sizeof " · " - 1, clock))
-        return g_strndup(date, separator - date);
-    return g_strdup(g_str_equal(date, clock) ? "" : date);
-}
-
 static void draw_scene_content(cairo_t *cr, const IslandScene *scene, unsigned accent)
 {
-    const double w = scene->width, h = scene->height;
-    const char *date = scene->date_time ? scene->date_time : "";
-    g_autofree char *date_only = NULL;
-    const char *header_date = date;
-    /* Leave the full date intact until the compact clock has faded out. */
-    if (!scene->notch && scene->expanded_clock && scene->expansion >= .52) {
-        date_only = date_without_clock(date, scene->expanded_clock);
-        header_date = date_only;
-    }
     PangoLayout *layout = pango_cairo_create_layout(cr);
     if (scene->app_name) {
         draw_app_banner(layout, cr, scene, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->time_open && scene->page == PAGE_HOME &&
-        (scene->time_tools || scene->agenda_enabled)) {
-        draw_time_panel(layout, cr, scene, header_date, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->sources_open && scene->page == PAGE_HOME) {
-        draw_source_list(layout, cr, scene, header_date, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->notch) {
+    } else if (scene->time_open && scene->page == PAGE_HOME &&
+               (scene->time_tools || scene->agenda_enabled)) {
+        draw_time_panel(layout, cr, scene, accent);
+    } else if (scene->sources_open && scene->page == PAGE_HOME) {
+        draw_source_list(layout, cr, scene, accent);
+    } else {
+        const char *date = scene->date_time ? scene->date_time : "";
         notch_content(layout, cr, scene, date, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->page == PAGE_QUICK) {
-        quick_page(layout, cr, scene, accent);
-        quick_camera_header(cr, scene, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->page == PAGE_NOTIFICATIONS) {
-        notice_page(layout, cr, scene, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->page != PAGE_HOME && scene->panel) {
-        panel_header(layout, cr, scene, accent);
-        island_panel_draw(cr, scene->panel, scene->page == PAGE_CALENDAR, w, accent);
-        g_object_unref(layout);
-        return;
-    }
-    if (scene->system_notice && !audio_notice(scene)) {
-        draw_system_notice(layout, cr, scene, h / 2, 10, accent, 1);
-        g_object_unref(layout);
-        return;
-    }
-    const double compact = compact_alpha(scene);
-    const double controls = compact_controls_alpha(scene);
-    const gboolean timer = compact_timer_visible(scene);
-    const gboolean dynamic = scene->dynamic_motion && !timer;
-    const gboolean shared_track = !timer && (dynamic || shared_media_track(scene));
-    const gboolean shared_date = !timer && (dynamic ||
-        (scene->elastic_motion && !shared_track && !audio_notice(scene)));
-    const gboolean wave = has_live_spectrum(scene);
-    const double opened = expanded_alpha(scene);
-    double date_width = w - 2 * LIVE_PAD;
-    if (!scene->demo_media)
-        date_width -= 102;
-    if (home_header(scene).first)
-        date_width = fmin(date_width, island_header_text_end(scene) - LIVE_PAD);
-    if (!dynamic && shared_track)
-        draw_shared_track(layout, cr, scene, accent, wave);
-    const gboolean compact_clock = !date_only && scene->expansion < .52;
-    if (!dynamic && shared_date)
-        draw_shared_date(layout, cr, scene, header_date, date_width, compact_clock);
-    if (timer) {
-        draw_compact_timer(layout, cr, scene, fmin(h, 48) / 2, accent, compact);
-    } else if (dynamic) {
-        draw_dynamic_content(layout, cr, scene, header_date, date_width, accent, wave,
-                             opened, compact_clock);
-    } else if (compact > 0 && audio_notice(scene)) {
-        draw_audio_notice(layout, cr, scene, accent, compact);
-    } else if (compact > 0 && scene->demo_media) {
-        if (!shared_track) {
-            artwork(cr, 13, 10, 24, compact);
-            text(layout, cr, "Midnight City", 46, 22, w - 145, 13,
-                 PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4efe6, compact);
-        }
-        if (controls > 0) {
-            demo_spectrum(cr, w - 88, 22, 42, 16, 7, scene->elapsed, accent, controls);
-            pause_mark(cr, w - COMPACT_BUTTON_INSET, COMPACT_BUTTON_Y, controls);
-        }
-    } else if (compact > 0 && scene->media.has_player && scene->media.playing) {
-        if (!shared_track) {
-            live_cover(cr, scene, 13, 10, 24, accent, compact);
-            text(layout, cr, track_title(&scene->media), 46, 22, w - (wave ? 138 : 98), 13,
-                 PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4efe6, compact);
-        }
-        if (wave && controls > 0)
-            live_spectrum(cr, scene->audio.spectrum, w - 84, 22, 40, 15, 7,
-                          accent, controls);
-        if (controls > 0)
-            playback_button(cr, w - COMPACT_BUTTON_INSET, COMPACT_BUTTON_Y,
-                            TRUE, scene->media.can_toggle, 13, accent, controls);
-    } else if (compact > 0 && !shared_date) {
-        positioned_text(layout, cr, date, 12, 17.5, w - 24, 13, PANGO_WEIGHT_SEMIBOLD,
-                        PANGO_ALIGN_CENTER, 0xf4efe6, compact, 0, ISLAND_LABEL_FAMILY);
-    }
-    if (opened > 0) {
-        draw_home_shortcuts(layout, cr, scene, home_header(scene), accent);
-        if (!shared_date)
-            text(layout, cr, header_date, LIVE_PAD, 22, date_width, 13,
-                 PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4efe6,
-                 header_alpha(scene, opened, shared_track));
-        if (scene->demo_media)
-            expanded_demo(layout, cr, scene, accent, opened, shared_track);
-        else {
-            expanded_live(layout, cr, scene, accent, opened, shared_track);
-            audio_row(layout, cr, scene, &scene->audio, accent, opened);
-        }
     }
     g_object_unref(layout);
 }
 
 static gboolean auto_slider_interactive(const IslandScene *s)
 {
-    return s->notch ? notch_header_alpha(s) >= .5 :
-                      audio_alpha(s, expanded_alpha(s)) >= .12;
+    return notch_header_alpha(s) >= .5;
 }
 
 static AutoSliders auto_slider_icons(const IslandScene *s, AutoSliders a)
@@ -4688,30 +3863,23 @@ int island_view_slider_hover(const IslandScene *s, double x, double y)
     const AutoSliders rail = auto_slider_rail(s, a, kind);
     if (!auto_slider_has_rail(rail))
         return 0;
-    if (s->notch) {
-        /* Reserve the full route for fast horizontal travel, not for clicks.
-         * Shortcuts still outside the painted pill keep their own targets. */
-        if (!slider_pill_contains(rail, rail.left, x, y))
+    /* Reserve the full route for fast horizontal travel, not for clicks.
+     * Shortcuts still outside the painted pill keep their own targets. */
+    if (!slider_pill_contains(rail, rail.left, x, y))
+        return 0;
+    const HomeHeader row = home_header(s);
+    for (int i = HEADER_TIME; i < HEADER_COUNT; ++i)
+        if (row.x[i] && fabs(x - row.x[i]) <= NOTCH_HEADER_STEP / 2.0 &&
+            !notch_slider_covers_slot(s, row.x[i]))
             return 0;
-        const HomeHeader row = home_header(s);
-        for (int i = HEADER_TIME; i < HEADER_COUNT; ++i)
-            if (row.x[i] && fabs(x - row.x[i]) <= header_slot_half(s) &&
-                !notch_slider_covers_slot(s, row.x[i]))
-                return 0;
-        return kind;
-    }
-    if (fabs(y - rail.y) <= SLIDER_ICON_HALF &&
-        x >= rail.left && x <= fmax(rail.right, auto_slider_x(a, kind)))
-        return kind;
-    return 0;
+    return kind;
 }
 
 static double auto_slider_fraction(const IslandScene *s, int kind, double x)
 {
     const AutoSliders a = auto_slider_rail(s, auto_sliders(s), kind);
     return auto_slider_has_rail(a) && isfinite(x) &&
-        (!s->notch || (s->slider_kind == kind && auto_slider_progress(s) > 0 &&
-                       auto_slider_interactive(s))) ?
+        s->slider_kind == kind && auto_slider_progress(s) > 0 && auto_slider_interactive(s) ?
         CLAMP((x - s->x - a.start) / (a.end - a.start), 0.0, 1.0) : NAN;
 }
 
@@ -4735,8 +3903,8 @@ static IslandHit auto_slider_hit(const IslandScene *s, double x, double y, doubl
     if (progress <= 0 || !auto_slider_has_rail(a))
         return ISLAND_HIT_BODY;
 
-    const double left = slider_reveal_left(s, a, progress);
-    if (s->notch && !slider_pill_contains(a, left, local_x, local_y))
+    const double left = slider_reveal_left(a, progress);
+    if (!slider_pill_contains(a, left, local_x, local_y))
         return ISLAND_HIT_BODY;
     if (fabs(local_y - a.y) <= 7 && local_x >= fmax(left, a.start - 4) && local_x <= a.end + 4) {
         if (fraction)
@@ -4755,17 +3923,15 @@ static IslandHit auto_slider_hit(const IslandScene *s, double x, double y, doubl
 
 double island_view_volume_fraction(const IslandScene *scene, double x)
 {
-    if (scene->auto_sliders) {
-        const double fraction = auto_slider_fraction(scene, SLIDER_VOLUME, x);
-        return scene->notch || isfinite(fraction) ? fraction : 0;
-    }
-    if (scene->notch && (scene->demo_media || scene->media.has_player)) {
+    if (scene->auto_sliders)
+        return auto_slider_fraction(scene, SLIDER_VOLUME, x);
+    if (notch_media_home(scene)) {
         const double start = notch_header_volume_start(scene);
         const double span = notch_header_volume_end(scene) - start;
         return span > 0 ? CLAMP((x - scene->x - start) / span, 0.0, 1.0) : 0;
     }
-    const double start = scene->notch ? NOTCH_DETAILS_X : volume_start(scene);
-    const double end = scene->notch ? notch_details_end(scene) : volume_end(scene);
+    const double start = NOTCH_DETAILS_X;
+    const double end = notch_details_end(scene);
     const double span = end - start;
     if (span <= 0)
         return 0;
@@ -4780,11 +3946,7 @@ double island_view_brightness_fraction(const IslandScene *s, double x)
         return auto_slider_fraction(s, SLIDER_BRIGHTNESS, x);
     BrightnessControl b;
     double local_x = x - s->x;
-    if (!s->notch) {
-        if (!audio_split(s))
-            return NAN;
-        b = legacy_brightness(s);
-    } else if (notch_media_home(s)) {
+    if (notch_media_home(s)) {
         if (!notch_header_brightness(s, &b)) {
             if (!notch_media_brightness_below(s, &b))
                 return NAN;
@@ -4810,15 +3972,10 @@ static gboolean brightness_hit(const IslandScene *s, BrightnessControl b,
     return TRUE;
 }
 
-static double seek_padding(const IslandScene *scene)
-{
-    return scene->demo_media ? 49 : LIVE_PAD;
-}
-
 double island_view_seek_fraction(const IslandScene *scene, double x)
 {
-    const double start = scene->notch ? NOTCH_DETAILS_X : seek_padding(scene);
-    const double end = scene->notch ? notch_details_end(scene) : scene->width - start;
+    const double start = NOTCH_DETAILS_X;
+    const double end = notch_details_end(scene);
     const double span = end - start;
     return span > 0 ? CLAMP((x - scene->x - island_view_page_offset(scene) - start) /
                             span, 0.0, 1.0) : 0;
@@ -4852,25 +4009,13 @@ gboolean island_view_cover_hit(const IslandScene *s, double x, double y)
         return FALSE;
     x -= s->x;
     y -= s->y;
-    CoverSlot slot;
-    if (s->notch) {
-        const double p = notch_page_progress(s);
-        if (p < 1 && y < NOTCH_HEADER)
-            return FALSE;
-        slot = notch_cover_slot(s, notch_compact_music_alpha(s),
-            audio_notice(s) || s->system_notice || compact_timer_visible(s));
-        slot.alpha *= p;
-        x -= island_view_page_offset(s);
-    } else {
-        if (!island_uses_moving_cover(s) && !compact_timer_visible(s) && !audio_notice(s) &&
-            s->media.playing) {
-            const CoverSlot compact = {13, 10, 24, 24 * .24, compact_alpha(s)};
-            if (compact.alpha >= .12 &&
-                cover_frame_hit(cover_frame(s, compact), x, y))
-                return TRUE;
-        }
-        slot = island_open_cover(s);
-    }
+    const double p = notch_page_progress(s);
+    if (p < 1 && y < NOTCH_HEADER)
+        return FALSE;
+    CoverSlot slot = notch_cover_slot(s, notch_compact_music_alpha(s),
+        audio_notice(s) || s->system_notice || compact_timer_visible(s));
+    slot.alpha *= p;
+    x -= island_view_page_offset(s);
     return slot.alpha >= .12 && cover_frame_hit(cover_frame(s, slot), x, y);
 }
 
@@ -4991,92 +4136,7 @@ IslandHit island_view_hit(const IslandScene *scene, double x, double y,
         if (hit != ISLAND_HIT_BODY)
             return hit;
     }
-    if (scene->notch)
-        return notch_hit(scene, x, y, fraction);
-    if (scene->system_notice && !audio_notice(scene))
-        return ISLAND_HIT_BODY;
-
-    const IslandMediaSnapshot *m = &scene->media;
-    const gboolean demo = scene->demo_media;
-    x -= scene->x;
-    y -= scene->y;
-    const double w = scene->width, h = scene->height;
-
-    const double cy = audio_y(scene);
-    const gboolean split = audio_split(scene);
-    const double audio_opacity = audio_alpha(scene, expanded_alpha(scene));
-    if (scene->auto_sliders) {
-        const double mic = w - OUTPUT_X - AUDIO_ICON_WIDTH / 2;
-        if ((demo || scene->audio.has_input) && w >= AUDIO_MIN_WIDTH && audio_opacity >= .12 &&
-            fabs(y - cy) <= AUDIO_CONTROL_HALF && fabs(x - mic) <= AUDIO_ICON_WIDTH / 2)
-            return ISLAND_HIT_INPUT_MUTE;
-    }
-    if (!scene->auto_sliders && split && audio_opacity >= .12 &&
-        brightness_hit(scene, legacy_brightness(scene), x + scene->x,
-                       y, x, AUDIO_CONTROL_HALF, fraction))
-        return ISLAND_HIT_BRIGHTNESS;
-    if (!scene->auto_sliders && (demo || scene->audio.has_output || scene->audio.has_input) &&
-        w >= AUDIO_MIN_WIDTH && audio_opacity > 0 &&
-        fabs(y - cy) <= AUDIO_CONTROL_HALF) {
-        if (x >= OUTPUT_X && x <= OUTPUT_X + (split ? AUDIO_ICON_WIDTH : OUTPUT_WIDTH))
-            return ISLAND_HIT_OUTPUT_MUTE;
-        const double mic = mic_start(scene);
-        if (x >= mic && x <= (split ? mic + AUDIO_ICON_WIDTH : w - OUTPUT_X))
-            return ISLAND_HIT_INPUT_MUTE;
-        if (x >= volume_start(scene) - 5 && x <= volume_end(scene) + 5) {
-            if (fraction)
-                *fraction = island_view_volume_fraction(scene, x + scene->x);
-            return ISLAND_HIT_VOLUME;
-        }
-    }
-    if (!demo && !m->has_player)
-        return source_chip_hit(IDLE_SOURCE_WIDTH, w - LIVE_PAD, IDLE_SOURCE_Y,
-                               x, y, idle_source_alpha(scene)) ? ISLAND_HIT_PLAYER : ISLAND_HIT_BODY;
-
-    if (!audio_notice(scene) && !compact_timer_visible(scene) && (demo || m->playing) &&
-        compact_controls_alpha(scene) > 0 &&
-        fabs(x - (w - COMPACT_BUTTON_INSET)) <= BUTTON_HALF &&
-        fabs(y - compact_button_y(scene)) <= BUTTON_HALF)
-        return ISLAND_HIT_TOGGLE;
-
-    const double title = island_track_alpha(scene);
-    if (player_chip_visible(scene, w - 97) &&
-        source_chip_hit(PLAYER_CHIP_WIDTH, w - LIVE_PAD, 70, x, y, title))
-        return ISLAND_HIT_PLAYER;
-    if (title * raise_alpha(scene) >= .5 &&
-        cover_raise_hit(scene, x, y, island_open_cover(scene), LIVE_PAD, 45, 49))
-        return ISLAND_HIT_RAISE;
-    if (!demo && w >= AUDIO_MIN_WIDTH && buttons_alpha(scene) >= .12) {
-        const IslandHit hit = option_hit(m, x, y, island_option_x(scene, -1),
-                                         island_option_x(scene, 1), BUTTON_Y);
-        if (hit != ISLAND_HIT_BODY)
-            return hit;
-    }
-
-    double seek_opacity = demo ? expanded_alpha(scene) * ease(175, 186, h)
-                               : seek_alpha(scene);
-    const double seek_pad = seek_padding(scene);
-    const double seek_y = demo ? 159.5 : SEEK_Y;
-    if (seek_opacity > 0 && w > seek_pad * 2 &&
-        x >= seek_pad - 5 && x <= w - seek_pad + 5 && fabs(y - seek_y) <= 11) {
-        if (fraction)
-            *fraction = island_view_seek_fraction(scene, x + scene->x);
-        return ISLAND_HIT_SEEK;
-    }
-
-    double button_opacity = demo ? expanded_alpha(scene) * ease(213, 224, h)
-                                 : buttons_alpha(scene);
-    const double button_y = demo ? 193 : BUTTON_Y;
-    const double button_step = demo ? 43 : BUTTON_STEP;
-    if (button_opacity > 0 && fabs(y - button_y) <= BUTTON_HALF) {
-        if (fabs(x - (w / 2 - button_step)) <= BUTTON_HALF)
-            return ISLAND_HIT_PREVIOUS;
-        if (fabs(x - w / 2) <= BUTTON_HALF)
-            return ISLAND_HIT_TOGGLE;
-        if (fabs(x - (w / 2 + button_step)) <= BUTTON_HALF)
-            return ISLAND_HIT_NEXT;
-    }
-    return ISLAND_HIT_BODY;
+    return notch_hit(scene, x, y, fraction);
 }
 
 static gboolean button_bounds(cairo_rectangle_t *out, double x, double y, double w, double h)
@@ -5093,8 +4153,8 @@ static gboolean button_center(cairo_rectangle_t *out, double x, double y, double
 
 static gboolean home_slot_bounds(const IslandScene *s, HeaderSlot slot, cairo_rectangle_t *out)
 {
-    return button_center(out, home_header(s).x[slot], home_header_y(s),
-                         2 * header_slot_half(s), 28);
+    return button_center(out, home_header(s).x[slot], NOTCH_HEADER_Y,
+                         NOTCH_HEADER_STEP, 2 * NOTCH_HEADER_HIT);
 }
 
 static gboolean notice_button_at(const IslandScene *s, int hit, cairo_rectangle_t *out)
@@ -5196,8 +4256,8 @@ static gboolean home_button_at(const IslandScene *s, double x, double y, cairo_r
     const IslandHit hit = island_view_hit(s, x, y, NULL);
     const IslandMediaSnapshot *m = &s->media;
     const double offset = island_view_page_offset(s);
-    const double cy = s->notch ? NOTCH_TRANSPORT_Y : BUTTON_Y;
-    const double cx = s->notch ? notch_transport_x(s) + offset : s->width / 2;
+    const double cy = NOTCH_TRANSPORT_Y;
+    const double cx = notch_transport_x(s) + offset;
     const gboolean live = !s->demo_media && m->has_player;
     switch (hit) {
     case ISLAND_HIT_OUTPUT_MUTE:
@@ -5205,40 +4265,27 @@ static gboolean home_button_at(const IslandScene *s, double x, double y, cairo_r
         const gboolean output = hit == ISLAND_HIT_OUTPUT_MUTE;
         if (s->demo_media || !(output ? s->audio.has_output : s->audio.has_input))
             return FALSE;
-        if (s->notch)
-            return button_center(out, output ? notch_speaker_x(s) : notch_mic_x(s),
-                                 NOTCH_HEADER_Y, 28, 26);
-        if (s->auto_sliders) {
-            const double center = output ? auto_sliders(s).volume : s->width - OUTPUT_X -
-                                  AUDIO_ICON_WIDTH / 2;
-            return button_center(out, center, audio_y(s), AUDIO_ICON_WIDTH, 26);
-        }
-        const gboolean split = audio_split(s);
-        return button_bounds(out, output ? OUTPUT_X : mic_start(s), audio_y(s) - 13,
-                             split ? AUDIO_ICON_WIDTH : output ? OUTPUT_WIDTH :
-                             MIC_INSET - OUTPUT_X, 26);
+        return button_center(out, output ? notch_speaker_x(s) : notch_mic_x(s),
+                             NOTCH_HEADER_Y, 28, 26);
     }
     case ISLAND_HIT_TOGGLE:
-        return live && m->can_toggle &&
-            button_center(out, cx, cy, s->notch ? 34 : 38, s->notch ? 34 : 38);
+        return live && m->can_toggle && button_center(out, cx, cy, 34, 34);
     case ISLAND_HIT_PREVIOUS:
     case ISLAND_HIT_NEXT: {
         const gboolean next = hit == ISLAND_HIT_NEXT;
-        const double step = s->notch ? NOTCH_TRANSPORT_STEP : BUTTON_STEP;
+        const double step = NOTCH_TRANSPORT_STEP;
         return live && (next ? m->can_next : m->can_previous) &&
             button_center(out, cx + (next ? step : -step), cy, 34, 32);
     }
     case ISLAND_HIT_SHUFFLE:
     case ISLAND_HIT_LOOP: {
         const int side = hit == ISLAND_HIT_LOOP ? 1 : -1;
-        return live && button_center(out, s->notch ? notch_option_x(s, side) + offset :
-                                     island_option_x(s, side), cy, 24, 24);
+        return live && button_center(out, notch_option_x(s, side) + offset, cy, 24, 24);
     }
     case ISLAND_HIT_PLAYER: {
-        const double right = s->notch ? notch_details_end(s) + offset : s->width - LIVE_PAD;
+        const double right = notch_details_end(s) + offset;
         const double width = live ? PLAYER_CHIP_WIDTH : IDLE_SOURCE_WIDTH;
-        const double center = live ? (s->notch ? 71 : 70) :
-                              s->notch ? NOTCH_IDLE_SOURCE_Y : IDLE_SOURCE_Y;
+        const double center = live ? 71 : NOTCH_IDLE_SOURCE_Y;
         return !s->demo_media && button_center(out, right - width / 2, center,
                                                width, 2 * PLAYER_CHIP_HALF);
     }
@@ -5247,9 +4294,8 @@ static gboolean home_button_at(const IslandScene *s, double x, double y, cairo_r
             const CoverSlot frame = cover_raise_frame(s);
             return button_bounds(out, frame.x, frame.y, frame.size, frame.size);
         }
-        return live && (s->notch ?
-            button_bounds(out, NOTCH_COVER_X + offset, NOTCH_COVER_Y, NOTCH_COVER_SIZE, NOTCH_COVER_SIZE) :
-            button_bounds(out, LIVE_PAD, 45, 49, 49));
+        return live && button_bounds(out, NOTCH_COVER_X + offset, NOTCH_COVER_Y,
+                                     NOTCH_COVER_SIZE, NOTCH_COVER_SIZE);
     }
     default: /* Scroll-only icons and tracks must not look like click targets. */
         return FALSE;
@@ -5270,8 +4316,6 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
             const double offset = action == 4 ? 0 : island_view_page_offset(s);
             return button_bounds(bounds, b.x + offset, b.y, b.width, b.height);
         }
-        if (!s->notch && island_view_nav_hit(s, x, y, NULL))
-            return button_bounds(bounds, quick_back.x, quick_back.y, quick_back.width, quick_back.height);
     }
     const int notice = island_view_notice_hit(s, x, y);
     if (notice)
@@ -5283,7 +4327,7 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
         return source_button_at(s, island_view_source_hit(s, x, y), bounds);
 
     IslandPage page;
-    if (s->notch && island_view_nav_hit(s, x, y, &page)) {
+    if (island_view_nav_hit(s, x, y, &page)) {
         if (page == s->page)
             return FALSE;
         if (page == PAGE_CALENDAR) {
@@ -5297,20 +4341,10 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
         return FALSE;
     const double local_x = x - s->x, local_y = y - s->y;
     if (s->page != PAGE_HOME) {
-        if (!s->notch && local_y < NOTCH_HEADER) {
-            if (local_x < 100 && (s->panel || s->page == PAGE_NOTIFICATIONS))
-                return button_bounds(bounds, 18, 10, 82, 24);
-            const gboolean switch_page = s->page == PAGE_CALENDAR ? !s->no_file_shelf :
-                                         s->page == PAGE_SHELF && !s->no_calendar;
-            return s->panel && switch_page && local_x > s->width - 100 &&
-                button_bounds(bounds, s->width - 100, 10, 82, 24);
-        }
         if (local_y < NOTCH_HEADER ||
-            (s->notch && s->previous_page != s->page && s->page_progress < .25))
+            (s->previous_page != s->page && s->page_progress < .25))
             return FALSE;
         return panel_button_at(s, local_x, local_y, bounds);
     }
-    if (!s->notch && local_y < NOTCH_HEADER)
-        return island_view_shelf_hit(s, x, y) && home_slot_bounds(s, HEADER_SHELF, bounds);
     return home_button_at(s, x, y, bounds);
 }

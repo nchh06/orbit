@@ -86,12 +86,11 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
         export G_DEBUG=fatal-warnings
         /test-bin/test-history
         /test-bin/test-interaction
-        for style in notch island; do
-            for motion in dynamic smooth quick off; do
-                /build/orbit --smoke --demo-media --style "$style" --motion "$motion" \
-                    --offset-y 0 --reserve-space
-                /build/orbit --smoke --demo-media --style "$style" --motion "$motion"
-            done
+        for motion in dynamic smooth quick off; do
+            /build/orbit --smoke --demo-media --motion "$motion" --offset-y 0 --reserve-space
+            /build/orbit --smoke --demo-media --motion "$motion"
+            /build/orbit --smoke --motion "$motion" --no-calendar --notch-border
+            /build/orbit --smoke --motion "$motion" --offset-y 0 --reserve-space
         done
     fi
 ' bash "$1" "${2:-c}"

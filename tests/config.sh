@@ -49,7 +49,6 @@ exec env -i PATH=/usr/bin HOME=/tmp/home XDG_CONFIG_HOME=/tmp/xdg-config LC_ALL=
     check empty-config 0
 
     cat > valid.toml <<EOF
-style = "notch"
 motion = "dynamic"
 reserve_space = true
 offset_y = 0
@@ -59,7 +58,7 @@ notification_backend = "native"
 allow_noctalia_handoff = true
 EOF
     cp -- valid.toml "$xdg_config"
-    printf "%s\n" "style = [" > "$home_config"
+    printf "%s\n" "motion = [" > "$home_config"
     check xdg-config-takes-priority 0
     expect_exit invalid-home-config 2 env -u XDG_CONFIG_HOME /orbit/orbit --check-config
     mkdir -p -- relative-config/orbit
@@ -67,9 +66,9 @@ EOF
     expect_exit relative-xdg-uses-invalid-home 2 env XDG_CONFIG_HOME=relative-config /orbit/orbit --check-config
 
     cp -- valid.toml "$home_config"
-    printf "%s\n" "style = [" > "$xdg_config"
+    printf "%s\n" "motion = [" > "$xdg_config"
     expect_exit valid-home-config 0 env -u XDG_CONFIG_HOME /orbit/orbit --check-config
-    printf "%s\n" "style = [" > relative-config/orbit/config.toml
+    printf "%s\n" "motion = [" > relative-config/orbit/config.toml
     expect_exit relative-xdg-uses-valid-home 0 env XDG_CONFIG_HOME=relative-config /orbit/orbit --check-config
     check invalid-toml 2
     expect_exit help-with-broken-config 0 /orbit/orbit --help
@@ -97,8 +96,8 @@ allow_noctalia_handoff = true"
     config_case handoff-with-mirror-backend 2 "app_notifications = true
 notification_backend = \"mirror\"
 allow_noctalia_handoff = true"
-    config_case invalid-style 2 "style = \"wrong\""
-    config_case cli-style-wins 0 "style = \"wrong\"" --style island
+    config_case invalid-motion 2 "motion = \"wrong\""
+    config_case cli-motion-wins 0 "motion = \"wrong\"" --motion smooth
     config_case cli-inline-wins 0 "offset_y = -1" --offset-y=0
     config_case config-is-not-a-command 0 "game_apps = \"--allow-noctalia-handoff\""
     config_case explicit-consent-required 2 "allow_noctalia_handoff = \"true\""

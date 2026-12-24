@@ -33,10 +33,10 @@ static unsigned changes(cairo_surface_t *before, cairo_surface_t *after,
 
 static void check_compact(void)
 {
-    for (int mode = 0; mode < 4; ++mode) {
+    for (int mode = 0; mode < 3; ++mode) {
         IslandScene s = {.width = 192, .height = 36, .radius = 18, .round_top = TRUE,
-                         .notch = mode == 0, .elastic_motion = mode == 2,
-                         .dynamic_motion = mode == 3, .date_time = "23/12 · 16:48"};
+                         .elastic_motion = mode != 0,
+                         .dynamic_motion = mode == 2, .date_time = "23/12 · 16:48"};
         cairo_surface_t *original = render(&s);
         s.font_weight = "default";
         s.font_scale = 100;
@@ -59,34 +59,32 @@ static void check_compact(void)
 static void check_panel_and_expanded(void)
 {
     IslandPanel panel = {.year = 2026, .month = 12, .selected_day = 23, .lunar_dates = TRUE};
-    for (int notch = 0; notch <= 1; ++notch) {
-        IslandScene s = {.width = notch ? 680 : 336, .height = ISLAND_CALENDAR_HEIGHT,
-                         .notch = notch, .round_top = !notch, .radius = 28,
-                         .expansion = 1, .page = PAGE_CALENDAR, .page_progress = 1,
-                         .panel = &panel, .date_time = "23/12", .expanded_clock = "16:48"};
-        cairo_surface_t *original = render(&s);
-        s.clock_font = "monospace";
-        cairo_surface_t *clock_only = render(&s);
-        g_assert_cmpuint(changes(original, clock_only, 0, 48, s.width, s.height), ==, 0);
-        g_assert_cmpuint(changes(original, clock_only, 0, 26, s.width, 48), >, 20);
-        s.font_family = "serif";
-        s.font_weight = "bold";
-        s.font_scale = 120;
-        cairo_surface_t *custom = render(&s);
-        g_assert_cmpuint(changes(original, custom, 0, 48, s.width, s.height), >, 150);
-        s.expanded_clock = NULL;
-        cairo_surface_t *no_clock = render(&s);
-        const int x = s.width / 2, y = notch ? 34 : 40;
-        const unsigned left = changes(custom, no_clock, x - 30, y - 8, x, y + 8);
-        const unsigned right = changes(custom, no_clock, x, y - 8, x + 30, y + 8);
-        g_assert_cmpuint(left, >, 40);
-        g_assert_cmpuint(right, >, 40);
-        g_assert_cmpuint(changes(custom, no_clock, 0, 0, s.width, s.height), ==, left + right);
-        cairo_surface_destroy(no_clock);
-        cairo_surface_destroy(custom);
-        cairo_surface_destroy(clock_only);
-        cairo_surface_destroy(original);
-    }
+    IslandScene s = {.width = 680, .height = ISLAND_CALENDAR_HEIGHT,
+                     .radius = 28,
+                     .expansion = 1, .page = PAGE_CALENDAR, .page_progress = 1,
+                     .panel = &panel, .date_time = "23/12", .expanded_clock = "16:48"};
+    cairo_surface_t *original = render(&s);
+    s.clock_font = "monospace";
+    cairo_surface_t *clock_only = render(&s);
+    g_assert_cmpuint(changes(original, clock_only, 0, 48, s.width, s.height), ==, 0);
+    g_assert_cmpuint(changes(original, clock_only, 0, 26, s.width, 48), >, 20);
+    s.font_family = "serif";
+    s.font_weight = "bold";
+    s.font_scale = 120;
+    cairo_surface_t *custom = render(&s);
+    g_assert_cmpuint(changes(original, custom, 0, 48, s.width, s.height), >, 150);
+    s.expanded_clock = NULL;
+    cairo_surface_t *no_clock = render(&s);
+    const int x = s.width / 2, y = 34;
+    const unsigned left = changes(custom, no_clock, x - 30, y - 8, x, y + 8);
+    const unsigned right = changes(custom, no_clock, x, y - 8, x + 30, y + 8);
+    g_assert_cmpuint(left, >, 40);
+    g_assert_cmpuint(right, >, 40);
+    g_assert_cmpuint(changes(custom, no_clock, 0, 0, s.width, s.height), ==, left + right);
+    cairo_surface_destroy(no_clock);
+    cairo_surface_destroy(custom);
+    cairo_surface_destroy(clock_only);
+    cairo_surface_destroy(original);
 }
 
 static void check_weight_and_scale(void)
@@ -117,10 +115,10 @@ static void check_weight_and_scale(void)
     cairo_surface_destroy(surface);
 }
 
-static void check_notch_slider_clearance(void)
+static void check_slider_clearance(void)
 {
     IslandScene s = {.width = 440, .height = 208, .radius = 28,
-                     .notch = TRUE, .expansion = 1, .date_time = "23/12",
+                     .expansion = 1, .date_time = "23/12",
                      .font_family = "serif", .clock_font = "monospace",
                      .font_scale = 120, .font_weight = "bold",
                      .no_calendar = TRUE, .auto_sliders = TRUE,
@@ -152,22 +150,20 @@ static void check_notch_slider_clearance(void)
 
 static void check_clock_tint(void)
 {
-    for (int notch = 0; notch <= 1; ++notch) {
-        IslandScene s = {.width = notch ? 440 : 336, .height = 208, .radius = 28,
-                         .notch = notch, .expansion = 1, .date_time = "23/12",
-                         .expanded_clock = "23:51", .accent = 0xffb300};
-        const int x = s.width / 2, y = notch ? 34 : 40;
-        cairo_surface_t *warm = render(&s);
-        s.accent = 0x54ccff;
-        cairo_surface_t *cool = render(&s);
-        g_assert_cmpuint(changes(warm, cool, x - 22, y - 6, x + 22, y + 6), >, 60);
-        s.expanded_clock = "11:11";
-        cairo_surface_t *other = render(&s);
-        g_assert_cmpuint(changes(cool, other, x - 1, y - 5, x + 1, y + 5), ==, 0);
-        cairo_surface_destroy(other);
-        cairo_surface_destroy(cool);
-        cairo_surface_destroy(warm);
-    }
+    IslandScene s = {.width = 440, .height = 208, .radius = 28,
+                     .expansion = 1, .date_time = "23/12",
+                     .expanded_clock = "23:51", .accent = 0xffb300};
+    const int x = s.width / 2, y = 34;
+    cairo_surface_t *warm = render(&s);
+    s.accent = 0x54ccff;
+    cairo_surface_t *cool = render(&s);
+    g_assert_cmpuint(changes(warm, cool, x - 22, y - 6, x + 22, y + 6), >, 60);
+    s.expanded_clock = "11:11";
+    cairo_surface_t *other = render(&s);
+    g_assert_cmpuint(changes(cool, other, x - 1, y - 5, x + 1, y + 5), ==, 0);
+    cairo_surface_destroy(other);
+    cairo_surface_destroy(cool);
+    cairo_surface_destroy(warm);
 }
 
 int main(int argc, char **argv)
@@ -176,7 +172,7 @@ int main(int argc, char **argv)
     g_test_add_func("/font/compact", check_compact);
     g_test_add_func("/font/panel-and-expanded", check_panel_and_expanded);
     g_test_add_func("/font/weight-and-scale", check_weight_and_scale);
-    g_test_add_func("/font/notch-slider-clearance", check_notch_slider_clearance);
+    g_test_add_func("/font/slider-clearance", check_slider_clearance);
     g_test_add_func("/font/clock-tint", check_clock_tint);
     return g_test_run();
 }

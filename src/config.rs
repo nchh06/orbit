@@ -25,7 +25,7 @@ const FLAGS: &str = "
     no-media-alerts no-media-volume no-mic-level no-camera-alerts no-capture-alerts
     no-sharing-alerts no-device-alerts no-audio-alerts no-dnd-alerts no-wifi-alerts
     no-bluetooth-alerts no-headset-battery no-low-battery-alerts notch-border no-battery
-    shadow touchpad-gestures no-border no-auto-open no-resume-page no-page-transition
+    shadow touchpad-gestures no-auto-open no-resume-page no-page-transition
     no-context-open no-button-hover no-auto-sliders no-hover-preview no-scroll-volume
     no-spectrum cover-hover cover-vinyl cover-blur no-artwork no-player-switcher
     no-tab-sources no-raise-player no-shuffle-control no-repeat-control no-cover-transition
@@ -41,7 +41,7 @@ const NUMBERS: &str = "
     font-scale cover-scale cover-radius webcam-quality webcam-delay";
 const TEXT: &str = "
     game-apps hide-exceptions game-allow fullscreen-allow monitor-mode monitor-connector
-    notification-backend allow-apps block-apps style page-order default-page background-color
+    notification-backend allow-apps block-apps page-order default-page background-color
     accent-color motion bounce font-family clock-font font-weight cover-shape favorite-apps";
 
 fn config_path(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {

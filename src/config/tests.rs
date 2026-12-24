@@ -54,13 +54,13 @@ fn boolean_polarity_and_both_cli_directions() {
 
 #[test]
 fn explicit_values_win_and_option_like_values_stay_data() {
-    let config = "style = 'island'\noffset_y = 20\nmedia_alerts = false";
+    let config = "motion = 'quick'\noffset_y = 20\nmedia_alerts = false";
     assert_eq!(
         merged(
             config,
-            &["--style", "notch", "--offset-y=0", "--media-alerts"]
+            &["--motion", "smooth", "--offset-y=0", "--media-alerts"]
         ),
-        ["orbit", "--style", "notch", "--offset-y=0"]
+        ["orbit", "--motion", "smooth", "--offset-y=0"]
     );
     assert_eq!(
         merged(
@@ -86,17 +86,17 @@ fn explicit_values_win_and_option_like_values_stay_data() {
 #[test]
 fn invalid_inputs_do_not_leak_secret_values() {
     for text in [
-        "style = true",
+        "motion = true",
         "webcam = 'false'",
         "offset_y = 2147483648",
         "smoke = true",
         "demo_media = true",
         "no_media_alerts = true",
-        "style = \"a\\u0000b\"",
-        "style = 'a'\nstyle = 'b'",
+        "motion = \"a\\u0000b\"",
+        "motion = 'a'\nmotion = 'b'",
         "webcam = [true]",
         "[media]\nalerts = false",
-        "style = 'private",
+        "motion = 'private",
     ] {
         let error = parse(text).unwrap_err();
         assert!(!error.contains("private"));

@@ -33,8 +33,7 @@
 #include <unistd.h>
 
 enum {
-    VIEW_WIDTH = 336, VIEW_HEIGHT = 256, CLOCK_HEIGHT = 36, MUSIC_HEIGHT = 44,
-    DYNAMIC_WIDTH = VIEW_WIDTH + 8, SPRING_PAD_Y = 8,
+    VIEW_HEIGHT = 256, CLOCK_HEIGHT = 36, MUSIC_HEIGHT = 44, SPRING_PAD_Y = 8,
     MAX_VIEW_HEIGHT = ISLAND_CALENDAR_HEIGHT + SPRING_PAD_Y,
     MIN_UI_SCALE = 85, MAX_UI_SCALE = 120,
     NOTCH_WIDTH = 680, NOTCH_SPRING_PAD = 24,
@@ -351,27 +350,19 @@ static double zoom(const Preview *p)
 
 static int viewport_width(const IslandScene *s)
 {
-    if (s->notch)
-        return NOTCH_WIDTH + (s->dynamic_motion ? NOTCH_SPRING_PAD : 0);
-    return s->dynamic_motion ? DYNAMIC_WIDTH : VIEW_WIDTH;
-}
-
-static gboolean tall_tools(const IslandScene *s)
-{
-    const IslandQuick *q = s->quick;
-    return !s->notch && q && (q->enabled[5] || island_metric_count(q) > 3);
+    return NOTCH_WIDTH + (s->dynamic_motion ? NOTCH_SPRING_PAD : 0);
 }
 
 static int viewport_height(const IslandScene *s)
 {
     const gboolean camera = s->quick && s->quick->enabled[4];
-    const int height = s->no_calendar && !tall_tools(s) && !camera ? VIEW_HEIGHT : ISLAND_CALENDAR_HEIGHT;
+    const int height = s->no_calendar && !camera ? VIEW_HEIGHT : ISLAND_CALENDAR_HEIGHT;
     return height + (s->dynamic_motion ? SPRING_PAD_Y : 0);
 }
 
 static Geometry compact_geometry(const Preview *p, gboolean playing, double growth)
 {
-    const double width = (p->scene.notch ? (playing ? 248 : 192) : (playing ? 232 : 160)) + growth;
+    const double width = (playing ? 248 : 192) + growth;
     const double height = (playing ? MUSIC_HEIGHT : CLOCK_HEIGHT) + growth / 3;
     return (Geometry){ width, height, height / 2 * p->corner_radius / DEFAULT_CORNER_RADIUS, 0 };
 }
@@ -379,28 +370,19 @@ static Geometry compact_geometry(const Preview *p, gboolean playing, double grow
 static Geometry target_geometry(const Preview *p, IslandMediaSnapshot media)
 {
     const double rounding = (double)p->corner_radius / DEFAULT_CORNER_RADIUS;
-    const gboolean notch = p->scene.notch;
-    const gboolean player = p->scene.demo_media || media.has_player;
     if (p->expanded) {
+        if (p->scene.page == PAGE_HOME)
+            return (Geometry){ p->scene.no_calendar ? 440 : NOTCH_WIDTH, 208, p->corner_radius, 1 };
         int height = p->scene.page == PAGE_CALENDAR ? ISLAND_CALENDAR_HEIGHT : VIEW_HEIGHT;
         if (p->scene.page == PAGE_QUICK && p->scene.quick && p->scene.quick->camera_on)
             height = p->scene.quick->camera_large ? ISLAND_CALENDAR_HEIGHT : VIEW_HEIGHT;
-        else if (p->scene.page == PAGE_QUICK && tall_tools(&p->scene)) {
-            const IslandQuick *q = p->scene.quick;
-            height = q->enabled[5] || q->enabled[10] ||
-                     q->enabled[11] || q->enabled[12] ? ISLAND_CALENDAR_HEIGHT : 316;
-        }
-        if (p->scene.page == PAGE_HOME && notch)
-            return (Geometry){ p->scene.no_calendar ? 440 : NOTCH_WIDTH, 208, p->corner_radius, 1 };
-        if (p->scene.page == PAGE_HOME)
-            height = player || p->scene.sources_open || p->scene.time_open ? VIEW_HEIGHT : 112;
-        return (Geometry){ notch ? NOTCH_WIDTH : VIEW_WIDTH, height, p->corner_radius, 1 };
+        return (Geometry){ NOTCH_WIDTH, height, p->corner_radius, 1 };
     }
     if (p->scene.app_name)
-        return (Geometry){ notch ? 416 : VIEW_WIDTH, 86, 24 * rounding, 0 };
+        return (Geometry){ 416, 86, 24 * rounding, 0 };
     const gboolean playing = p->scene.demo_media || (media.has_player && media.playing);
     if (!playing && (p->feedback != ISLAND_AUDIO_FEEDBACK_NONE || p->scene.system_notice))
-        return (Geometry){ notch ? 224 : 196, 40, 20 * rounding, 0 };
+        return (Geometry){ 224, 40, 20 * rounding, 0 };
     const double growth = p->preview_hover ? p->interaction.hover_growth : 0;
     return compact_geometry(p, playing, growth);
 }
@@ -1859,7 +1841,7 @@ static gboolean refresh_backends(gpointer data)
     /* Orbit keeps the same expanded geometry when the last track disappears. */
     if (compact_media_changed(p, &media) || (had_player && !media.has_player))
         queue_compact_draw(p);
-    const gboolean show_entry = p->scene.notch ? !p->no_player_badge : media.can_raise;
+    const gboolean show_entry = !p->no_player_badge;
     const char *entry = p->playback.holding ? p->player_entry : (show_entry ? media.desktop_entry : NULL);
     if (g_strcmp0(entry, p->player_entry)) {
         g_free(p->player_entry);
@@ -2962,7 +2944,7 @@ static void dispatch_press(double x, double y, Preview *p)
     }
     /* Do not activate controls on an incoming page under the outgoing one.
      * The fixed Orbit header remains usable for an immediate reversal. */
-    if (!page_input_ready(p) && (!p->scene.notch || y - p->scene.y >= 40))
+    if (!page_input_ready(p) && y - p->scene.y >= 40)
         return;
     /* Header spacing and visibility depend on the current audio devices. */
     const IslandScene scene = scene_now(p);
@@ -3008,8 +2990,7 @@ static void dispatch_press(double x, double y, Preview *p)
         }
         return;
     }
-    const double local = x - p->scene.x;
-    if ((p->scene.notch || p->scene.page == PAGE_QUICK) && p->expanded && p->scene.expansion >= .85) {
+    if (p->expanded && p->scene.expansion >= .85) {
         IslandPage page;
         if (island_view_nav_hit(&scene, x, y, &page)) {
             show_page(p, page);
@@ -3035,16 +3016,7 @@ static void dispatch_press(double x, double y, Preview *p)
         return;
     }
     if (p->scene.page != PAGE_HOME) {
-        if (p->scene.notch && y < 40)
-            return;
-        if (y < 40 && local < 100)
-            show_page(p, PAGE_HOME);
-        else if (y < 40 && local > p->scene.width - 100) {
-            if (p->scene.page == PAGE_CALENDAR && !p->scene.no_file_shelf)
-                show_page(p, PAGE_SHELF);
-            else if (p->scene.page == PAGE_SHELF && !p->scene.no_calendar)
-                show_page(p, PAGE_CALENDAR);
-        } else if (y >= 40) {
+        if (y >= 40) {
             if (p->scene.page == PAGE_CALENDAR)
                 calendar_click(p, x, y);
             else if (p->scene.page == PAGE_SHELF)
@@ -3052,17 +3024,6 @@ static void dispatch_press(double x, double y, Preview *p)
             gtk_widget_queue_draw(p->area);
         }
         return;
-    }
-    if (!p->scene.notch && p->expanded && p->scene.expansion >= .85 && y < 40) {
-        const double right = p->scene.width - local;
-        if (island_view_shelf_hit(&scene, x, y)) {
-            show_page(p, PAGE_SHELF);
-            return;
-        }
-        if (!p->scene.no_calendar && right > (p->scene.no_file_shelf ? 110 : 146)) {
-            show_page(p, PAGE_CALENDAR);
-            return;
-        }
     }
     double fraction = 0;
     const IslandHit hit = island_view_hit(&scene, x, y, &fraction);
@@ -3688,7 +3649,6 @@ int orbit_run(int argc, char **argv)
     gboolean no_wifi = FALSE, no_bluetooth = FALSE, no_headset = FALSE;
     gboolean no_brightness_control = FALSE;
     gboolean touchpad_gestures = FALSE, notch_border = FALSE, no_battery = FALSE;
-    g_autofree char *style = NULL;
     g_autofree char *monitor_mode = NULL, *connector = NULL;
     g_autofree char *game_apps = NULL, *hide_exceptions = NULL;
     g_autofree char *game_allow = NULL, *fullscreen_allow = NULL;
@@ -3720,9 +3680,9 @@ int orbit_run(int argc, char **argv)
         { "allow-apps", 0, 0, G_OPTION_ARG_STRING, &allow_apps, "Allowed app names or desktop IDs", "CSV" },
         { "block-apps", 0, 0, G_OPTION_ARG_STRING, &block_apps, "Blocked app names or desktop IDs", "CSV" },
         { "offset-y", 0, 0, G_OPTION_ARG_INT, &offset, "Top offset in logical pixels", "PX" },
-        { "reserve-space", 0, 0, G_OPTION_ARG_NONE, &reserve_space, "Keep ordinary windows below the compact island's top strip", NULL },
+        { "reserve-space", 0, 0, G_OPTION_ARG_NONE, &reserve_space, "Keep ordinary windows below Orbit's top strip", NULL },
         { "no-file-shelf", 0, 0, G_OPTION_ARG_NONE, &p.scene.no_file_shelf, "Disable temporary file shelf", NULL },
-        { "no-shelf-edge", 0, 0, G_OPTION_ARG_NONE, &no_shelf_edge, "Limit file drops to the island silhouette in the reserved strip", NULL },
+        { "no-shelf-edge", 0, 0, G_OPTION_ARG_NONE, &no_shelf_edge, "Accept file drops only inside Orbit in the reserved strip", NULL },
         { "no-shelf-add", 0, 0, G_OPTION_ARG_NONE, &p.panel.no_shelf_add, "Hide the shelf file picker", NULL },
         { "no-shelf-paste", 0, 0, G_OPTION_ARG_NONE, &p.panel.no_shelf_paste, "Disable pasting files into the shelf", NULL },
         { "shelf-capacity", 0, 0, G_OPTION_ARG_INT, &shelf_capacity, "Maximum local file references (1-16, default 4)", "COUNT" },
@@ -3766,7 +3726,6 @@ int orbit_run(int argc, char **argv)
         { "no-headset-battery", 0, 0, G_OPTION_ARG_NONE, &no_headset, "Disable headset battery alerts", NULL },
         { "no-low-battery-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_low_battery, "Disable low battery alerts", NULL },
         { "low-battery-threshold", 0, 0, G_OPTION_ARG_INT, &p.low_threshold, "Low battery threshold (5–50, default 20)", "PERCENT" },
-        { "style", 0, 0, G_OPTION_ARG_STRING, &style, "Visual style: island = Dynamic Island (default), notch = Orbit", "{island,notch}" },
         { "notch-border", 0, 0, G_OPTION_ARG_NONE, &notch_border, "Show a border in Orbit", NULL },
         { "no-battery", 0, 0, G_OPTION_ARG_NONE, &no_battery, "Hide the Orbit battery indicator", NULL },
         { "shadow", 0, 0, G_OPTION_ARG_NONE, &p.scene.shadow, "Draw a soft shadow", NULL },
@@ -3777,8 +3736,7 @@ int orbit_run(int argc, char **argv)
         { "background-color", 0, 0, G_OPTION_ARG_STRING, &background_color, "Set a solid background (bright colors are darkened)", "RRGGBB" },
         { "accent-color", 0, 0, G_OPTION_ARG_STRING, &accent_color, "Override theme and cover accents (dark colors are brightened)", "RRGGBB" },
         { "corner-radius", 0, 0, G_OPTION_ARG_INT, &p.corner_radius, "Corner radius when expanded (0–40; default 28)", "PX" },
-        { "background-opacity", 0, 0, G_OPTION_ARG_INT, &opacity, "Capsule background opacity (60–100; default 100)", "PERCENT" },
-        { "no-border", 0, 0, G_OPTION_ARG_NONE, &p.scene.hide_border, "Hide the capsule border", NULL },
+        { "background-opacity", 0, 0, G_OPTION_ARG_INT, &opacity, "Background opacity (60–100; default 100)", "PERCENT" },
         { "collapse-delay-ms", 0, 0, G_OPTION_ARG_INT, &p.close_delay_ms, "Auto-collapse delay in milliseconds (0–2000; default 250)", "MS" },
         { "motion", 0, 0, G_OPTION_ARG_STRING, &motion_arg, "Expand/collapse motion (default quick)", "{quick,smooth,dynamic,off}" },
         { "no-auto-open", 0, 0, G_OPTION_ARG_NONE, &prefs->no_auto_open, "Require a click to open in Dynamic mode", NULL },
@@ -4017,16 +3975,10 @@ int orbit_run(int argc, char **argv)
     }
     p.scene.dynamic_motion = p.motion == MOTION_DYNAMIC;
     p.scene.auto_sliders = !no_auto_sliders;
-    if (style && !g_str_equal(style, "island") && !g_str_equal(style, "notch")) {
-        g_printerr("--style must be island or notch.\n");
-        return 2;
-    }
-    p.scene.notch = style && g_str_equal(style, "notch");
-    p.scene.show_battery = p.scene.notch && !no_battery;
+    p.scene.show_battery = !no_battery;
     p.scene.battery_percent = -1;
     p.scene.page_progress = 1;
-    if (p.scene.notch)
-        p.scene.hide_border = !notch_border;
+    p.scene.hide_border = !notch_border;
     p.scene.elastic_motion = p.motion == MOTION_SMOOTH || p.scene.dynamic_motion;
     if (check_config) {
         g_print("Orbit configuration is valid.\n");
@@ -4137,7 +4089,7 @@ int orbit_run(int argc, char **argv)
         "  background: transparent; box-shadow: none;"
         "}");
     /* This surface needs alpha regardless of a user's window background rules.
-     * Keep the override limited to the island window and its drawing area. */
+     * Keep the override limited to the Orbit window and its drawing area. */
     gtk_style_context_add_provider_for_display(display, GTK_STYLE_PROVIDER(css),
                                                GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
     p.keyboard_supported = gtk_layer_get_protocol_version() >= 4;

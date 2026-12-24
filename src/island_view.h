@@ -63,7 +63,7 @@ typedef struct {
     double music_progress; /* Dynamic compact content: 0.0 idle, 1.0 music. */
     gboolean round_top; /* Floating when away from the top edge. */
     gboolean shadow, no_calendar, no_file_shelf;
-    gboolean notch, show_battery, on_ac;
+    gboolean show_battery, on_ac;
     int battery_percent; /* -1 if unavailable */
     IslandPage previous_page;
     double page_progress; /* Linear: 0 outgoing, 1 settled. */
