@@ -2,7 +2,7 @@ src/main.c src/island_tools.c src/island_controls.c src/island_camera.c src/isla
 src/island_events.c src/island_fcitx.c src/island_pointer.c
 src/island_visibility.c src/island_focus.c src/island_playback.c
 src/island_history.c src/island_view.c src/island_media.c src/island_audio.c
-src/island_spectrum.c src/island_theme.c src/island_artwork.c src/island_session.c
+src/island_spectrum.c src/island_theme.c src/island_artwork.c src/island_session.c src/orbit_control.c
 src/island_motion.c src/island_power.c src/island_panel.c src/island_shelf_store.c
 src/island_sensors.c src/island_radio.c src/island_lyrics.c src/island_sources.c
 src/island_timer.c src/island_agenda.c src/island_holidays.c src/island_inbox.c src/island_notifications.c src/island_native.c

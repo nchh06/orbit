@@ -3,6 +3,9 @@
 
 #include <glib.h>
 
+/* Owned key shared by the session lock and the standalone control endpoint. */
+char *island_session_key(const char *runtime_dir, const char *display_name, GError **error);
+
 /* Returns a close-on-exec lock fd owned by the caller, or -1 with a G_FILE_ERROR.
  * runtime_dir must be absolute; a missing display_name defaults to wayland-0.
  * Lock contention fails immediately. Close the fd to release the lock.

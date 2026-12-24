@@ -186,6 +186,11 @@ fn merge(
                 continue;
             }
         }
+        // Removing an inverse flag must never turn `--no-webcam quit`
+        // into a command. Option values have already been consumed above.
+        if !bytes.starts_with(b"-") {
+            return Err("run control commands without launch options".into());
+        }
         tail.push(arg);
     }
     let mut options = if help { Options::new() } else { load()? };
@@ -203,6 +208,13 @@ fn merge(
 }
 
 pub fn arguments(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
+    // A command targets the running process, even if its file now has errors.
+    if args
+        .get(1)
+        .is_some_and(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
+    {
+        return Ok(args);
+    }
     merge(args, || {
         let Some(path) = config_path(
             std::env::var_os("XDG_CONFIG_HOME"),

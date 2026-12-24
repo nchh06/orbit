@@ -88,6 +88,36 @@ static void fire_timer(guint *id)
     g_assert_cmpuint(*id, ==, 0);
 }
 
+static void test_control_command(void)
+{
+    Preview p;
+    gboolean expanded;
+    init_preview(&p, MOTION_OFF);
+    p.focus = ISLAND_FOCUS_GAME;
+    g_assert_nonnull(control_command(ORBIT_TOGGLE, &expanded, &p));
+    g_assert_false(p.expanded);
+    p.focus = ISLAND_FOCUS_NORMAL;
+    g_assert_null(control_command(ORBIT_EXPAND, &expanded, &p));
+    g_assert_true(expanded);
+    check_pointer(&p);
+    g_assert_cmpuint(p.close_id, ==, 0);
+    enter(&p);
+    pointer_leave(NULL, &p);
+    g_assert_cmpuint(p.close_id, !=, 0);
+    g_assert_null(control_command(ORBIT_EXPAND, &expanded, &p));
+    g_assert_cmpuint(p.close_id, ==, 0);
+    enter(&p);
+    pointer_leave(NULL, &p);
+    fire_timer(&p.close_id);
+    g_assert_false(p.expanded);
+    p.tools.view.recording = TRUE;
+    g_assert_nonnull(control_command(ORBIT_QUIT, &expanded, &p));
+    g_assert_null(control_command(ORBIT_STATUS, &expanded, &p));
+    g_assert_false(expanded);
+    p.tools.view.recording = FALSE;
+    clear_preview(&p);
+}
+
 static void test_dynamic_hover(void)
 {
     Preview p;
@@ -2928,6 +2958,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/quick-dnd", test_quick_dnd);
     g_test_add_func("/interaction/camera-controls", test_camera_controls);
     g_test_add_func("/interaction/dynamic-hover", test_dynamic_hover);
+    g_test_add_func("/interaction/control-command", test_control_command);
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
     g_test_add_func("/interaction/closing", test_closing);
     g_test_add_func("/interaction/drag", test_drag);

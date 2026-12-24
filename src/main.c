@@ -14,6 +14,7 @@
 #include "island_radio.h"
 #include "island_sensors.h"
 #include "island_session.h"
+#include "orbit_control.h"
 #include "island_sources.h"
 #include "island_agenda.h"
 #include "island_holidays.h"
@@ -201,6 +202,7 @@ typedef struct {
     int ui_scale;
     guint tick_id, close_id, clock_id, refresh_id, smoke_timeout_id;
     gboolean expanded, auto_closing, pointer_present, keyboard_supported;
+    gboolean waiting_for_pointer;
     gboolean smoke, smoke_complete;
     gboolean no_spectrum, spectrum_enabled, spectrum_visible;
 } Preview;
@@ -792,10 +794,11 @@ static void check_pointer(Preview *p)
     if (p->smoke || p->panel.drop_active || p->exporting || p->swiping || p->drag_kind != DRAG_NONE)
         return;
     if (pointer_inside(p)) {
+        p->waiting_for_pointer = FALSE;
         g_clear_handle_id(&p->close_id, g_source_remove);
         if (p->auto_closing && p->scene.expansion > 0)
             open_compact(p);
-    } else if (p->expanded && !p->close_id) {
+    } else if (p->expanded && !p->waiting_for_pointer && !p->close_id) {
         p->close_id = g_timeout_add(p->close_delay_ms, close_later, p);
     }
 }
@@ -1992,6 +1995,8 @@ static void leave_calendar(Preview *p)
 
 static void set_expanded(Preview *p, gboolean expanded)
 {
+    if (!expanded)
+        p->waiting_for_pointer = FALSE;
     p->hover_pending = FALSE;
     p->preview_hover = FALSE;
     g_clear_handle_id(&p->hover_id, g_source_remove);
@@ -3338,6 +3343,35 @@ static gboolean output_busy(const Preview *p)
            p->tools.view.camera_on || p->tools.view.recording || p->tools.view.finalizing;
 }
 
+static const char *control_command(OrbitCommand command, gboolean *expanded, gpointer data)
+{
+    Preview *p = data;
+    *expanded = p->expanded;
+    if (command == ORBIT_STATUS)
+        return NULL;
+    if (output_busy(p))
+        return "Finish the current drag, gesture or camera session first.";
+    if (command == ORBIT_QUIT) {
+        g_main_loop_quit(p->loop);
+        return NULL;
+    }
+    const gboolean open = command == ORBIT_EXPAND || (command == ORBIT_TOGGLE && !p->expanded);
+    if (open) {
+        if (p->focus != ISLAND_FOCUS_NORMAL || p->focus_deferred)
+            return "Orbit is hidden by the fullscreen or game policy.";
+        /* A shortcut can arrive with the mouse far from the overlay. Let the
+         * user reach it before the normal pointer-leave delay takes over. */
+        g_clear_handle_id(&p->close_id, g_source_remove);
+        p->waiting_for_pointer = !pointer_inside(p);
+        open_compact(p);
+    } else {
+        cancel_hover(p);
+        set_expanded(p, FALSE);
+    }
+    *expanded = p->expanded;
+    return NULL;
+}
+
 static void apply_focus(Preview *p, IslandFocus focus)
 {
     p->focus_deferred = focus != ISLAND_FOCUS_NORMAL && output_busy(p);
@@ -3606,6 +3640,8 @@ static gboolean parse_page_order(IslandScene *s, const char *csv)
  * its storage. No argument or caller-owned callback survives this call. */
 int orbit_run(int argc, char **argv)
 {
+    if (argc > 1 && argv[1][0] != '-')
+        return orbit_control_send(argc, argv);
     Preview p = { .close_delay_ms = DEFAULT_CLOSE_DELAY_MS, .ui_scale = 100,
                   .low_threshold = 20,
                   .interaction = default_interaction,
@@ -3806,6 +3842,9 @@ int orbit_run(int argc, char **argv)
         { 0 },
     };
     g_autoptr(GOptionContext) options = g_option_context_new(NULL);
+    g_option_context_set_summary(options,
+        "Control Orbit on this Wayland display: orbit toggle|expand|collapse|status|quit\n"
+        "Run without a command to start the overlay.");
     g_autoptr(GError) error = NULL;
     g_option_context_add_main_entries(options, entries, NULL);
     if (!g_option_context_parse(options, &argc, &argv, &error)) {
@@ -4173,7 +4212,10 @@ int orbit_run(int argc, char **argv)
         p.refresh_id = g_timeout_add(REFRESH_MS, refresh_backends, &p);
     if (p.smoke)
         p.smoke_timeout_id = g_timeout_add_seconds(4, smoke_timeout, &p);
+    OrbitControl *control = p.smoke ? NULL : orbit_control_start(
+        gdk_display_get_name(gdk_display_get_default()), control_command, &p);
     g_main_loop_run(p.loop);
+    orbit_control_stop(control);
 
     g_clear_pointer(&p.visibility, island_visibility_free);
     g_clear_pointer(&p.focus_outputs, g_hash_table_unref);

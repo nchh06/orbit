@@ -105,6 +105,16 @@ fn invalid_inputs_do_not_leak_secret_values() {
 }
 
 #[test]
+fn launch_options_cannot_turn_into_commands() {
+    let args = ["orbit", "--no-webcam", "quit"].map(OsString::from);
+    assert!(merge(args.into(), || parse("")).is_err());
+    assert_eq!(
+        merged("", &["--game-apps", "quit"]),
+        ["orbit", "--game-apps", "quit"]
+    );
+}
+
+#[test]
 fn absolute_config_roots_only() {
     assert_eq!(
         config_path(Some("tmp".into()), Some("/home/test".into())),

@@ -6,7 +6,7 @@ HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island
 	src/island_events.h src/island_fcitx.h src/island_pointer.h \
 	src/island_visibility.h src/island_focus.h src/island_playback.h \
 	src/island_history.h src/island_view.h src/island_media.h src/island_audio.h src/island_spectrum.h \
-	src/island_theme.h src/island_artwork.h src/island_session.h src/island_motion.h \
+	src/island_theme.h src/island_artwork.h src/island_session.h src/orbit_control.h src/island_motion.h \
 	src/island_power.h src/island_panel.h src/island_sensors.h src/island_radio.h src/island_lyrics.h \
 	src/island_sources.h src/island_timer.h src/island_agenda.h src/island_holidays.h \
 	src/island_inbox.h src/island_notifications.h src/island_native.h src/island_shelf_store.h

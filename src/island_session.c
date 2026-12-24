@@ -201,14 +201,13 @@ set_errno_error(GError **error, int saved_errno, const char *operation)
                 "%s: %s", operation, g_strerror(saved_errno));
 }
 
-int
-island_session_lock(const char *runtime_dir, const char *display_name,
-                    GError **error)
+char *
+island_session_key(const char *runtime_dir, const char *display_name, GError **error)
 {
     if (runtime_dir == NULL || !g_path_is_absolute(runtime_dir)) {
         g_set_error_literal(error, G_FILE_ERROR, G_FILE_ERROR_INVAL,
                             "An absolute Wayland runtime directory is required");
-        return -1;
+        return NULL;
     }
 
     if (display_name == NULL || *display_name == '\0')
@@ -216,8 +215,16 @@ island_session_lock(const char *runtime_dir, const char *display_name,
     g_autofree char *socket_path = g_path_is_absolute(display_name)
                                   ? g_strdup(display_name)
                                   : g_build_filename(runtime_dir, display_name, NULL);
-    g_autofree char *key = g_compute_checksum_for_string(G_CHECKSUM_SHA256,
-                                                        socket_path, -1);
+    return g_compute_checksum_for_string(G_CHECKSUM_SHA256, socket_path, -1);
+}
+
+int
+island_session_lock(const char *runtime_dir, const char *display_name,
+                    GError **error)
+{
+    g_autofree char *key = island_session_key(runtime_dir, display_name, error);
+    if (!key)
+        return -1;
     /* Share the lock with pre-Orbit installations during upgrades. */
     g_autofree char *name = g_strdup_printf("dynamic-island-%s.lock", key);
     g_autofree char *path = g_build_filename(runtime_dir, name, NULL);
