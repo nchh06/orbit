@@ -4,7 +4,7 @@ AUDIO_TEST_PKGS := glib-2.0 libpulse libpulse-mainloop-glib fftw3f
 WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
 SOURCES := src/main.c src/island_tools.c src/island_controls.c src/island_camera.c src/island_privacy.c \
 	src/island_events.c src/island_fcitx.c src/island_pointer.c \
-	src/island_visibility.c src/island_focus.c \
+	src/island_visibility.c src/island_focus.c src/island_playback.c \
 	src/island_history.c src/island_view.c src/island_media.c src/island_audio.c \
 	src/island_spectrum.c src/island_theme.c src/island_artwork.c src/island_session.c \
 	src/island_motion.c src/island_power.c src/island_panel.c src/island_shelf_store.c \
@@ -12,7 +12,7 @@ SOURCES := src/main.c src/island_tools.c src/island_controls.c src/island_camera
 	src/island_timer.c src/island_agenda.c src/island_holidays.c src/island_inbox.c src/island_notifications.c src/island_native.c
 HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island_camera.h src/island_quick.h src/island_privacy.h \
 	src/island_events.h src/island_fcitx.h src/island_pointer.h \
-	src/island_visibility.h src/island_focus.h \
+	src/island_visibility.h src/island_focus.h src/island_playback.h \
 	src/island_history.h src/island_view.h src/island_media.h src/island_audio.h src/island_spectrum.h \
 	src/island_theme.h src/island_artwork.h src/island_session.h src/island_motion.h \
 	src/island_power.h src/island_panel.h src/island_sensors.h src/island_radio.h src/island_lyrics.h \
@@ -158,6 +158,11 @@ build/test-fcitx: tests/test_fcitx.c src/island_fcitx.c src/island_fcitx.h Makef
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
 		$(LDFLAGS) -o "$@" tests/test_fcitx.c src/island_fcitx.c $$(pkg-config --libs gio-2.0) $(LDLIBS)
 
+build/test-playback: tests/test_playback.c src/island_playback.c src/island_playback.h src/island_media.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" $< src/island_playback.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
+
 build/test-focus: tests/test_focus.c src/island_focus.c src/island_focus.h Makefile
 	mkdir -p -- build
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags json-glib-1.0) \
@@ -209,5 +214,5 @@ clean:
 		build/test-audio build/test-spectrum build/test-theme build/test-session \
 		build/test-motion build/test-shape build/test-font build/test-interaction build/test-panel build/test-power \
 		build/test-sensors build/test-radio build/test-events build/test-fcitx build/test-pointer \
-		build/test-focus build/test-visibility
+		build/test-focus build/test-visibility build/test-playback
 	rm -f -- build/orbit-tabs

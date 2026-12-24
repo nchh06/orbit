@@ -3,6 +3,7 @@
 #include "island_shelf_store.h"
 #include "island_lyrics.h"
 #include "island_motion.h"
+#include "island_playback.h"
 #include "island_power.h"
 #include "island_events.h"
 #include "island_pointer.h"
@@ -136,7 +137,8 @@ typedef struct {
     IslandEvents events;
     IslandEventKind notice_kind;
     guint64 notice_source;
-    gint64 notice_started, playback_command_until, last_playback_at;
+    gint64 notice_started, playback_command_until;
+    gboolean track_command;
     gint64 status_burst_started, status_end;
     gboolean critical_battery;
     int notice_timer; /* Mode + 1; zero for non-timer notices. */
@@ -151,7 +153,8 @@ typedef struct {
     guint screen_write_id, screen_child_id;
     gboolean no_power_alerts, no_low_battery, no_brightness, no_caps;
     gboolean no_extra_locks, no_keyboard_light, no_media_alerts, no_media_volume, no_mic_level;
-    gboolean media_seen, was_playing, had_volume;
+    IslandPlayback playback;
+    gboolean had_volume;
     guint64 last_track;
     int last_volume;
     GDBusConnection *profile_bus;
@@ -188,10 +191,12 @@ typedef struct {
     int slider_target, context_slider;
     double slider_from;
     gint64 slider_started;
-    gboolean music_target, had_player;
+    gboolean music_target;
     gboolean compact_playing, compact_toggle;
     char *compact_title, *compact_artist;
     float drawn_bands[ISLAND_SPECTRUM_BANDS];
+    float fading_bands[ISLAND_SPECTRUM_BANDS];
+    gint64 fade_until;
     guint hover_id;
     int volume_percent, close_delay_ms, corner_radius;
     int ui_scale;
@@ -282,7 +287,7 @@ static void queue_compact_draw(Preview *p)
             gtk_widget_queue_draw(gtk_window_get_child(l->data));
 }
 
-static IslandMediaSnapshot media_snapshot(const Preview *p)
+static IslandMediaSnapshot live_media_snapshot(const Preview *p)
 {
     IslandMediaSnapshot m = p->media ? island_media_snapshot(p->media) : (IslandMediaSnapshot){ 0 };
     if (p->no_player_switcher)
@@ -292,6 +297,38 @@ static IslandMediaSnapshot media_snapshot(const Preview *p)
     m.can_shuffle = m.can_shuffle && !p->no_shuffle_control;
     m.can_loop = m.can_loop && !p->no_repeat_control;
     return m;
+}
+
+static IslandMediaSnapshot display_media(const Preview *p, IslandMediaSnapshot live)
+{
+    if (!p->playback.playing || (live.has_player && live.playing))
+        return live;
+    /* Keep the last drawn row, never borrowed player pointers or stale controls.
+     * A render can happen before the next backend refresh detects the gap. */
+    return (IslandMediaSnapshot){
+        .has_player = TRUE, .playing = TRUE, .title = p->compact_title,
+        .artist = p->compact_artist, .art_url = p->cover_uri,
+        .desktop_entry = p->player_entry, .player_count = live.player_count,
+    };
+}
+
+static IslandMediaSnapshot media_snapshot(const Preview *p)
+{
+    return display_media(p, live_media_snapshot(p));
+}
+
+enum { SPECTRUM_FADE_US = 200000 };
+
+static IslandAudioSnapshot display_audio(const Preview *p, gint64 now)
+{
+    IslandAudioSnapshot audio = island_audio_snapshot(p->audio);
+    if (p->fade_until > now) {
+        const double gain = MIN(1., (p->fade_until - now) / (double)SPECTRUM_FADE_US);
+        audio.spectrum_available = TRUE;
+        for (guint i = 0; i < ISLAND_SPECTRUM_BANDS; i++)
+            audio.spectrum[i] = p->fading_bands[i] * gain;
+    }
+    return audio;
 }
 
 static IslandAudioFeedback visible_feedback(const Preview *p, IslandAudioSnapshot audio,
@@ -576,7 +613,7 @@ static IslandScene scene_now(const Preview *p)
     if (p->lyrics && p->expanded && scene.page == PAGE_HOME &&
         scene.media.track_revision == p->lyrics_revision)
         scene.lyric = island_lyrics_line(p->lyrics, scene.media.position_us);
-    scene.audio = island_audio_snapshot(p->audio);
+    scene.audio = display_audio(p, now);
     scene.audio_feedback = visible_feedback(p, scene.audio, now);
     return scene;
 }
@@ -1078,7 +1115,7 @@ static gboolean tick(GtkWidget *widget, GdkFrameClock *frame_clock, gpointer dat
             /* Keep the cadence across varying refresh rates without catch-up draws. */
             const gint64 late = frame_time - p->next_spectrum_draw;
             p->next_spectrum_draw = frame_time + SPECTRUM_FRAME_US - late % SPECTRUM_FRAME_US;
-            const IslandAudioSnapshot audio = island_audio_snapshot(p->audio);
+            const IslandAudioSnapshot audio = display_audio(p, frame_time);
             redraw |= bands_changed(p, &audio);
         }
     }
@@ -1277,7 +1314,7 @@ static void dispatch_notice(Preview *p, gint64 now)
 }
 
 static void submit_source_notice(Preview *p, IslandEventKind kind, guint64 source,
-                                 const char *label, int timer, int brightness)
+                                 const char *label, int timer, int brightness, gboolean immediate)
 {
     if (!alert_allowed(p, event_group(kind)))
         return;
@@ -1296,13 +1333,7 @@ static void submit_source_notice(Preview *p, IslandEventKind kind, guint64 sourc
     const gboolean same = notice_active(p) && kind == p->notice_kind &&
         source == p->notice_source && island_event_replaces(kind);
     if (kind == EVENT_PLAYBACK) {
-        event.immediate = now < p->playback_command_until;
-        p->playback_command_until = 0;
-        /* Rapid external changes must settle for a full second. Don't lose
-         * the final pause or infer what the browser is playing. */
-        if (!event.immediate && p->last_playback_at && now - p->last_playback_at < 2000000)
-            event.ready = now + G_USEC_PER_SEC;
-        p->last_playback_at = now;
+        event.immediate = immediate;
         island_events_cancel(&p->events, kind, source);
     }
     if (same) {
@@ -1327,7 +1358,7 @@ static void submit_source_notice(Preview *p, IslandEventKind kind, guint64 sourc
 
 static void submit_notice(Preview *p, IslandEventKind kind, const char *label, int timer, int brightness)
 {
-    submit_source_notice(p, kind, 0, label, timer, brightness);
+    submit_source_notice(p, kind, 0, label, timer, brightness, FALSE);
 }
 
 static void queue_notice(Preview *p, IslandEventKind kind, const char *label)
@@ -1406,7 +1437,7 @@ static void radio_notice(IslandRadioEvent kind, const char *label, guint64 sourc
         island_events_cancel(&p->events, type, source);
         return;
     }
-    submit_source_notice(p, type, source, label, 0, -1);
+    submit_source_notice(p, type, source, label, 0, -1, FALSE);
 }
 
 static void profile_changed(GDBusConnection *bus, const char *sender, const char *path,
@@ -1486,33 +1517,46 @@ static void background_volume(double volume, gpointer data)
     queue_notice(data, EVENT_BG_VOLUME, label);
 }
 
-static void media_notice(Preview *p, IslandMediaSnapshot m)
+static void media_notice_at(Preview *p, IslandMediaSnapshot m, gint64 now)
 {
-    if (p->no_media_alerts && p->no_media_volume)
-        return;
+    const gboolean direct = now < p->playback_command_until && m.has_player &&
+        g_strcmp0(m.player_id, p->playback.player_id) == 0 &&
+        (p->track_command ? m.track_revision != p->playback.track_revision &&
+                            m.playing == p->playback.playing : m.playing != p->playback.playing);
+    const gboolean was_playing = p->playback.playing;
+    const gboolean had_player = p->playback.has_player;
+    const gboolean switched = m.has_player && (!p->playback.has_player || p->last_track != m.track_revision);
+    const IslandPlaybackEvent event = island_playback_update(&p->playback, m, now, direct);
     const int level = m.has_volume ? (int)round(CLAMP(m.volume, 0, 10) * 100) : 0;
-    const gboolean switched = m.has_player && (!p->had_player || p->last_track != m.track_revision);
-    if (p->media_seen) {
-        if (switched || !m.has_player || !m.has_volume)
-            cancel_notice(p, EVENT_VOLUME, 0);
-        if (!p->no_media_alerts && !m.has_player && p->had_player)
-            queue_notice(p, EVENT_PLAYBACK, "Đã dừng phát");
-        if (!p->no_media_alerts && m.has_player && (switched || p->was_playing != m.playing)) {
-            /* System notices may appear over fullscreen. Keep media metadata private. */
-            queue_notice(p, EVENT_PLAYBACK, !m.playing ? "Đã tạm dừng" :
-                         switched && p->was_playing ? "Đã chuyển bài" : "Đang phát");
-        } else if (!p->no_media_volume && !switched && m.has_player && m.has_volume &&
-                   p->had_volume && level != p->last_volume) {
-            char label[48];
-            g_snprintf(label, sizeof label, "Trình phát · %d%%", level);
-            queue_notice(p, EVENT_VOLUME, label);
+    if (p->had_volume && (switched || !m.has_player || !m.has_volume))
+        cancel_notice(p, EVENT_VOLUME, 0);
+    if (event != PLAYBACK_NONE) {
+        p->playback_command_until = 0;
+        if (!p->no_media_alerts) {
+            /* Confirmed pauses and stops already waited for their deadline. */
+            const char *label = event == PLAYBACK_STOP ? "Đã dừng phát" :
+                event == PLAYBACK_PAUSE ? "Đã tạm dừng" :
+                event == PLAYBACK_TRACK ? "Đã chuyển bài" : "Đang phát";
+            submit_source_notice(p, EVENT_PLAYBACK, 0, label, 0, -1,
+                                 direct || event != PLAYBACK_PLAY);
         }
+    } else if (was_playing != p->playback.playing || had_player != p->playback.has_player) {
+        /* A suppressed duplicate must not leave an obsolete stop or play visible. */
+        cancel_notice(p, EVENT_PLAYBACK, 0);
+    } else if (!p->no_media_volume && !switched && m.has_player && m.has_volume &&
+               p->had_volume && level != p->last_volume) {
+        char label[48];
+        g_snprintf(label, sizeof label, "Trình phát · %d%%", level);
+        queue_notice(p, EVENT_VOLUME, label);
     }
-    p->media_seen = TRUE;
-    p->was_playing = m.playing;
     p->last_track = m.track_revision;
     p->had_volume = m.has_volume;
     p->last_volume = level;
+}
+
+static void media_notice(Preview *p, IslandMediaSnapshot m)
+{
+    media_notice_at(p, m, island_events_now());
 }
 
 static void sync_screen(Preview *p)
@@ -1808,14 +1852,15 @@ static gboolean refresh_backends(gpointer data)
     Preview *p = data;
     finish_deferred_focus(p);
     /* Only playback state transitions start or stop the optional monitor. */
-    const IslandMediaSnapshot media = media_snapshot(p);
+    const IslandMediaSnapshot live = live_media_snapshot(p);
+    const gboolean had_player = p->playback.has_player;
+    media_notice(p, live);
+    const IslandMediaSnapshot media = display_media(p, live);
     /* Orbit keeps the same expanded geometry when the last track disappears. */
-    if (compact_media_changed(p, &media) || (p->had_player && !media.has_player))
+    if (compact_media_changed(p, &media) || (had_player && !media.has_player))
         queue_compact_draw(p);
-    media_notice(p, media);
-    p->had_player = media.has_player;
-    const char *entry = (p->scene.notch ? !p->no_player_badge : media.can_raise)
-        ? media.desktop_entry : NULL;
+    const gboolean show_entry = p->scene.notch ? !p->no_player_badge : media.can_raise;
+    const char *entry = p->playback.holding ? p->player_entry : (show_entry ? media.desktop_entry : NULL);
     if (g_strcmp0(entry, p->player_entry)) {
         g_free(p->player_entry);
         p->player_entry = g_strdup(entry);
@@ -1828,18 +1873,25 @@ static gboolean refresh_backends(gpointer data)
     if (p->scene.cover_vinyl)
         update_vinyl(p, media);
     update_cover_hover(p);
-    if (p->lyrics && p->expanded && p->scene.page == PAGE_HOME) {
+    if (!p->playback.holding && p->lyrics && p->expanded && p->scene.page == PAGE_HOME) {
         island_lyrics_update(p->lyrics, media.track_url);
         p->lyrics_revision = media.track_revision;
     }
-    const gboolean enable_spectrum = !p->no_spectrum && p->audio &&
-        media.has_player && media.playing && has_visible_output(p);
+    const gint64 now = g_get_monotonic_time();
+    const gboolean visible = !p->no_spectrum && p->audio && has_visible_output(p);
+    const gboolean enable_spectrum = visible && live.has_player && live.playing;
+    /* Fade the last measured bands without keeping a capture stream open. */
+    if (!p->playback.holding || !visible)
+        p->fade_until = 0;
+    else if (p->spectrum_enabled && p->spectrum_visible) {
+        memcpy(p->fading_bands, p->drawn_bands, sizeof p->fading_bands);
+        p->fade_until = now + SPECTRUM_FADE_US;
+    }
     if (enable_spectrum != p->spectrum_enabled) {
         island_audio_set_spectrum_enabled(p->audio, enable_spectrum);
         p->spectrum_enabled = enable_spectrum;
     }
     const IslandAudioSnapshot audio = island_audio_snapshot(p->audio);
-    const gint64 now = g_get_monotonic_time();
     const IslandAudioFeedback previous = p->feedback;
     if (notice_active(p) && island_events_now() >= p->notice_until)
         clear_notice(p);
@@ -1909,7 +1961,7 @@ static gboolean refresh_backends(gpointer data)
             update_slider(p);
     }
     const gboolean had_spectrum = p->spectrum_visible;
-    p->spectrum_visible = enable_spectrum && audio.spectrum_available &&
+    p->spectrum_visible = ((enable_spectrum && audio.spectrum_available) || p->fade_until > now) &&
         (p->satellites || (!p->scene.system_notice && !p->scene.app_name)) &&
         p->feedback == ISLAND_AUDIO_FEEDBACK_NONE;
     if (had_spectrum != p->spectrum_visible) {
@@ -3022,6 +3074,7 @@ static void dispatch_press(double x, double y, Preview *p)
         break;
     case ISLAND_HIT_TOGGLE:
         if (live_media && scene.media.can_toggle) {
+            p->track_command = FALSE;
             p->playback_command_until = island_events_now() + 800000;
             island_media_toggle(p->media);
         }
@@ -3055,12 +3108,14 @@ static void dispatch_press(double x, double y, Preview *p)
         break;
     case ISLAND_HIT_PREVIOUS:
         if (live_media && p->expanded && scene.media.can_previous) {
+            p->track_command = TRUE;
             p->playback_command_until = island_events_now() + 800000;
             island_media_previous(p->media);
         }
         break;
     case ISLAND_HIT_NEXT:
         if (live_media && p->expanded && scene.media.can_next) {
+            p->track_command = TRUE;
             p->playback_command_until = island_events_now() + 800000;
             island_media_next(p->media);
         }
@@ -4187,6 +4242,7 @@ int main(int argc, char **argv)
     g_free(p.player_entry);
     g_free(p.compact_title);
     g_free(p.compact_artist);
+    island_playback_clear(&p.playback);
     if (p.tick_id)
         gtk_widget_remove_tick_callback(p.area, p.tick_id);
     g_clear_handle_id(&p.close_id, g_source_remove);

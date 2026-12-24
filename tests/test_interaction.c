@@ -50,6 +50,7 @@ static void init_preview(Preview *p, Motion motion)
 
 static void clear_preview(Preview *p)
 {
+    island_playback_clear(&p->playback);
     g_free(p->compact_title);
     g_free(p->compact_artist);
     island_tools_clear(&p->tools);
@@ -424,14 +425,17 @@ static void test_extended_osd(void)
     IslandMediaSnapshot m = {.has_player=TRUE, .playing=TRUE, .track_revision=1,
                              .has_volume=TRUE, .volume=.6, .title="Private"};
     media_notice(&p, m);
-    p.had_player = TRUE;
     g_assert_null(p.scene.system_notice);
     m.track_revision++;
     media_notice(&p, m);
     g_assert_null(p.scene.system_notice);
-    g_assert_cmpuint(p.events.count, ==, 1);
-    dispatch_notice(&p, p.events.items[0].ready);
+    g_assert_cmpuint(p.events.count, ==, 0);
+    p.track_command = TRUE;
+    p.playback_command_until = island_events_now() + G_USEC_PER_SEC;
+    m.track_revision++;
+    media_notice(&p, m);
     g_assert_cmpstr(p.scene.system_notice, ==, "Đã chuyển bài");
+    p.track_command = FALSE;
     p.scene.system_notice = NULL;
     m.playing = FALSE;
     p.playback_command_until = island_events_now() + G_USEC_PER_SEC;
@@ -446,8 +450,7 @@ static void test_extended_osd(void)
     media_notice(&p, m);
     g_assert_cmpuint(p.events.count, ==, 1);
     p.notice_until = 0;
-    p.media_seen = FALSE;
-    refresh_backends(&p);
+    dispatch_notice(&p, p.events.items[0].ready);
     g_assert_cmpstr(p.scene.system_notice, ==, "Trình phát · 42%");
     p.scene.system_notice = NULL;
     p.no_media_volume = p.no_media_alerts = TRUE;
@@ -1119,6 +1122,54 @@ static void test_notch_pages(void)
     g_assert_cmpuint(p.panel.month, ==, 2);
     g_assert_null(file_prepare(NULL, p.scene.x + 180, 100, &p));
     clear_preview(&p);
+}
+
+static void test_media_gaps(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.no_media_alerts = p.no_media_volume = TRUE;
+        char title[] = "First";
+        IslandMediaSnapshot m = {.has_player = TRUE, .playing = TRUE, .title = title,
+            .artist = "Artist", .player_id = ":1.5", .track_revision = 5,
+            .can_toggle = TRUE, .can_seek = TRUE};
+        const gint64 start = island_events_now();
+        media_notice_at(&p, m, start);
+        compact_media_changed(&p, &m);
+        const Geometry playing = target_geometry(&p, m);
+        title[0] = 'X';
+        /* A draw may land between the MPRIS disconnect and the next refresh. */
+        g_assert_true(media_snapshot(&p).playing);
+        refresh_backends(&p);
+        g_assert_true(p.playback.holding);
+        g_assert_true(p.music_target);
+        IslandMediaSnapshot held = media_snapshot(&p);
+        g_assert_cmpstr(held.title, ==, "First");
+        g_assert_cmpstr(held.artist, ==, "Artist");
+        g_assert_false(held.can_toggle || held.can_seek);
+        g_assert_cmpfloat(target_geometry(&p, held).width, ==, playing.width);
+        p.fade_until = start + SPECTRUM_FADE_US;
+        p.fading_bands[0] = .8f;
+        g_assert_cmpfloat_with_epsilon(display_audio(&p, start + SPECTRUM_FADE_US / 2).spectrum[0],
+                                       .4f, .001f);
+        g_assert_false(display_audio(&p, p.fade_until).spectrum_available);
+        p.fade_until = 0;
+        p.no_media_alerts = FALSE;
+        m.player_id = ":1.6";
+        m.track_revision++;
+        media_notice_at(&p, m, start + 1500000);
+        g_assert_false(p.playback.holding);
+        g_assert_cmpstr(display_media(&p, m).title, ==, "Xirst");
+        g_assert_cmpuint(p.events.count, ==, 0);
+        g_assert_false(notice_active(&p));
+        media_notice_at(&p, (IslandMediaSnapshot){0}, start + 2000000);
+        media_notice_at(&p, (IslandMediaSnapshot){0}, start + 4000000);
+        g_assert_false(media_snapshot(&p).has_player);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Đã dừng phát");
+        clear_preview(&p);
+    }
 }
 
 static void test_media_invalidation(void)
@@ -2192,7 +2243,6 @@ static void test_notice_burst(void)
         p.scene.notch = notch;
         IslandMediaSnapshot m = {.has_player = TRUE, .track_revision = 1};
         media_notice(&p, m);
-        p.had_player = TRUE;
         for (int i = 0; i < 201; ++i) {
             m.playing = !m.playing;
             media_notice(&p, m);
@@ -2205,10 +2255,9 @@ static void test_notice_burst(void)
         dispatch_notice(&p, ready);
         g_assert_cmpstr(p.scene.system_notice, ==, "Đang phát");
         m.playing = FALSE;
-        media_notice(&p, m);
-        g_assert_null(p.scene.system_notice);
-        g_assert_cmpuint(p.events.count, ==, 1);
-        dispatch_notice(&p, p.events.items[0].ready);
+        media_notice_at(&p, m, ready);
+        g_assert_true(p.playback.holding);
+        media_notice_at(&p, m, ready + 600000);
         g_assert_cmpstr(p.scene.system_notice, ==, "Đã tạm dừng");
         dispatch_notice(&p, ready + 42 * G_USEC_PER_SEC);
         g_assert_cmpuint(p.events.count, ==, 0);
@@ -2926,7 +2975,6 @@ static void test_soak(void)
         g_test_message("%s: starting %u cycles", style, cycles);
         IslandMediaSnapshot playback = {.has_player = TRUE};
         media_notice(&p, playback);
-        p.had_player = TRUE;
         for (guint cycle = 0; cycle < cycles; ++cycle) {
             open_compact(&p);
             g_assert_true(p.expanded);
@@ -2969,7 +3017,7 @@ static void test_soak(void)
                 g_assert_cmpuint(p.events.count, ==, 0);
                 g_assert_false(notice_active(&p));
             }
-            g_assert_cmpint(p.last_playback_at, ==, 0);
+            g_assert_cmpint(p.playback_command_until, ==, 0);
             g_assert_null(p.notice_window);
             apply_focus(&p, ISLAND_FOCUS_NORMAL);
             g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_NORMAL);
@@ -3024,6 +3072,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/auto-hide", test_auto_hide);
     g_test_add_func("/interaction/privacy-reconnect", test_privacy_reconnect);
     g_test_add_func("/interaction/media-invalidation", test_media_invalidation);
+    g_test_add_func("/interaction/media-gaps", test_media_gaps);
     g_test_add_func("/interaction/paint-bounds", test_paint_bounds);
     if (g_getenv("ISLAND_TEST_TWO_OUTPUTS"))
         g_test_add_func("/interaction/output-handoff", test_output_handoff);
