@@ -3611,6 +3611,7 @@ int main(int argc, char **argv)
     gboolean app_notifications = FALSE, app_dnd = FALSE, hide_content = FALSE;
     g_autofree char *notification_backend = NULL;
     gboolean no_native_sound = FALSE;
+    gboolean allow_noctalia_handoff = FALSE;
     gboolean no_banner_hold = FALSE, no_banner_close = FALSE, no_app_fallback = FALSE;
     gboolean no_layout = FALSE, no_profile = FALSE, no_fcitx = FALSE;
     p.banner_seconds = 4;
@@ -3647,7 +3648,8 @@ int main(int argc, char **argv)
         { "monitor-mode", 0, 0, G_OPTION_ARG_STRING, &monitor_mode, "Output selection: auto, fixed, pointer or all", "MODE" },
         { "monitor-connector", 0, 0, G_OPTION_ARG_STRING, &connector, "Preferred output for fixed mode", "NAME" },
         { "app-notifications", 0, 0, G_OPTION_ARG_NONE, &app_notifications, "Enable notifications with --notification-backend", NULL },
-        { "notification-backend", 0, 0, G_OPTION_ARG_STRING, &notification_backend, "Receiver: native (unowned bus only) or mirror (requires GetNotifications)", "MODE" },
+        { "notification-backend", 0, 0, G_OPTION_ARG_STRING, &notification_backend, "Receiver: native or mirror (requires GetNotifications)", "MODE" },
+        { "allow-noctalia-handoff", 0, 0, G_OPTION_ARG_NONE, &allow_noctalia_handoff, "Allow Native mode to take over notifications from Noctalia at startup", NULL },
         { "no-native-sound", 0, 0, G_OPTION_ARG_NONE, &no_native_sound, "Mute Orbit Native notification sounds", NULL },
         { "banner-seconds", 0, 0, G_OPTION_ARG_INT, &p.banner_seconds, "App banner duration (1–15 seconds)", "SECONDS" },
         { "no-banner-hold", 0, 0, G_OPTION_ARG_NONE, &no_banner_hold, "Do not pause app banners on hover", NULL },
@@ -3819,6 +3821,10 @@ int main(int argc, char **argv)
     }
     const gboolean native = g_strcmp0(notification_backend, "native") == 0;
     const gboolean mirror = g_strcmp0(notification_backend, "mirror") == 0;
+    if (allow_noctalia_handoff && (!app_notifications || !native)) {
+        g_printerr("--allow-noctalia-handoff requires --app-notifications --notification-backend native.\n");
+        return 2;
+    }
     if ((app_notifications || notification_backend) && !native && !mirror) {
         g_printerr("Choose --notification-backend native or mirror for app notifications.\n");
         return 2;
@@ -4124,7 +4130,8 @@ int main(int argc, char **argv)
     if (!p.smoke && !p.scene.demo_media && app_notifications) {
         if (native && gtk_widget_get_mapped(GTK_WIDGET(p.window))) {
             p.notifications = island_notifications_native(allow_apps, block_apps, hide_content,
-                p.banner_seconds, no_native_sound, FALSE);
+                p.banner_seconds, no_native_sound, FALSE,
+                allow_noctalia_handoff ? ISLAND_NATIVE_ALLOW_NOCTALIA_HANDOFF : ISLAND_NATIVE_FREE_ONLY);
             island_notifications_set_activation_provider(p.notifications, notification_activation_token);
             if (!p.notifications) {
                 g_warning("Native notifications unavailable; leaving the current receiver in place");

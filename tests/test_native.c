@@ -99,7 +99,8 @@ static void test_ownership(void)
     guint response;
     g_variant_get(requested, "(u)", &response);
     g_assert_cmpuint(response, ==, 1);
-    g_assert_false(island_native_acquire(native));
+    g_assert_false(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    g_assert_false(island_native_acquire(native, ISLAND_NATIVE_ALLOW_NOCTALIA_HANDOFF));
     g_assert_false(island_native_owned(native));
     g_autoptr(GVariant) current = bus_call(client, "GetNameOwner", g_variant_new("(s)", NAME), &error);
     g_assert_no_error(error);
@@ -115,9 +116,9 @@ static void test_ownership(void)
     g_assert_error(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
     g_clear_error(&error);
 
-    g_assert_true(island_native_acquire(native));
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
     g_assert_true(island_native_owned(native));
-    g_assert_true(island_native_acquire(native));
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
     g_autoptr(GVariant) caps = call(client, "GetCapabilities", NULL, &error);
     g_assert_no_error(error);
     g_auto(GStrv) capabilities = NULL;
@@ -147,7 +148,7 @@ static void test_snapshot(void)
     g_autoptr(GDBusConnection) client = client_new();
     g_autoptr(GDBusConnection) other = client_new();
     IslandNative *native = island_native_new();
-    g_assert_true(island_native_acquire(native));
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_ALLOW_NOCTALIA_HANDOFF));
     guint64 revision = island_native_revision(native);
     guint original = notify(client, 0, "mail-new", "Original", "Body", TRUE, hints(FALSE), 0);
     g_assert_cmpuint(island_native_revision(native), >, revision);
@@ -285,7 +286,7 @@ static void test_signals_and_expiry(void)
     g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
     Signals signals = { .loop = loop };
     IslandNative *native = island_native_new();
-    g_assert_true(island_native_acquire(native));
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
     guint subscription = g_dbus_connection_signal_subscribe(client, NULL, NAME, NULL,
         PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, signal_cb, &signals, NULL);
 

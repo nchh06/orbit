@@ -413,7 +413,7 @@ static IslandNotifications *new_inbox(const char *allow, const char *block, gboo
 }
 
 IslandNotifications *island_notifications_native(const char *allow, const char *block,
-    gboolean hide, int seconds, gboolean silent, gboolean dnd)
+    gboolean hide, int seconds, gboolean silent, gboolean dnd, IslandNativePolicy policy)
 {
     IslandNative *native = island_native_new();
     if (!native)
@@ -426,7 +426,7 @@ IslandNotifications *island_notifications_native(const char *allow, const char *
     n->snapshot = island_native_snapshot(native);
     update_inbox(n);
     n->native_revision = island_native_revision(native);
-    if (!island_native_acquire(native)) {
+    if (!island_native_acquire(native, policy)) {
         island_notifications_free(n);
         return NULL;
     }

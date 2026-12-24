@@ -311,7 +311,7 @@ static void test_fallback(MockNotifications *mock, const char *launch_log)
 
 static void test_native_inbox(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     for (int i = 0; i < 2; i++) {
@@ -421,7 +421,7 @@ static guint native_notify_fixture(GDBusConnection *client, gboolean action,
 
 static void test_native_history_action(GDBusConnection *client, const char *launch_log)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     island_notifications_enable_fallback(n);
@@ -511,7 +511,7 @@ static void test_native_history_action(GDBusConnection *client, const char *laun
 static void test_native_remove_replaced_history(GDBusConnection *client)
 {
     g_test_message("Native history: removing a stale row leaves its unpolled replacement actionable");
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeAction action = {0};
@@ -559,7 +559,7 @@ static void test_native_remove_replaced_history(GDBusConnection *client)
 
 static void test_native_burst(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
 
@@ -614,7 +614,7 @@ static void test_native_burst(GDBusConnection *client)
 
 static void test_native_short_and_private(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, "Blocked", TRUE, 4, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, "Blocked", TRUE, 4, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeReply calls[4] = {0};
@@ -646,7 +646,7 @@ static void test_native_short_and_private(GDBusConnection *client)
 
 static void test_native_initial_hard_pause(GDBusConnection *client)
 {
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, TRUE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, TRUE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeReply call = {0};
@@ -675,7 +675,7 @@ static const IslandMessage *wait_native_banner(IslandNotifications *n, guint id)
 static void test_hidden_replacement(GDBusConnection *client)
 {
     g_test_message("Native: keep a hidden replacement actionable across DND");
-    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeReply call = {0};
@@ -708,7 +708,7 @@ static void test_native_suppress_banners(GDBusConnection *client, const char *so
 {
     g_test_message("Native: suppression consumes banners and sound, not history");
     island_notifications_suppress_banners(NULL, TRUE);
-    IslandNotifications *n = island_notifications_native(NULL, "Blocked", FALSE, 1, FALSE, FALSE);
+    IslandNotifications *n = island_notifications_native(NULL, "Blocked", FALSE, 1, FALSE, FALSE, ISLAND_NATIVE_FREE_ONLY);
     g_assert_nonnull(n);
     island_notifications_enable_center(n);
     NativeAction action = {0};
@@ -841,7 +841,7 @@ static void test_mirror_unsupported(const char *address, GDBusConnection *suppor
     g_assert_cmpuint(registration, !=, 0);
     request_name(standard);
 
-    g_assert_null(island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE));
+    g_assert_null(island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY));
     g_autoptr(GVariant) name = g_dbus_connection_call_sync(supported,
         "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
         "GetNameOwner", g_variant_new("(s)", NOTIFICATIONS), G_VARIANT_TYPE("(s)"),

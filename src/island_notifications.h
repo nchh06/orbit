@@ -2,14 +2,15 @@
 #define ISLAND_NOTIFICATIONS_H
 
 #include "island_inbox.h"
+#include "island_native.h"
 
 typedef struct IslandNotifications IslandNotifications;
 
 /* Explicit Mirror: read active notices via the optional GetNotifications extension. */
 IslandNotifications *island_notifications_new(const char *allow, const char *block, gboolean hide);
-/* Acquire an unowned name. Initial dnd hides content and disables Orbit's inbox. */
+/* Initial dnd hides content and disables Orbit's inbox. */
 IslandNotifications *island_notifications_native(const char *allow, const char *block,
-    gboolean hide, int seconds, gboolean silent, gboolean dnd);
+    gboolean hide, int seconds, gboolean silent, gboolean dnd, IslandNativePolicy policy);
 void island_notifications_expire(IslandNotifications *n, guint id);
 /* Enable the in-memory center before the first poll; otherwise no history is kept. */
 void island_notifications_enable_center(IslandNotifications *n);

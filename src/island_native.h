@@ -3,11 +3,15 @@
 #include <gio/gio.h>
 
 typedef struct IslandNative IslandNative;
+typedef enum {
+    ISLAND_NATIVE_FREE_ONLY,
+    ISLAND_NATIVE_ALLOW_NOCTALIA_HANDOFF
+} IslandNativePolicy;
 
 /* Use from the thread that owns the thread-default GMainContext at creation. */
 IslandNative *island_native_new(void);
-/* Claim only an unowned name; never queue or replace another daemon. */
-gboolean island_native_acquire(IslandNative *native);
+/* Never queue. Replacement requires explicit consent and a verified owner. */
+gboolean island_native_acquire(IslandNative *native, IslandNativePolicy policy);
 gboolean island_native_owned(IslandNative *native);
 void island_native_free(IslandNative *native);
 

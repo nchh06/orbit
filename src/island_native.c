@@ -2,6 +2,8 @@
 #include "island_inbox.h"
 
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
 
 #define NOTIFY_NAME "org.freedesktop.Notifications"
 #define NOTIFY_PATH "/org/freedesktop/Notifications"
@@ -10,6 +12,7 @@
 
 enum {
     DEFAULT_SECONDS = 5,
+    REPLACE_EXISTING = 2,
     DO_NOT_QUEUE = 4,
     PRIMARY_OWNER = 1,
     ALREADY_OWNER = 4,
@@ -353,14 +356,67 @@ static GVariant *bus_call(IslandNative *native, const char *method, GVariant *ar
         method, args, reply_type, G_DBUS_CALL_FLAGS_NONE, 1000, NULL, error);
 }
 
-gboolean island_native_acquire(IslandNative *native)
+static gboolean verified_noctalia_owner(IslandNative *native, const char *owner)
+{
+    if (!g_dbus_is_unique_name(owner))
+        return FALSE;
+    g_autoptr(GVariant) uid = bus_call(native, "GetConnectionUnixUser",
+        g_variant_new("(s)", owner), G_VARIANT_TYPE("(u)"), NULL);
+    guint32 user;
+    if (!uid)
+        return FALSE;
+    g_variant_get(uid, "(u)", &user);
+    if (user != geteuid())
+        return FALSE;
+
+    g_autoptr(GVariant) process = bus_call(native, "GetConnectionUnixProcessID",
+        g_variant_new("(s)", owner), G_VARIANT_TYPE("(u)"), NULL);
+    if (!process)
+        return FALSE;
+    guint32 pid;
+    g_variant_get(process, "(u)", &pid);
+    g_autofree char *path = g_strdup_printf("/proc/%u/exe", pid);
+    struct stat running, installed;
+    /* Never trust a process name, a self-reported server name or a PATH shim. */
+    if (stat("/usr/bin/noctalia", &installed) || !S_ISREG(installed.st_mode) ||
+        stat(path, &running) || running.st_dev != installed.st_dev ||
+        running.st_ino != installed.st_ino)
+        return FALSE;
+
+    g_autoptr(GVariant) current = bus_call(native, "GetNameOwner",
+        g_variant_new("(s)", NOTIFY_NAME), G_VARIANT_TYPE("(s)"), NULL);
+    if (!current)
+        return FALSE;
+    const char *confirmed;
+    g_variant_get(current, "(&s)", &confirmed);
+    return g_str_equal(owner, confirmed);
+}
+
+gboolean island_native_acquire(IslandNative *native, IslandNativePolicy policy)
 {
     if (island_native_owned(native))
         return TRUE;
     if (!native || g_dbus_connection_is_closed(native->connection))
         return FALSE;
+    guint flags = DO_NOT_QUEUE;
+    if (policy == ISLAND_NATIVE_ALLOW_NOCTALIA_HANDOFF) {
+        g_autoptr(GError) error = NULL;
+        g_autoptr(GVariant) reply = bus_call(native, "GetNameOwner",
+            g_variant_new("(s)", NOTIFY_NAME), G_VARIANT_TYPE("(s)"), &error);
+        if (reply) {
+            const char *owner;
+            g_variant_get(reply, "(&s)", &owner);
+            if (!verified_noctalia_owner(native, owner))
+                return FALSE;
+            /* D-Bus cannot bind RequestName to an expected owner. Keep the
+             * gap after the final name check as short as possible. */
+            flags |= REPLACE_EXISTING;
+        } else if (!g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER)) {
+            return FALSE;
+        }
+    }
     g_autoptr(GVariant) result = bus_call(native, "RequestName",
-        g_variant_new("(su)", NOTIFY_NAME, DO_NOT_QUEUE), G_VARIANT_TYPE("(u)"), NULL);
+        g_variant_new("(su)", NOTIFY_NAME, flags), G_VARIANT_TYPE("(u)"), NULL);
     if (!result) {
         /* If the reply was lost, close rather than keep possibly owning the name. */
         g_dbus_connection_close_sync(native->connection, NULL, NULL);

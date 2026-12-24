@@ -2,8 +2,8 @@
 # KWin needs one DRM render node, not input, capture or display-control devices.
 set -euo pipefail
 case ${1:-} in
-    ui|native|regression) ;;
-    *) echo "Usage: bash tests/isolated-wayland.sh ui|native|regression" >&2; exit 2 ;;
+    ui|native|regression|handoff) ;;
+    *) echo "Usage: bash tests/isolated-wayland.sh ui|native|regression|handoff" >&2; exit 2 ;;
 esac
 ulimit -c 0
 render=
@@ -16,6 +16,7 @@ done
 [[ -n $render ]] || { echo "KWin requires a usable DRM render node" >&2; exit 1; }
 noctalia_masks=()
 for cli in noctalia noctalia-shell; do
+    if [[ $1 == handoff && $cli == noctalia ]]; then continue; fi
     # /usr is shared read-only; mask the executable and its /usr/bin alias.
     if noctalia_path=$(readlink -f -- "/usr/bin/$cli") &&
         [[ $noctalia_path == /usr/* && -f $noctalia_path ]]; then
@@ -37,11 +38,18 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     dbus-run-session -- bash -eu -o pipefail -c '
     umask 077
     for cli in noctalia noctalia-shell; do
+        if [[ $1 == handoff && $cli == noctalia ]]; then
+            [[ -x /usr/bin/noctalia ]] || { echo "Handoff requires /usr/bin/noctalia" >&2; exit 1; }
+            continue
+        fi
         if [[ -x /usr/bin/$cli ]]; then
             echo "Refusing to run with an executable Noctalia CLI: /usr/bin/$cli" >&2
             exit 1
         fi
     done
+    if [[ $1 == handoff ]]; then
+        export DBUS_SYSTEM_BUS_ADDRESS=unix:path=/tmp/r/no-system-bus
+    fi
     kwin_wayland --virtual --width 1536 --height 960 --scale 1.25 --socket orbit-test \
         --no-lockscreen --no-global-shortcuts --no-kactivities >/tmp/kwin.log 2>&1 &
     compositor=$!
@@ -54,6 +62,8 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     export WAYLAND_DISPLAY=orbit-test ISLAND_TEST_DISPLAY=orbit-test
     if [[ $1 == native ]]; then
         python3 -B /tests/soak_native.py
+    elif [[ $1 == handoff ]]; then
+        python3 -B /tests/handoff.py
     elif [[ $1 == ui ]]; then
         G_DEBUG=fatal-warnings /build/test-interaction -p /interaction/soak | tee /tmp/ui.log
         grep -qx "ok 1 /interaction/soak" /tmp/ui.log
