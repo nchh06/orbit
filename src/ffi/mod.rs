@@ -34,8 +34,8 @@ fn with_argv(
     Some(call(argc, argv.as_mut_ptr()))
 }
 
-pub(super) fn run() -> ExitCode {
-    let status = with_argv(std::env::args_os(), |argc, argv| {
+pub(super) fn run(args: Vec<OsString>) -> ExitCode {
+    let status = with_argv(args.into_iter(), |argc, argv| {
         // SAFETY: main calls this once on the initial thread. Both the mutable
         // NUL-terminated strings and the null-terminated table live until the
         // C event loop returns. C neither frees them nor retains them on return.

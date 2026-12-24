@@ -3657,6 +3657,7 @@ int orbit_run(int argc, char **argv)
     p.scene.cover_radius = 20;
     gboolean no_artwork = FALSE;
     gboolean auto_restart = FALSE;
+    gboolean check_config = FALSE;
     gboolean no_quick = FALSE, no_favorites = FALSE, history = FALSE;
     gboolean no_webcam_capture = FALSE;
     gboolean no_webcam_video = FALSE;
@@ -3841,6 +3842,9 @@ int orbit_run(int argc, char **argv)
         { "favorite-apps", 0, 0, G_OPTION_ARG_STRING, &favorites, "Up to three comma-separated desktop IDs", "IDS" },
         { "demo-media", 0, 0, G_OPTION_ARG_NONE, &p.scene.demo_media, "Show fake media without connecting to MPRIS or PulseAudio", NULL },
         { "smoke", 0, 0, G_OPTION_ARG_NONE, &p.smoke, "Map, exercise both transitions, and exit", NULL },
+#ifdef ORBIT_RUST_ENTRY
+        { "check-config", 0, 0, G_OPTION_ARG_NONE, &check_config, "Validate config.toml and CLI options without starting Orbit", NULL },
+#endif
         { 0 },
     };
     g_autoptr(GOptionContext) options = g_option_context_new(NULL);
@@ -3858,7 +3862,7 @@ int orbit_run(int argc, char **argv)
     if ((monitor_mode && !g_strv_contains(modes, monitor_mode)) ||
         (connector && (!g_ascii_isalnum(*connector) ||
             strspn(connector, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != strlen(connector)))) {
-        g_printerr("Invalid monitor mode or connector. Use --help for usage.\n");
+        g_printerr("Check --monitor-mode (auto, fixed, pointer or all) and --monitor-connector. See --help.\n");
         return 2;
     }
     p.connector = g_strcmp0(monitor_mode, "fixed") == 0 ? connector : NULL;
@@ -3868,7 +3872,7 @@ int orbit_run(int argc, char **argv)
     p.game_apps = game_apps;
     p.hide_exceptions = hide_exceptions;
     if (!parse_alerts(game_allow, &p.game_allow) || !parse_alerts(fullscreen_allow, &p.fullscreen_allow)) {
-        g_printerr("Invalid alert group list. Use --help for usage.\n");
+        g_printerr("Invalid alert group in --game-allow or --fullscreen-allow. See --help for accepted groups.\n");
         return 2;
     }
     if ((default_page && !parse_page(default_page, &p.default_page)) ||
@@ -3924,7 +3928,7 @@ int orbit_run(int argc, char **argv)
     p.scene.font_weight = weight;
     p.scene.cover_shape = shape;
     if (countdown < 1 || countdown > 180 || focus < 1 || focus > 90 || rest < 1 || rest > 30) {
-        g_printerr("Invalid timer duration. Use --help for ranges.\n");
+        g_printerr("Use --countdown-minutes 1–180, --focus-minutes 1–90 and --break-minutes 1–30.\n");
         return 2;
     }
     if (shelf_capacity < 1 || shelf_capacity > ISLAND_SHELF_MAX) {
@@ -4024,6 +4028,10 @@ int orbit_run(int argc, char **argv)
     if (p.scene.notch)
         p.scene.hide_border = !notch_border;
     p.scene.elastic_motion = p.motion == MOTION_SMOOTH || p.scene.dynamic_motion;
+    if (check_config) {
+        g_print("Orbit configuration is valid.\n");
+        return 0;
+    }
     /* Fork only after validating options, before GTK starts any workers. */
     if (auto_restart && !p.smoke) {
         int status = island_session_supervise();
