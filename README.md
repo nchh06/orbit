@@ -1,6 +1,8 @@
 # Orbit
 
-Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It has two layouts, `island` and `notch`, with media controls, a calendar, timers and a file shelf.
+Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It shows a clock or the current track at the top of your screen. Expand it to control playback, check your calendar, start a timer or set files aside on the shelf.
+
+**Upgrading a source build?** Orbit now uses one layout. Remove `--style` and its value from launch commands and delete the `style` key from `config.toml`. The border is off by default, so remove `--no-border` and the `border` key too. To show a border, use `--notch-border` or `notch_border = true`.
 
 **[Orbit 0.1.2](https://github.com/nchh06/orbit/releases/tag/v0.1.2)** runs without Noctalia. Use the command line to configure this version; there is no separate Settings window yet. Open Quick Tools from Home for device controls.
 
@@ -12,6 +14,7 @@ Download the archive and its `.sha256` file to an empty directory. Verify the ch
 sha256sum -c orbit-v0.1.2-linux-x86_64.tar.gz.sha256
 tar -xzf orbit-v0.1.2-linux-x86_64.tar.gz
 cd orbit-v0.1.2-linux-x86_64
+# The 0.1.2 download still needs the layout option.
 ./orbit --style notch --motion dynamic
 ```
 
@@ -21,7 +24,7 @@ Orbit shares a per-display lock with the Noctalia plugin. If another instance is
 
 ### Options
 
-- `--style island` (default) or `--style notch`. Use `--accent-color 9addcc` and `--background-color 101010` for custom colors. No shell palette is loaded.
+- Use `--accent-color 9addcc` and `--background-color 101010` for custom colors. No shell palette is loaded.
 - `--auto-restart` retries exit status 1 at most three times per rolling minute. Omit it if another service manager handles restarts. A busy session lock exits with status 2.
 - Notifications are off by default. With `--app-notifications --notification-backend native`, Orbit receives new notifications only if no other service is handling them.
 - `--app-notifications --notification-backend mirror` reads active notifications from an existing daemon via its optional `GetNotifications` extension. Standard notification support alone is not enough. Mirroring can duplicate banners.
@@ -75,10 +78,9 @@ Rust reads the settings and applies command-line overrides. C validates the resu
 
 **Requires the Rust build from source.** The v0.1.2 download and the C-only build do not read TOML.
 
-Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to use the notch layout and hide playback messages while keeping media controls:
+Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to reserve space at the top of the screen and hide playback messages while keeping media controls:
 
 ```toml
-style = "notch"
 motion = "dynamic"
 reserve_space = true
 offset_y = 0
@@ -96,7 +98,7 @@ The first command checks the settings without opening a window or claiming notif
 
 Use the option names in `--help` without the leading `--`, replacing hyphens with underscores. Keep all keys at the top level. Use integers for numeric options, quoted strings for text and comma-separated lists, and `true` or `false` for switches. For a switch like `--no-media-alerts`, omit `no_` and set `media_alerts = false`. The `--smoke`, `--demo-media` and `--check-config` commands are not settings.
 
-Command-line options override the file for one launch. For example, `./build/rust/orbit --style island --media-alerts` uses the island layout and turns playback messages back on without editing the file. Both `--webcam` and `--no-webcam` are supported. If you run Orbit through a service, check its launch arguments when a setting appears to have no effect.
+Command-line options override the file for one launch. For example, `./build/rust/orbit --motion smooth --media-alerts` changes the animation and turns playback messages back on without editing the file. Both `--webcam` and `--no-webcam` are supported. If you run Orbit through a service, check its launch arguments when a setting appears to have no effect.
 
 Notifications remain off by default. To enable Native notifications, set `app_notifications = true` and `notification_backend = "native"`. Set `allow_noctalia_handoff = true` only if you want Orbit to take over from Noctalia on every launch. Remove that permission before disabling notifications or switching to Mirror. Changes take effect on the next launch.
 
@@ -116,7 +118,7 @@ The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus
 
 If `/usr/bin/noctalia` is installed, run `bash tests/isolated-wayland.sh handoff` to verify that a private Noctalia instance regains notification ownership after Orbit exits or is killed.
 
-For longer runs, use `bash tests/isolated-wayland.sh ui` to exercise both layouts or omit `ORBIT_SOAK_ROUNDS` to run all 30 Native rounds. These tests use synthetic inputs and do not establish compatibility with physical devices.
+For longer runs, use `bash tests/isolated-wayland.sh ui` to exercise page navigation or omit `ORBIT_SOAK_ROUNDS` to run all 30 Native rounds. These tests use synthetic inputs and do not establish compatibility with physical devices.
 
 To compare the two builds, install the `rustfmt` and `clippy` components and run:
 
@@ -131,7 +133,7 @@ bash tests/isolated-wayland.sh regression rust
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native rust
 ```
 
-The CLI comparison checks exit codes and shared output, excluding the Rust-only `--check-config` help entry. The regression wrapper runs the shared C interaction tests, then launches the Rust executable for 16 smoke runs across both layouts. The Native test uses a temporary configuration file in an isolated home directory. Add `rust` to the `handoff` command above to test notification ownership with that executable.
+The CLI comparison checks exit codes and shared output, excluding the Rust-only `--check-config` help entry. The regression wrapper runs the shared C interaction tests, then launches the Rust executable 16 times to check expansion and collapse with the clock and simulated music across all four motion settings. The Native test uses a temporary configuration file in an isolated home directory. Add `rust` to the `handoff` command above to test notification ownership with that executable.
 
 ## Privacy
 
