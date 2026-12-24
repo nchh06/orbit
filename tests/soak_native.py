@@ -493,6 +493,17 @@ if __name__ == "__main__":
         arguments = sandbox()
     except (OSError, RuntimeError) as error:
         sys.exit(f"REFUSED: {error}; use tests/isolated-wayland.sh native")
+    if sys.argv[1:] == ["--from-config"]:
+        # Only write after sandbox() verifies the private home and bus.
+        config = HOME / ".config" / "orbit" / "config.toml"
+        config.parent.mkdir(parents=True, exist_ok=True)
+        with config.open("x", encoding="utf-8") as stream:
+            stream.write('app_notifications = true\nnotification_backend = "native"\n'
+                         'native_sound = false\ntab_sources = false\n')
+        ORBIT_ARGS = (str(ORBIT),)
+        log("Testing Native ownership from config.toml without notification flags")
+    elif sys.argv[1:]:
+        sys.exit("Unexpected test arguments")
     try:
         soak(*arguments)
     except Exception as error:

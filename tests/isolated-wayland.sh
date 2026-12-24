@@ -71,7 +71,11 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     test -S /tmp/r/orbit-test
     export WAYLAND_DISPLAY=orbit-test ISLAND_TEST_DISPLAY=orbit-test
     if [[ $1 == native ]]; then
-        python3 -B /tests/soak_native.py
+        if [[ $2 == rust ]]; then
+            python3 -B /tests/soak_native.py --from-config
+        else
+            python3 -B /tests/soak_native.py
+        fi
     elif [[ $1 == handoff ]]; then
         python3 -B /tests/handoff.py
     elif [[ $1 == ui ]]; then
@@ -90,4 +94,4 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
             done
         done
     fi
-' bash "$1"
+' bash "$1" "${2:-c}"
