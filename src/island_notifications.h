@@ -1,0 +1,36 @@
+#ifndef ISLAND_NOTIFICATIONS_H
+#define ISLAND_NOTIFICATIONS_H
+
+#include "island_inbox.h"
+
+typedef struct IslandNotifications IslandNotifications;
+
+IslandNotifications *island_notifications_new(const char *allow, const char *block, gboolean hide);
+/* Only explicitly selected, managed sessions may hand off from Noctalia. */
+IslandNotifications *island_notifications_native(const char *allow, const char *block,
+    gboolean hide, int seconds, gboolean managed, gboolean silent, gboolean dnd);
+void island_notifications_expire(IslandNotifications *n, guint id);
+/* Enable the in-memory center before the first poll; otherwise no history is kept. */
+void island_notifications_enable_center(IslandNotifications *n);
+/* Opt in before polling. Only explicit banner/center clicks may open an app. */
+void island_notifications_enable_fallback(IslandNotifications *n);
+/* Called only for an explicit, verified native action. Returns owned text or NULL. */
+void island_notifications_set_activation_provider(IslandNotifications *n, char *(*provider)(void));
+/* Newest first. Message and optional timestamp are borrowed until a mutation. */
+const IslandMessage *island_notifications_at(const IslandNotifications *n, guint index,
+                                            const char **time, gboolean *unread);
+guint island_notifications_unread(const IslandNotifications *n);
+guint island_notifications_count(const IslandNotifications *n);
+void island_notifications_read(IslandNotifications *n, guint id);
+/* ID 0 clears history and all queued banners. */
+void island_notifications_remove(IslandNotifications *n, guint id);
+/* TRUE only when the default action was dispatched, not for an app fallback. */
+gboolean island_notifications_open(IslandNotifications *n, guint id);
+/* Consume banners without presenting them or playing sound; history remains enabled. */
+void island_notifications_suppress_banners(IslandNotifications *n, gboolean suppress);
+/* Borrowed until the next poll, removal, opening, dismissal or shutdown. */
+const IslandMessage *island_notifications_poll(IslandNotifications *n, gint64 now);
+void island_notifications_dismiss(IslandNotifications *n, guint id, gboolean invoke);
+void island_notifications_free(IslandNotifications *n);
+
+#endif

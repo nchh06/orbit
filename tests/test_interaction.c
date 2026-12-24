@@ -1,0 +1,3020 @@
+#define island_audio_snapshot test_audio_snapshot
+#define island_audio_adjust_volume test_audio_adjust_volume
+#define gtk_file_launcher_launch test_launch_file
+#define gtk_file_launcher_open_containing_folder test_launch_folder
+#define main island_entry
+#include "main.c"
+#undef main
+#undef gtk_file_launcher_launch
+#undef gtk_file_launcher_open_containing_folder
+#undef island_audio_adjust_volume
+#undef island_audio_snapshot
+#include <glib/gstdio.h>
+
+struct IslandAudio {
+    IslandAudioSnapshot snapshot;
+    unsigned writes;
+};
+
+IslandAudioSnapshot test_audio_snapshot(const IslandAudio *audio)
+{
+    return audio ? audio->snapshot : (IslandAudioSnapshot){0};
+}
+
+void test_audio_adjust_volume(IslandAudio *audio, double delta)
+{
+    g_assert_true(audio->snapshot.has_output);
+    audio->snapshot.output_volume += delta;
+    audio->snapshot.output_revision++;
+    audio->writes++;
+}
+
+static void init_preview(Preview *p, Motion motion)
+{
+    *p = (Preview){
+        .motion = motion, .corner_radius = 28, .close_delay_ms = 100,
+        .interaction = default_interaction,
+        .scene = {
+            .date_time = "Thứ Tư 23/12 · 16:48", .expanded_clock = "16:48",
+            .dynamic_motion = motion == MOTION_DYNAMIC,
+            .elastic_motion = motion == MOTION_DYNAMIC || motion == MOTION_SMOOTH,
+        },
+        /* Keep the widget unmapped so the test controls the spring clock. */
+        .area = g_object_ref_sink(gtk_drawing_area_new()),
+    };
+    p->target = target_geometry(p, (IslandMediaSnapshot){0});
+    p->scene.panel = &p->panel;
+    p->scene.page_progress = 1;
+    apply_geometry(p, p->target);
+}
+
+static void clear_preview(Preview *p)
+{
+    g_free(p->compact_title);
+    g_free(p->compact_artist);
+    island_tools_clear(&p->tools);
+    shelf_cancel_import(p);
+    shelf_cancel_preview(p);
+    g_clear_handle_id(&p->screen_write_id, g_source_remove);
+    g_clear_handle_id(&p->screen_child_id, g_source_remove);
+    g_free(p->screen_device);
+    g_free(p->brightnessctl);
+    island_sensors_clear(&p->sensors);
+    g_clear_handle_id(&p->hover_id, g_source_remove);
+    g_clear_handle_id(&p->close_id, g_source_remove);
+    g_object_unref(p->area);
+    island_panel_clear(&p->panel);
+}
+
+static void enter(Preview *p)
+{
+    pointer_enter(NULL, p->scene.x + p->scene.width / 2, 10, p);
+}
+
+static GSource *find_timer(guint id)
+{
+    return g_main_context_find_source_by_id(NULL, id);
+}
+
+static void fire_timer(guint *id)
+{
+    g_assert_cmpuint(*id, !=, 0);
+    GSource *source = find_timer(*id);
+    g_assert_nonnull(source);
+    g_source_set_ready_time(source, 0);
+    while (*id && g_main_context_iteration(NULL, FALSE))
+        continue;
+    g_assert_cmpuint(*id, ==, 0);
+}
+
+static void test_dynamic_hover(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+
+    const gint64 before_enter = g_get_monotonic_time();
+    enter(&p);
+    const gint64 after_enter = g_get_monotonic_time();
+    g_assert_cmpfloat(p.target.width, ==, 166);
+    g_assert_cmpfloat(p.target.height, ==, 38);
+    g_assert_false(p.expanded);
+    const guint hover = p.hover_id;
+    g_assert_cmpuint(hover, !=, 0);
+    GSource *source = find_timer(hover);
+    g_assert_nonnull(source);
+    const gint64 deadline = g_source_get_ready_time(source);
+    g_assert_cmpint(deadline, >=, before_enter + 140000);
+    /* GLib rounds timeout deadlines up to a millisecond boundary. */
+    g_assert_cmpint(deadline, <, after_enter + 141000);
+
+    pointer_leave(NULL, &p);
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    g_assert_null(find_timer(hover));
+    g_assert_false(p.expanded);
+    g_assert_cmpfloat(p.target.width, ==, 160);
+    g_assert_cmpfloat(p.target.height, ==, 36);
+
+    enter(&p);
+    sample_spring(&p, p.spring.sampled_at + 60000);
+    const double width = p.scene.width, height = p.scene.height;
+    g_assert_cmpfloat(width, >, 160);
+    fire_timer(&p.hover_id);
+    g_assert_true(p.expanded);
+    g_assert_cmpfloat(p.scene.width, ==, width);
+    g_assert_cmpfloat(p.scene.height, ==, height);
+    sample_spring(&p, p.spring.sampled_at + 60000);
+    g_assert_cmpfloat((p.scene.width - width) / (p.target.width - width), >,
+                      (p.scene.height - height) / (p.target.height - height));
+    clear_preview(&p);
+}
+
+static void test_hover_recovery(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        apply_geometry(&p, target_geometry(&p, (IslandMediaSnapshot){0}));
+        pointer_enter(NULL, p.scene.x - 1, 10, &p);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        pointer_move(NULL, p.scene.x + 80, 10, &p);
+        g_assert_cmpuint(p.hover_id, !=, 0);
+        show_notice(&p, "Caps Lock", -1);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_cmpuint(p.hover_id, !=, 0);
+        pointer_leave(NULL, &p);
+        IslandMessage message = {.id = 1, .app = "Mail"};
+        display_message(&p, &message, 1);
+        enter(&p);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        display_message(&p, NULL, 0);
+        refresh_backends(&p);
+        g_assert_cmpuint(p.hover_id, !=, 0);
+        fire_timer(&p.hover_id);
+        g_assert_true(p.expanded);
+        clear_preview(&p);
+    }
+}
+
+static void test_closing(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    enter(&p);
+    fire_timer(&p.hover_id);
+    g_assert_true(sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC));
+
+    pointer_leave(NULL, &p);
+    const guint close = p.close_id;
+    g_assert_cmpuint(close, !=, 0);
+    enter(&p);
+    g_assert_true(p.expanded);
+    g_assert_cmpuint(p.close_id, ==, 0);
+    g_assert_null(find_timer(close));
+
+    pointer_leave(NULL, &p);
+    fire_timer(&p.close_id);
+    g_assert_false(p.expanded);
+    g_assert_true(p.auto_closing);
+    sample_spring(&p, p.spring.sampled_at + 45000);
+    const double height = p.scene.height, velocity = p.spring.height.velocity;
+    g_assert_cmpfloat(velocity, <, 0);
+    enter(&p);
+    g_assert_true(p.expanded);
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    g_assert_cmpfloat(p.scene.height, ==, height);
+    g_assert_cmpfloat(p.spring.height.velocity, ==, velocity);
+    clear_preview(&p);
+}
+
+static void test_drag(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    enter(&p);
+    fire_timer(&p.hover_id);
+    const DragKind kinds[] = {DRAG_VOLUME, DRAG_SEEK};
+    for (size_t i = 0; i < G_N_ELEMENTS(kinds); i++) {
+        start_drag(&p, kinds[i], p.pointer_x, p.pointer_y);
+        pointer_leave(NULL, &p);
+        g_assert_true(p.expanded);
+        g_assert_cmpuint(p.close_id, ==, 0);
+        finish_drag(&p);
+        g_assert_cmpuint(p.close_id, !=, 0);
+        enter(&p);
+        g_assert_cmpuint(p.close_id, ==, 0);
+    }
+    clear_preview(&p);
+}
+
+static void test_escape(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    enter(&p);
+    fire_timer(&p.hover_id);
+
+    g_assert_true(key_pressed(NULL, GDK_KEY_Escape, 0, 0, &p));
+    g_assert_false(p.expanded);
+    pointer_move(NULL, p.pointer_x, p.pointer_y, &p);
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    g_assert_false(p.expanded);
+    g_assert_cmpfloat(p.target.width, ==, 160);
+
+    pointer_leave(NULL, &p);
+    enter(&p);
+    fire_timer(&p.hover_id);
+    g_assert_true(p.expanded);
+    clear_preview(&p);
+}
+
+static void test_other_modes(void)
+{
+    const Motion modes[] = {MOTION_QUICK, MOTION_SMOOTH, MOTION_OFF};
+    for (size_t i = 0; i < G_N_ELEMENTS(modes); i++) {
+        Preview p;
+        init_preview(&p, modes[i]);
+        enter(&p);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        g_assert_false(p.expanded);
+        g_assert_cmpfloat(p.target.width, ==, 160);
+        g_assert_cmpfloat(p.target.height, ==, 36);
+        clear_preview(&p);
+    }
+}
+
+static void test_compact_scroll(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    IslandAudio audio = {.snapshot = {.has_output = TRUE, .output_volume = 0.40}};
+    p.audio = &audio;
+    enter(&p);
+    const guint hover = p.hover_id;
+    g_assert_cmpuint(hover, !=, 0);
+
+    const gint64 before_scroll = g_get_monotonic_time();
+    g_assert_true(scroll_volume(NULL, 0, -1, &p));
+    g_assert_cmpuint(audio.writes, ==, 1);
+    g_assert_cmpfloat(audio.snapshot.output_volume, >, 0.40);
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    g_assert_null(find_timer(hover));
+    g_assert_false(p.expanded);
+    g_assert_cmpint(p.feedback, ==, ISLAND_AUDIO_FEEDBACK_OUTPUT);
+    g_assert_cmpint(p.feedback_until, >=, before_scroll + 1600000);
+    clear_preview(&p);
+}
+
+static void test_hover_options(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    p.interaction.no_auto_open = TRUE;
+    p.interaction.hover_growth = 12;
+    enter(&p);
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    g_assert_cmpfloat(p.target.width, ==, 172);
+    g_assert_cmpfloat(p.target.height, ==, 40);
+    pointer_leave(NULL, &p);
+    g_assert_cmpfloat(p.target.width, ==, 160);
+    p.interaction.no_hover_preview = TRUE;
+    enter(&p);
+    g_assert_cmpfloat(p.target.width, ==, 160);
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    drag_begin(NULL, p.pointer_x, p.pointer_y, &p);
+    g_assert_true(p.expanded);
+    set_expanded(&p, FALSE);
+    pointer_leave(NULL, &p);
+    p.interaction.no_auto_open = FALSE;
+    p.interaction.hover_delay_ms = 500;
+    const gint64 start = g_get_monotonic_time();
+    enter(&p);
+    g_assert_cmpfloat(p.target.width, ==, 160);
+    g_assert_cmpint(g_source_get_ready_time(find_timer(p.hover_id)), >=, start + 500000);
+    fire_timer(&p.hover_id);
+    g_assert_true(p.expanded);
+    clear_preview(&p);
+}
+
+static void test_volume_options(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    IslandAudio audio = {.snapshot = {.has_output = TRUE, .output_volume = .45}};
+    p.audio = &audio;
+    p.interaction.no_scroll_volume = TRUE;
+    enter(&p);
+    scroll_begin(NULL, &p);
+    g_assert_false(scroll_volume(NULL, 0, 1, &p));
+    g_assert_cmpuint(p.hover_id, !=, 0);
+    g_assert_cmpuint(audio.writes, ==, 0);
+    p.interaction.no_scroll_volume = FALSE;
+    p.interaction.volume_step = 2;
+    p.interaction.volume_feedback_ms = 800;
+    const gint64 start = g_get_monotonic_time();
+    g_assert_true(scroll_volume(NULL, 0, -1, &p));
+    g_assert_cmpfloat_with_epsilon(audio.snapshot.output_volume, .47, 1e-8);
+    g_assert_cmpint(p.feedback_until, >=, start + 800000);
+    g_assert_cmpint(p.feedback_until, <=, g_get_monotonic_time() + 800000);
+    clear_preview(&p);
+}
+
+static double shelf_button_x(const IslandScene *s)
+{
+    for (int x = 0; x < s->width; ++x)
+        if (island_view_shelf_hit(s, s->x + x, s->y + 22))
+            return s->x + x;
+    g_error("Missing file shelf button");
+}
+
+static void test_panel_navigation(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    enter(&p);
+    fire_timer(&p.hover_id);
+    sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC);
+    drag_begin(NULL, p.scene.x + 40, 22, &p);
+    g_assert_cmpint(p.scene.page, ==, PAGE_CALENDAR);
+    g_assert_cmpfloat(p.target.height, ==, ISLAND_CALENDAR_HEIGHT);
+    sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC);
+    /* This unmapped fixture drives geometry and page content separately. */
+    g_assert_true(p.scene.page_transition);
+    drag_begin(NULL, p.scene.x + 300, 64, &p);
+    g_assert_cmpuint(p.panel.month, ==, 0);
+    sample_page(&p, p.page_started + G_USEC_PER_SEC);
+    drag_begin(NULL, p.scene.x + 300, 64, &p);
+    g_assert_cmpuint(p.panel.month, >, 0);
+    g_assert_cmpuint(p.close_id, ==, 0);
+    drag_begin(NULL, p.scene.x + 40, 22, &p);
+    g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+    g_assert_cmpfloat(p.target.height, ==, 112);
+    sample_page(&p, p.page_started + G_USEC_PER_SEC);
+    drag_begin(NULL, shelf_button_x(&p.scene), 22, &p);
+    g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+    g_assert_cmpfloat(p.target.height, ==, VIEW_HEIGHT);
+    set_expanded(&p, FALSE);
+    g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+    clear_preview(&p);
+}
+
+static void test_app_notifications(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        IslandMessage message = {.id = 12, .app = "Mail", .title = "Hello", .action = TRUE};
+        enter(&p);
+        display_message(&p, &message, 100);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        g_assert_cmpstr(p.scene.app_title, ==, "Hello");
+        g_assert_true(p.scene.app_action);
+        const Geometry banner = target_geometry(&p, (IslandMediaSnapshot){.has_player=TRUE,.playing=TRUE});
+        g_assert_cmpfloat(banner.width, ==, notch ? 416 : 336);
+        g_assert_cmpfloat(banner.height, ==, 86);
+        apply_geometry(&p, banner);
+        pointer_leave(NULL, &p);
+        enter(&p);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        g_assert_false(scroll_volume(NULL, 0, 1, &p));
+        message.title = NULL;
+        display_message(&p, &message, 500);
+        g_assert_null(p.scene.app_title);
+        g_assert_cmpint(p.banner_until, ==, 100 + 4 * G_USEC_PER_SEC);
+        p.banner_hold = TRUE;
+        p.scene.notification_center = TRUE;
+        p.scene.banner_close = TRUE;
+        g_assert_false(hover_content_ready(&p));
+        g_assert_false(banner_expired(&p, 100 + 5 * G_USEC_PER_SEC));
+        pointer_leave(NULL, &p);
+        g_assert_true(banner_expired(&p, 100 + 9 * G_USEC_PER_SEC));
+        const double close_x = p.scene.x + p.scene.width - (notch ? 38 : 28);
+        g_assert_true(island_view_banner_close_hit(&p.scene, close_x, p.scene.y + 43));
+        g_assert_false(island_view_banner_close_hit(&p.scene, p.scene.x + 90, p.scene.y + 43));
+        dispatch_press(close_x, p.scene.y + 43, &p);
+        g_assert_null(p.scene.app_name);
+        p.banner_seconds = 12;
+        display_message(&p, &message, 500);
+        g_assert_cmpint(p.banner_until, ==, 500 + 12 * G_USEC_PER_SEC);
+        message.revision = 2;
+        display_message(&p, &message, 900);
+        g_assert_cmpint(p.banner_until, ==, 900 + 12 * G_USEC_PER_SEC);
+        drag_begin(NULL, p.scene.x + 90, 32, &p);
+        g_assert_false(p.expanded);
+        g_assert_null(p.scene.app_name);
+        display_message(&p, &message, 600);
+        show_notice(&p, "Caps Lock", -1);
+        g_assert_null(p.scene.app_name);
+        display_message(&p, &message, 700);
+        g_assert_null(p.scene.app_name);
+        set_expanded(&p, TRUE);
+        display_message(&p, &message, 800);
+        g_assert_null(p.scene.app_name);
+        clear_preview(&p);
+    }
+}
+
+static void test_extended_osd(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    IslandMediaSnapshot m = {.has_player=TRUE, .playing=TRUE, .track_revision=1,
+                             .has_volume=TRUE, .volume=.6, .title="Private"};
+    media_notice(&p, m);
+    p.had_player = TRUE;
+    g_assert_null(p.scene.system_notice);
+    m.track_revision++;
+    media_notice(&p, m);
+    g_assert_null(p.scene.system_notice);
+    g_assert_cmpuint(p.events.count, ==, 1);
+    dispatch_notice(&p, p.events.items[0].ready);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Đã chuyển bài");
+    p.scene.system_notice = NULL;
+    m.playing = FALSE;
+    p.playback_command_until = island_events_now() + G_USEC_PER_SEC;
+    media_notice(&p, m);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Đã tạm dừng");
+    p.scene.system_notice = NULL;
+    m.playing = TRUE;
+    p.playback_command_until = island_events_now() + G_USEC_PER_SEC;
+    media_notice(&p, m);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Đang phát");
+    m.volume = .42;
+    media_notice(&p, m);
+    g_assert_cmpuint(p.events.count, ==, 1);
+    p.notice_until = 0;
+    p.media_seen = FALSE;
+    refresh_backends(&p);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Trình phát · 42%");
+    p.scene.system_notice = NULL;
+    p.no_media_volume = p.no_media_alerts = TRUE;
+    m.volume = .55;
+    m.track_revision++;
+    media_notice(&p, m);
+    g_assert_null(p.scene.system_notice);
+    g_autoptr(GVariant) props = g_variant_ref_sink(g_variant_new_parsed(
+        "('org.freedesktop.UPower.PowerProfiles', {'ActiveProfile': <'balanced'>}, @as [])"));
+    profile_changed(NULL, NULL, NULL, NULL, NULL, props, &p);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Nguồn · Cân bằng");
+    p.scene.system_notice = NULL;
+    IslandAudio audio = {.snapshot = {.has_input=TRUE, .has_input_volume=TRUE, .input_volume=.6}};
+    p.audio = &audio;
+    p.last_audio = audio.snapshot;
+    audio.snapshot.input_volume = .72;
+    refresh_backends(&p);
+    g_assert_cmpint(p.feedback, ==, ISLAND_AUDIO_FEEDBACK_INPUT);
+    p.feedback = ISLAND_AUDIO_FEEDBACK_NONE;
+    p.no_mic_level = TRUE;
+    audio.snapshot.input_volume = .5;
+    refresh_backends(&p);
+    g_assert_cmpint(p.feedback, ==, ISLAND_AUDIO_FEEDBACK_NONE);
+    clear_preview(&p);
+}
+
+static void click_notice(Preview *p, int wanted)
+{
+    for (int y = 5; y < p->scene.height; y += 3)
+        for (int x = 10; x < p->scene.width; x += 3) {
+            const double px = p->scene.x + x, py = p->scene.y + y;
+            if (island_view_notice_hit(&p->scene, px, py) == wanted) {
+                drag_begin(NULL, px, py, p);
+                return;
+            }
+        }
+    g_error("Missing notification control %d", wanted);
+}
+
+static double header_button_x(const IslandScene *s, gboolean control)
+{
+    const double y = s->y + 22;
+    double first = -1, last = -1;
+    for (int x = 0; x < s->width; ++x) {
+        const double px = s->x + x;
+        if (control ? island_view_control_hit(s, px, y) : island_view_notice_hit(s, px, y) == 1) {
+            if (first < 0)
+                first = px;
+            last = px;
+        }
+    }
+    g_assert_cmpfloat(last, >, first);
+    return (first + last) / 2;
+}
+
+static void test_expanded_clock(void)
+{
+    for (int i = 0; i < 4; ++i) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = i & 1;
+        p.no_expanded_clock = !!(i & 2);
+        p.scene.date_time = p.clock;
+        p.scene.control_center = p.scene.notification_center = TRUE;
+        update_clock(&p);
+        g_assert_true(g_regex_match_simple(" · [0-2][0-9]:[0-5][0-9]$", p.clock, 0, 0));
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        g_assert_cmpfloat(header_button_x(&p.scene, TRUE), >, p.scene.x);
+        g_assert_cmpfloat(header_button_x(&p.scene, FALSE), >, p.scene.x);
+        show_page(&p, PAGE_SHELF);
+        /* Force the next minute refresh without depending on wall-clock timing. */
+        p.clock[0] = '\0';
+        update_clock(&p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+        if (p.no_expanded_clock)
+            g_assert_null(p.scene.expanded_clock);
+        else {
+            g_assert_nonnull(p.scene.expanded_clock);
+            g_assert_cmpuint(strlen(p.scene.expanded_clock), ==, 5);
+            g_assert_true(g_str_has_suffix(p.scene.date_time, p.scene.expanded_clock));
+        }
+        clear_preview(&p);
+    }
+}
+
+static void test_control_center(void)
+{
+    for (int i = 0; i < 16; ++i) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = i & 1;
+        p.scene.notification_center = !!(i & 2);
+        p.scene.no_file_shelf = !!(i & 4);
+        p.scene.time_tools = !!(i & 8);
+        p.scene.control_center = TRUE;
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        const double x = header_button_x(&p.scene, TRUE), y = p.scene.y + 22;
+        pointer_move(NULL, x, y, &p);
+        g_assert_cmpfloat(p.scene.hover_button.width, >, 0);
+        g_assert_cmpint(island_view_notice_hit(&p.scene, x, y), ==, 0);
+        g_assert_cmpint(island_view_time_hit(&p.scene, x, y), ==, -1);
+        g_assert_false(island_view_settings_hit(&p.scene, x, y));
+        g_assert_false(island_view_shelf_hit(&p.scene, x, y));
+        p.scene.control_center = FALSE;
+        g_assert_false(island_view_control_hit(&p.scene, x, y));
+        p.scene.control_center = TRUE;
+        if (!p.scene.notch && !p.scene.no_file_shelf) {
+            drag_begin(NULL, shelf_button_x(&p.scene), y, &p);
+            g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+            g_assert_false(island_view_control_hit(&p.scene, x, y));
+        }
+        clear_preview(&p);
+    }
+}
+
+static void test_notification_center(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.scene.notification_center = TRUE;
+        p.scene.control_center = TRUE;
+        p.scene.time_tools = TRUE;
+        p.scene.has_brightness = TRUE;
+        p.scene.show_battery = TRUE;
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        click_notice(&p, 1);
+        g_assert_cmpint(p.scene.page, ==, PAGE_NOTIFICATIONS);
+        g_assert_false(p.scene.time_open);
+        apply_geometry(&p, p.target);
+        g_assert_cmpfloat(p.scene.height, ==, VIEW_HEIGHT);
+        g_assert_true(scroll_volume(NULL, 0, 1, &p));
+        g_assert_cmpint(p.scene.notice_offset, ==, 0);
+        drag_begin(NULL, p.scene.x + 120, 128, &p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_NOTIFICATIONS);
+        drag_begin(NULL, p.scene.x + 40, 22, &p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        set_expanded(&p, FALSE);
+        clear_preview(&p);
+    }
+}
+
+static void test_calendar_height(void)
+{
+    const Motion modes[] = {MOTION_OFF, MOTION_QUICK, MOTION_SMOOTH, MOTION_DYNAMIC};
+    for (guint i = 0; i < G_N_ELEMENTS(modes); ++i) {
+        for (int notch = 0; notch <= 1; ++notch) {
+            Preview p;
+            init_preview(&p, modes[i]);
+            p.scene.notch = notch;
+            p.scene.no_calendar = TRUE;
+            g_assert_cmpint(viewport_height(&p.scene), ==, p.scene.dynamic_motion ? 264 : 256);
+            p.scene.no_calendar = FALSE;
+            p.panel.year = 2021;
+            p.panel.month = 8; /* August 31 is on the sixth row. */
+            p.panel.lunar_dates = TRUE;
+            set_expanded(&p, TRUE);
+            show_page(&p, PAGE_CALENDAR);
+            if (p.page_started)
+                sample_page(&p, p.page_started + G_USEC_PER_SEC);
+            if (p.scene.elastic_motion)
+                sample_spring(&p, p.spring.sampled_at + 2 * G_USEC_PER_SEC);
+            else
+                apply_geometry(&p, p.target);
+            g_assert_cmpfloat(p.scene.height, ==, ISLAND_CALENDAR_HEIGHT);
+            g_assert_cmpfloat(p.scene.height, <=, viewport_height(&p.scene));
+            p.window = GTK_WINDOW(gtk_window_new());
+            gtk_window_set_default_size(p.window, viewport_width(&p.scene), viewport_height(&p.scene));
+            gtk_widget_realize(GTK_WIDGET(p.window));
+            update_input_region(&p);
+            int center = p.scene.x + p.scene.width / 2;
+            g_assert_true(cairo_region_contains_point(p.input_region, center, ISLAND_CALENDAR_HEIGHT - 1));
+            g_assert_false(cairo_region_contains_point(p.input_region, center, ISLAND_CALENDAR_HEIGHT));
+            for (int y = VIEW_HEIGHT; y < p.scene.height && !p.panel.selected_day; y += 3)
+                for (int x = 12; x < p.scene.width; x += 3)
+                    if (calendar_day_at(&p, p.scene.x + x, y) == 31) {
+                        drag_begin(NULL, p.scene.x + x, y, &p);
+                        break;
+                    }
+            g_assert_cmpuint(p.panel.selected_day, ==, 31);
+            show_page(&p, PAGE_SHELF);
+            g_assert_cmpfloat(p.target.height, ==, VIEW_HEIGHT);
+            apply_geometry(&p, p.target);
+            update_input_region(&p);
+            g_assert_false(cairo_region_contains_point(p.input_region, center, VIEW_HEIGHT));
+            set_expanded(&p, FALSE);
+            g_assert_cmpfloat(p.target.height, ==, CLOCK_HEIGHT);
+            cairo_region_destroy(p.input_region);
+            gtk_window_destroy(p.window);
+            clear_preview(&p);
+        }
+    }
+}
+
+static void test_calendar_selection(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.panel.lunar_dates = TRUE;
+        p.panel.month = 2;
+        p.panel.year = 2024;
+        set_expanded(&p, TRUE);
+        show_page(&p, PAGE_CALENDAR);
+        apply_geometry(&p, p.target);
+        if (p.page_started)
+            sample_page(&p, p.page_started + G_USEC_PER_SEC);
+        double x = 0, y = 0;
+        for (int row = 95; row < p.scene.height && !x; row += 2)
+            for (int col = 10; col < p.scene.width; col += 2)
+                if (calendar_day_at(&p, p.scene.x + col, row) == 29) {
+                    x = p.scene.x + col;
+                    y = row;
+                    break;
+                }
+        g_assert_cmpfloat(x, >, 0);
+        pointer_move(NULL, x, y, &p);
+        g_assert_cmpuint(p.panel.hover_day, ==, 29);
+        drag_begin(NULL, x, y, &p);
+        g_assert_cmpuint(p.panel.selected_day, ==, 29);
+        pointer_move(NULL, x, 50, &p);
+        g_assert_cmpuint(p.panel.hover_day, ==, 0);
+        g_assert_cmpuint(p.panel.selected_day, ==, 29);
+        double arrow = p.scene.x + p.scene.width - (notch ? 48 : 34);
+        drag_begin(NULL, arrow, 64, &p);
+        g_assert_cmpuint(p.panel.month, ==, 3);
+        g_assert_cmpuint(p.panel.selected_day, ==, 0);
+        g_assert_cmpint(p.panel.slide_direction, ==, 1);
+        sample_month(&p, p.month_started + 110000);
+        g_assert_cmpfloat(p.panel.slide_progress, ==, .5);
+        sample_month(&p, p.month_started + 220000);
+        g_assert_cmpint(p.month_started, ==, 0);
+        p.no_month_slide = TRUE;
+        drag_begin(NULL, arrow, 64, &p);
+        g_assert_cmpuint(p.panel.month, ==, 4);
+        g_assert_cmpint(p.month_started, ==, 0);
+        p.no_month_slide = FALSE;
+        p.motion = MOTION_OFF;
+        drag_begin(NULL, arrow - 32, 64, &p);
+        g_assert_cmpuint(p.panel.month, ==, 3);
+        g_assert_cmpint(p.month_started, ==, 0);
+        drag_begin(NULL, arrow - 92, 64, &p);
+        g_assert_cmpuint(p.panel.month, ==, 0);
+        g_assert_cmpuint(p.panel.selected_day, ==, 0);
+        set_expanded(&p, FALSE);
+        clear_preview(&p);
+    }
+}
+
+static void test_calendar_events(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    g_autofree char *script = NULL;
+    int fd = g_file_open_tmp("orbit-selected-XXXXXX", &script, NULL);
+    g_assert_cmpint(fd, >=, 0);
+    g_close(fd, NULL);
+    g_assert_true(g_file_set_contents(script,
+        "import sys, datetime\n"
+        "print('READY')\n"
+        "if len(sys.argv)>1:\n"
+        "    d=datetime.datetime.fromisoformat(sys.argv[1]).replace(hour=9)\n"
+        "    t=int(d.timestamp())\n"
+        "    print(t,t+60,0,'SG9w' if d.day==8 else 'QmFk',sep='\\t')\n", -1, NULL));
+    p.agenda = island_agenda_new(script, 0, calendar_events_changed, &p);
+    p.scene.agenda_enabled = TRUE;
+    set_expanded(&p, TRUE);
+    show_page(&p, PAGE_CALENDAR);
+    p.panel.year = 2027;
+    p.panel.month = 3;
+    p.panel.selected_day = 7;
+    request_calendar_events(&p);
+    p.panel.selected_day = 8;
+    request_calendar_events(&p);
+    gint64 until = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    while (!p.panel.events[0] && g_get_monotonic_time() < until) {
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    g_assert_cmpstr(p.panel.events[0], ==, "09:00 · Hop");
+    show_page(&p, PAGE_HOME);
+    g_assert_null(p.panel.events[0]);
+    g_assert_null(p.selected_agenda);
+    island_agenda_free(p.agenda);
+    g_remove(script);
+    clear_preview(&p);
+}
+
+static GFile *opened_file;
+static gboolean opened_folder;
+
+void test_launch_file(GtkFileLauncher *launcher, GtkWindow *window, GCancellable *cancel,
+                      GAsyncReadyCallback callback, gpointer data)
+{
+    (void)window;
+    (void)cancel;
+    (void)callback;
+    (void)data;
+    g_set_object(&opened_file, gtk_file_launcher_get_file(launcher));
+    opened_folder = FALSE;
+}
+
+void test_launch_folder(GtkFileLauncher *launcher, GtkWindow *window, GCancellable *cancel,
+                        GAsyncReadyCallback callback, gpointer data)
+{
+    test_launch_file(launcher, window, cancel, callback, data);
+    opened_folder = TRUE;
+}
+
+static void shelf_action_at(Preview *p, IslandShelfAction action, guint expected)
+{
+    for (int row = 40; row < 256; row += 3)
+        for (int col = 12; col < p->scene.width; col += 3) {
+            const double x = p->scene.x + col, y = p->scene.y + row;
+            guint index;
+            if (island_panel_shelf_hit(&p->panel, panel_x(p, x), row, &index) != action ||
+                (expected != G_MAXUINT && index != expected))
+                continue;
+            g_assert_null(file_prepare(NULL, x, y, p));
+            drag_begin(NULL, x, y, p);
+            return;
+        }
+    g_error("Missing shelf action %d at index %u", action, expected);
+}
+
+static void test_shelf_multiple(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.panel.capacity = 6;
+        show_page(&p, PAGE_SHELF);
+        apply_geometry(&p, p.target);
+        GFile *items[7];
+        for (guint i = 0; i < G_N_ELEMENTS(items); ++i) {
+            g_autofree char *name = g_strdup_printf("test %u.txt", i);
+            items[i] = g_file_new_build_filename(g_get_tmp_dir(), name, NULL);
+        }
+        GValue files = G_VALUE_INIT;
+        g_value_init(&files, GDK_TYPE_FILE_LIST);
+        g_value_take_boxed(&files, gdk_file_list_new_from_array(items, G_N_ELEMENTS(items)));
+        g_assert_true(file_drop(NULL, &files, p.scene.x + 100, 100, &p));
+        g_assert_false(file_drop(NULL, &files, p.scene.x + 100, 100, &p));
+        g_value_unset(&files);
+        g_assert_cmpuint(p.panel.count, ==, 6);
+        g_assert_cmpuint(p.panel.offset, ==, 2);
+        shelf_action_at(&p, SHELF_SELECT, 5);
+        g_assert_true(scroll_volume(NULL, 0, -1, &p));
+        g_assert_true(scroll_volume(NULL, 0, -1, &p));
+        g_assert_cmpuint(p.panel.offset, ==, 0);
+        shelf_action_at(&p, SHELF_SELECT, 0);
+        g_autoptr(GdkContentProvider) provider = file_prepare(NULL, p.scene.x + 120, 100, &p);
+        g_assert_nonnull(provider);
+        g_value_init(&files, GDK_TYPE_FILE_LIST);
+        g_assert_true(gdk_content_provider_get_value(provider, &files, NULL));
+        GSList *out = gdk_file_list_get_files(g_value_get_boxed(&files));
+        g_assert_cmpuint(g_slist_length(out), ==, 2);
+        g_assert_true(g_file_equal(out->data, items[0]));
+        g_assert_true(g_file_equal(out->next->data, items[5]));
+        g_value_unset(&files);
+        shelf_action_at(&p, SHELF_PIN, 1);
+        g_assert_true(p.panel.pinned[0]);
+        shelf_action_at(&p, SHELF_OPEN, 0);
+        g_assert_false(opened_folder);
+        g_assert_true(g_file_equal(opened_file, items[1]));
+        shelf_action_at(&p, SHELF_FOLDER, 1);
+        g_assert_true(opened_folder);
+        g_assert_true(g_file_equal(opened_file, items[0]));
+        g_clear_object(&opened_file);
+        shelf_action_at(&p, SHELF_REMOVE, 1);
+        g_assert_cmpuint(p.panel.count, ==, 5);
+        shelf_action_at(&p, SHELF_CLEAR, G_MAXUINT);
+        g_assert_cmpuint(p.panel.count, ==, 0);
+        for (guint i = 0; i < G_N_ELEMENTS(items); ++i)
+            g_object_unref(items[i]);
+        clear_preview(&p);
+    }
+}
+
+static void test_shelf_previews(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("orbit-preview-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_autofree char *path = g_build_filename(dir, "sample.png", NULL);
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 12, 12);
+    g_assert_cmpint(cairo_surface_write_to_png(image, path), ==, CAIRO_STATUS_SUCCESS);
+    cairo_surface_destroy(image);
+    g_autoptr(GFile) folder = g_file_new_for_path(dir);
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    for (int disable = 0; disable < 2; ++disable) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.no_shelf_thumbnails = disable;
+        g_assert_true(island_panel_add(&p.panel, file));
+        g_assert_true(island_panel_add(&p.panel, folder));
+        show_page(&p, PAGE_SHELF);
+        apply_geometry(&p, p.target);
+        shelf_action_at(&p, SHELF_PIN, 1);
+        const gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+        while (p.shelf_job && g_get_monotonic_time() < deadline) {
+            g_main_context_iteration(NULL, FALSE);
+            g_usleep(1000);
+        }
+        g_assert_null(p.shelf_job);
+        g_assert_cmpstr(p.panel.details[0], ==, "Thư mục");
+        g_assert_null(p.panel.thumbnails[0]);
+        g_assert_true(g_str_has_prefix(p.panel.details[1], "PNG · "));
+        g_assert_cmpint(p.panel.thumbnails[1] == NULL, ==, disable);
+        shelf_action_at(&p, SHELF_CLEAR, G_MAXUINT);
+        g_assert_true(g_file_test(path, G_FILE_TEST_IS_REGULAR));
+        clear_preview(&p);
+    }
+    g_remove(path);
+    g_rmdir(dir);
+}
+
+static void test_shelf_restart(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("orbit-restart-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_autofree char *path = g_build_filename(dir, "shelf", NULL);
+    g_autofree char *original = g_build_filename(dir, "original", NULL);
+    g_assert_true(g_file_set_contents(original, "unchanged", -1, NULL));
+    g_autoptr(GFile) file = g_file_new_for_path(original);
+    for (int pass = 0; pass < 4; ++pass) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.panel.capacity = 4;
+        shelf_restore(&p, path, pass == 1 || pass == 2, TRUE);
+        g_assert_cmpuint(p.panel.count, ==, pass == 2 ? 1 : 0);
+        show_page(&p, PAGE_SHELF);
+        apply_geometry(&p, p.target);
+        if (pass < 2) {
+            GValue files = G_VALUE_INIT;
+            g_value_init(&files, GDK_TYPE_FILE_LIST);
+            g_value_take_boxed(&files, gdk_file_list_new_from_array(&file, 1));
+            g_assert_true(file_drop(NULL, &files, p.scene.x + 100, 100, &p));
+            g_value_unset(&files);
+            shelf_action_at(&p, SHELF_SELECT, 0);
+            shelf_action_at(&p, SHELF_PIN, 0);
+        } else if (pass == 2) {
+            g_assert_true(g_file_equal(p.panel.files[0], file));
+            g_assert_true(p.panel.pinned[0]);
+            g_assert_false(p.panel.selected[0]);
+        }
+        clear_preview(&p);
+        g_assert_cmpint(g_file_test(path, G_FILE_TEST_EXISTS), ==, pass == 1 || pass == 2);
+    }
+    g_autofree char *contents = NULL;
+    g_assert_true(g_file_get_contents(original, &contents, NULL, NULL));
+    g_assert_cmpstr(contents, ==, "unchanged");
+    g_remove(original);
+    g_rmdir(dir);
+}
+
+static void test_shelf_import(void)
+{
+    g_autoptr(GListStore) selection = g_list_store_new(G_TYPE_FILE);
+    g_autoptr(GFile) first = g_file_new_for_path("/tmp/first.txt");
+    g_autoptr(GFile) second = g_file_new_for_path("/tmp/second.txt");
+    g_autoptr(GFile) third = g_file_new_for_path("/tmp/third.txt");
+    g_autoptr(GFile) remote = g_file_new_for_uri("https://example.org/test");
+    g_list_store_append(selection, remote);
+    g_list_store_append(selection, first);
+    g_list_store_append(selection, first);
+    g_list_store_append(selection, second);
+    g_list_store_append(selection, third);
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.panel.capacity = 2;
+        /* Never consult the user's clipboard in regression tests. */
+        g_assert_false(key_pressed(NULL, GDK_KEY_v, 0, GDK_CONTROL_MASK, &p));
+        set_expanded(&p, TRUE);
+        g_assert_false(key_pressed(NULL, GDK_KEY_v, 0, GDK_CONTROL_MASK, &p));
+        show_page(&p, PAGE_SHELF);
+        p.panel.no_shelf_add = p.panel.no_shelf_paste = TRUE;
+        g_assert_false(shelf_import(&p, FALSE));
+        g_assert_false(key_pressed(NULL, GDK_KEY_v, 0, GDK_CONTROL_MASK, &p));
+        p.panel.no_shelf_add = p.panel.no_shelf_paste = FALSE;
+        g_assert_false(key_pressed(NULL, GDK_KEY_v, 0, 0, &p));
+        p.panel.drop_active = TRUE;
+        g_assert_false(shelf_import(&p, TRUE));
+        p.panel.drop_active = FALSE;
+        set_expanded(&p, FALSE);
+        g_assert_true(shelf_insert(&p, NULL, G_LIST_MODEL(selection)));
+        g_assert_true(p.expanded);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+        g_assert_cmpuint(p.panel.count, ==, 2);
+        g_assert_true(g_file_equal(p.panel.files[0], first));
+        g_assert_true(g_file_equal(p.panel.files[1], second));
+        g_assert_false(shelf_import(&p, FALSE));
+        g_assert_false(shelf_import(&p, TRUE));
+        clear_preview(&p);
+    }
+}
+
+static void test_shelf_text(void)
+{
+    g_autofree char *dir = g_dir_make_tmp("orbit-dnd-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_autofree char *path = g_build_filename(dir, "ảnh thử #1.txt", NULL);
+    g_assert_true(g_file_set_contents(path, "fixture", -1, NULL));
+    g_autofree char *uri = g_filename_to_uri(path, NULL, NULL);
+    g_autoptr(GFile) file = g_file_new_for_path(path);
+    for (int gnome = 0; gnome < 2; ++gnome) {
+        g_autofree char *payload = g_strdup_printf("%s%s\r\n%s\n", gnome ? "copy\n" : "",
+                                                   gnome ? uri : path, uri);
+        GdkFileList *list = shelf_text_files(payload, strlen(payload), gnome);
+        g_assert_nonnull(list);
+        GSList *items = gdk_file_list_get_files(list);
+        g_assert_cmpuint(g_slist_length(items), ==, 2);
+        g_assert_true(g_file_equal(items->data, file));
+        g_assert_true(g_file_equal(items->next->data, file));
+        g_boxed_free(GDK_TYPE_FILE_LIST, list);
+    }
+    const char *reject[] = {"", "relative.txt", "https://example.org/a", "file://remote/etc",
+                            "plain text", "file:///tmp?query", "not a path\n/tmp", "\xff"};
+    for (guint i = 0; i < G_N_ELEMENTS(reject); ++i) {
+        g_autofree char *text = g_strdup(reject[i]);
+        g_assert_null(shelf_text_files(text, strlen(text), FALSE));
+    }
+    g_autofree char *cut = g_strconcat("cut\n", uri, NULL);
+    g_assert_null(shelf_text_files(cut, strlen(cut), TRUE));
+    char embedded[] = "/tmp\0/etc";
+    g_assert_null(shelf_text_files(embedded, sizeof embedded - 1, FALSE));
+    g_autofree char *large = g_strnfill(SHELF_TEXT_LIMIT + 1, 'a');
+    g_assert_null(shelf_text_files(large, strlen(large), FALSE));
+    g_assert_cmpint(g_remove(path), ==, 0);
+    g_assert_null(shelf_text_files(path, strlen(path), FALSE));
+    g_rmdir(dir);
+}
+
+static void test_shelf_edge(void)
+{
+    for (int notch = 0; notch < 2; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        apply_geometry(&p, target_geometry(&p, (IslandMediaSnapshot){0}));
+        const double x = p.scene.x + p.scene.width / 2 + 112;
+        g_assert_false(island_view_contains(&p.scene, x, 24));
+        g_assert_cmpint(file_enter(NULL, x, 24, &p), ==, 0);
+        p.shelf_edge = TRUE;
+        p.scene.no_file_shelf = TRUE;
+        g_assert_cmpint(file_enter(NULL, x, 24, &p), ==, 0);
+        p.scene.no_file_shelf = FALSE;
+        g_assert_cmpint(file_enter(NULL, x, 37, &p), ==, 0);
+        g_assert_cmpint(file_enter(NULL, x + 9, 24, &p), ==, 0);
+        enter(&p);
+        g_assert_cmpint(file_enter(NULL, x, 24, &p), ==, GDK_ACTION_COPY);
+        g_assert_true(p.panel.drop_active);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        g_assert_cmpint(file_enter(NULL, x, 25, &p), ==, GDK_ACTION_COPY);
+        g_assert_cmpuint(p.close_id, ==, 0);
+        file_leave(NULL, &p);
+        g_assert_false(p.panel.drop_active);
+        fire_timer(&p.close_id);
+        g_assert_false(p.expanded);
+        g_assert_cmpuint(p.panel.count, ==, 0);
+        clear_preview(&p);
+    }
+}
+
+static void test_file_transfer(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    g_assert_cmpint(file_enter(NULL, 172, 12, &p), ==, GDK_ACTION_COPY);
+    g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+    g_assert_true(p.expanded);
+    check_pointer(&p);
+    g_assert_cmpuint(p.close_id, ==, 0);
+    g_autoptr(GFile) file = g_file_new_for_path("/tmp/orbit-test/island test.txt");
+    GValue value = G_VALUE_INIT;
+    g_value_init(&value, GDK_TYPE_FILE_LIST);
+    g_value_take_boxed(&value, gdk_file_list_new_from_array(&file, 1));
+    g_assert_true(file_drop(NULL, &value, 172, 12, &p));
+    g_assert_false(p.panel.drop_active);
+    g_value_unset(&value);
+    sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC);
+    enter(&p);
+    file_leave(NULL, &p);
+    g_autoptr(GdkContentProvider) provider = file_prepare(NULL, 100, 100, &p);
+    g_assert_nonnull(provider);
+    g_value_init(&value, GDK_TYPE_FILE_LIST);
+    g_assert_true(gdk_content_provider_get_value(provider, &value, NULL));
+    GSList *files = gdk_file_list_get_files(g_value_get_boxed(&value));
+    g_assert_true(g_file_equal(files->data, file));
+    g_value_unset(&value);
+    export_begin(NULL, NULL, &p);
+    pointer_leave(NULL, &p);
+    g_assert_cmpuint(p.close_id, ==, 0);
+    export_end(NULL, NULL, TRUE, &p);
+    g_assert_cmpuint(p.panel.count, ==, 1);
+    g_assert_cmpuint(p.close_id, !=, 0);
+    clear_preview(&p);
+}
+
+static void click_notch_tab(Preview *p, IslandPage requested)
+{
+    for (double x = p->scene.x; x < p->scene.x + p->scene.width; ++x) {
+        IslandPage page;
+        if (island_view_nav_hit(&p->scene, x, 22, &page) && page == requested) {
+            drag_begin(NULL, x, 22, p);
+            g_assert_cmpint(p->scene.page, ==, requested);
+            return;
+        }
+    }
+    g_assert_not_reached();
+}
+
+static void test_notch_pages(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    p.scene.notch = TRUE;
+    p.scene.shadow = TRUE;
+    p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+    apply_geometry(&p, p.target);
+    g_assert_cmpfloat(p.scene.width, ==, 192);
+    g_assert_cmpfloat(p.scene.x + p.scene.width / 2, ==, viewport_width(&p.scene) / 2 + SHADOW_PAD);
+    enter(&p);
+    fire_timer(&p.hover_id);
+    sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC);
+    g_assert_cmpfloat(p.scene.width, ==, 680);
+    g_assert_cmpfloat(p.scene.height, ==, 208);
+    p.scene.no_calendar = TRUE;
+    g_assert_cmpfloat(target_geometry(&p, (IslandMediaSnapshot){0}).width, ==, 440);
+    p.scene.no_calendar = FALSE;
+    drag_begin(NULL, p.scene.x + 554, 100, &p);
+    g_assert_cmpint(p.scene.page, ==, PAGE_CALENDAR);
+    g_assert_cmpfloat(p.scene.page_progress, ==, 0);
+    sample_page(&p, p.page_started + 90000);
+    g_assert_cmpfloat(p.scene.page_progress, ==, .5);
+    sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC);
+    sample_page(&p, p.page_started + 180000);
+    g_assert_cmpfloat(p.scene.height, ==, ISLAND_CALENDAR_HEIGHT);
+    g_assert_cmpint(p.page_started, ==, 0);
+    p.panel.month = 2;
+    p.panel.year = 2024;
+    g_autoptr(GFile) file = g_file_new_for_path("/tmp/orbit-test/notch-test.txt");
+    g_assert_true(island_panel_add(&p.panel, file));
+    click_notch_tab(&p, PAGE_SHELF);
+    g_assert_cmpfloat(p.target.height, ==, VIEW_HEIGHT);
+    g_assert_cmpint(p.scene.previous_page, ==, PAGE_CALENDAR);
+    sample_page(&p, p.page_started + 180000);
+    g_autoptr(GdkContentProvider) provider = file_prepare(NULL, p.scene.x + 180, 100, &p);
+    g_assert_nonnull(provider);
+    p.motion = MOTION_OFF;
+    click_notch_tab(&p, PAGE_HOME);
+    g_assert_cmpfloat(p.scene.page_progress, ==, 1);
+    g_assert_cmpint(p.page_started, ==, 0);
+    g_assert_cmpuint(p.panel.count, ==, 1);
+    g_assert_cmpuint(p.panel.month, ==, 2);
+    g_assert_null(file_prepare(NULL, p.scene.x + 180, 100, &p));
+    clear_preview(&p);
+}
+
+static void test_media_invalidation(void)
+{
+    Preview p = {0};
+    char title[] = "A";
+    IslandMediaSnapshot m = {.playing = TRUE, .has_player = TRUE, .title = title};
+    g_assert_true(compact_media_changed(&p, &m));
+    for (int i = 0; i < 120; i++) {
+        m.position_us += 100000;
+        g_assert_false(compact_media_changed(&p, &m));
+    }
+    title[0] = 'B';
+    g_assert_true(compact_media_changed(&p, &m));
+    m.artist = "Artist";
+    g_assert_true(compact_media_changed(&p, &m));
+    m.can_toggle = TRUE;
+    g_assert_true(compact_media_changed(&p, &m));
+    m.playing = FALSE;
+    g_assert_true(compact_media_changed(&p, &m));
+    g_assert_null(p.compact_title);
+    g_assert_null(p.compact_artist);
+    IslandAudioSnapshot audio = {0};
+    g_assert_false(bands_changed(&p, &audio));
+    audio.spectrum[5] = .4f;
+    g_assert_true(bands_changed(&p, &audio));
+    memcpy(p.drawn_bands, audio.spectrum, sizeof p.drawn_bands);
+    g_assert_false(bands_changed(&p, &audio));
+    audio.spectrum[5] = 0;
+    g_assert_true(bands_changed(&p, &audio));
+}
+
+static cairo_surface_t *render_bounds(const IslandScene *s, double factor, gboolean bounded)
+{
+    const int w = 900, h = 750;
+    graphene_rect_t rect = bounded ? paint_bounds(s, factor, w, h) : GRAPHENE_RECT_INIT(0, 0, w, h);
+    GtkSnapshot *snapshot = gtk_snapshot_new();
+    cairo_t *cr = gtk_snapshot_append_cairo(snapshot, &rect);
+    cairo_scale(cr, factor, factor);
+    island_view_draw(cr, s);
+    cairo_destroy(cr);
+    GskRenderNode *node = gtk_snapshot_free_to_node(snapshot);
+    cairo_surface_t *surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    cr = cairo_create(surface);
+    gsk_render_node_draw(node, cr);
+    cairo_destroy(cr);
+    gsk_render_node_unref(node);
+    cairo_surface_flush(surface);
+    return surface;
+}
+
+static void test_paint_bounds(void)
+{
+    for (int flags = 0; flags < 16; flags++) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = !!(flags & 1);
+        p.scene.shadow = !!(flags & 2);
+        p.expanded = !!(flags & 4);
+        const double factor = flags & 8 ? 1.25 * 1.13 : 1.;
+        apply_geometry(&p, target_geometry(&p, (IslandMediaSnapshot){0}));
+        graphene_rect_t rect = paint_bounds(&p.scene, factor, 900, 750);
+        if (!p.expanded)
+            g_assert_cmpfloat(rect.size.height, <, 80);
+        cairo_surface_t *full = render_bounds(&p.scene, factor, FALSE);
+        cairo_surface_t *crop = render_bounds(&p.scene, factor, TRUE);
+        const int bytes = cairo_image_surface_get_stride(full) * cairo_image_surface_get_height(full);
+        g_assert_cmpmem(cairo_image_surface_get_data(full), bytes, cairo_image_surface_get_data(crop), bytes);
+        cairo_surface_destroy(full);
+        cairo_surface_destroy(crop);
+        clear_preview(&p);
+    }
+}
+
+static void test_ui_scale(void)
+{
+    const int scales[] = {85, 100, 113, 120};
+    for (int notch = 0; notch <= 1; notch++) {
+        for (guint i = 0; i < G_N_ELEMENTS(scales); ++i) {
+            Preview p;
+            init_preview(&p, MOTION_OFF);
+            p.ui_scale = scales[i];
+            const double z = scales[i] / 100.;
+            p.scene.notch = notch;
+            p.scene.shadow = TRUE;
+            p.shelf_edge = TRUE;
+            apply_geometry(&p, target_geometry(&p, (IslandMediaSnapshot){0}));
+            const cairo_rectangle_int_t edge = shelf_edge_rect(&p);
+            g_assert_cmpint(edge.width, ==, 240);
+            g_assert_cmpint(edge.height, ==, 36);
+            g_assert_true(shelf_accepts_point(&p, edge.x, 35));
+            g_assert_false(shelf_accepts_point(&p, edge.x, 36));
+            p.shelf_edge = FALSE;
+            IslandAudio audio = {.snapshot = {.has_output = TRUE, .output_volume = .4}};
+            p.audio = &audio;
+            p.scene.auto_sliders = TRUE;
+            p.scene.has_brightness = TRUE;
+            set_expanded(&p, TRUE);
+            apply_geometry(&p, p.target);
+            IslandScene s = scene_now(&p);
+            cairo_region_t *region = canvas_region(&p);
+            for (int y = 0; y <= ceil(s.height * z); y++)
+                for (int x = 0; x <= ceil((s.x + s.width) * z); x += 3) {
+                    gboolean inside = island_view_contains(&s, (x + .5) / z, (y + .5) / z);
+                    g_assert_cmpint(cairo_region_contains_point(region, x, y), ==, inside);
+                    g_assert_cmpint(shelf_accepts_point(&p, x + .5, y + .5), ==, inside);
+                }
+            cairo_region_destroy(region);
+            double x, y;
+            g_assert_true(island_view_slider_icon(&s, 1, &x, &y));
+            pointer_enter(NULL, (s.x + x) * z, (s.y + y) * z, &p);
+            g_assert_cmpint(p.slider_target, ==, 1);
+            s = scene_now(&p);
+            double mid = 0;
+            for (int col = 0; col < s.width; col++) {
+                double f = NAN;
+                if (island_view_hit(&s, s.x + col, s.y + y, &f) == ISLAND_HIT_VOLUME &&
+                    fabs(f - .5) < .03) {
+                    mid = s.x + col;
+                    break;
+                }
+            }
+            g_assert_cmpfloat(mid, >, 0);
+            drag_begin(NULL, mid * z, (s.y + y) * z, &p);
+            g_assert_cmpint(p.drag_kind, ==, DRAG_VOLUME);
+            drag_update(NULL, 5 * z, 0, &p);
+            g_assert_cmpfloat_with_epsilon(p.pointer_x, mid + 5, .001);
+            drag_end(NULL, 8 * z, 0, &p);
+            g_assert_cmpfloat_with_epsilon(p.pointer_x, mid + 8, .001);
+            clear_preview(&p);
+        }
+    }
+}
+
+static void test_auto_sliders(void)
+{
+    const Motion modes[] = {MOTION_DYNAMIC, MOTION_OFF};
+    for (int style = 0; style < 3; ++style) {
+        for (guint i = 0; i < G_N_ELEMENTS(modes); ++i) {
+            Preview p;
+            init_preview(&p, modes[i]);
+            IslandAudio audio = {.snapshot = {.has_output = TRUE, .has_input = TRUE, .output_volume = .4}};
+            p.audio = &audio;
+            p.scene.notch = style != 0;
+            p.scene.no_calendar = style == 1;
+            p.scene.notification_center = TRUE;
+            p.scene.auto_sliders = TRUE;
+            p.scene.has_brightness = TRUE;
+            p.scene.screen_percent = 45;
+            p.scene.show_battery = TRUE;
+            p.scene.battery_percent = 81;
+            set_expanded(&p, TRUE);
+            apply_geometry(&p, p.target);
+            for (int kind = 1; kind <= 2; ++kind) {
+                IslandScene s = scene_now(&p);
+                double x, y, sun_x;
+                g_assert_true(island_view_slider_icon(&s, kind, &x, &y));
+                g_assert_true(island_view_slider_icon(&s, 2, &sun_x, NULL));
+                pointer_move(NULL, s.x + x, s.y + y, &p);
+                g_assert_cmpint(p.slider_target, ==, kind);
+                if (s.notch && kind == 1) {
+                    /* Move across Sun's old position before the first frame. */
+                    const IslandScene opening = scene_now(&p);
+                    g_assert_false(island_view_slider_icon(&opening, 2, NULL, NULL));
+                    pointer_move(NULL, s.x + sun_x, s.y + y, &p);
+                    g_assert_cmpint(p.slider_target, ==, 1);
+                    if (p.motion != MOTION_OFF)
+                        g_assert_cmpint(island_view_hit(&opening, s.x + sun_x, s.y + y, NULL),
+                                        ==, ISLAND_HIT_BODY);
+                }
+                if (p.motion != MOTION_OFF) {
+                    sample_slider(&p, p.slider_started + 80000);
+                    g_assert_cmpfloat_with_epsilon(p.scene.slider_progress, .5, .01);
+                    sample_slider(&p, p.slider_started + 200000);
+                }
+                g_assert_cmpint(p.slider_started, ==, 0);
+                g_assert_cmpfloat(p.scene.slider_progress, ==, 1);
+                s = scene_now(&p);
+                const IslandHit expected = kind == 1 ? ISLAND_HIT_VOLUME : ISLAND_HIT_BRIGHTNESS;
+                double anchor_x, anchor_y;
+                g_assert_true(island_view_slider_icon(&s, kind, &anchor_x, &anchor_y));
+                g_assert_cmpfloat(anchor_x, ==, x);
+                g_assert_cmpfloat(anchor_y, ==, y);
+                pointer_move(NULL, s.x + x, s.y + y, &p);
+                g_assert_cmpint(p.slider_target, ==, kind);
+                gboolean found = FALSE;
+                for (int px = 0; px < s.width; ++px) {
+                    double f = NAN;
+                    if (island_view_hit(&s, s.x + px, s.y + y, &f) != expected ||
+                        !(f > .45 && f < .55))
+                        continue;
+                    if (s.notch) {
+                        for (int step = 1; step <= 20; ++step) {
+                            pointer_move(NULL, s.x + mix(x, px, step / 20.), s.y + y, &p);
+                            g_assert_cmpint(p.slider_target, ==, kind);
+                        }
+                        g_assert_cmpint(island_view_slider_hover(&s, s.x + px, s.y + 44), ==, 0);
+                        g_assert_cmpint(island_view_hit(&s, s.x + px, s.y + 50, NULL),
+                                        ==, ISLAND_HIT_BODY);
+                    } else {
+                        pointer_move(NULL, s.x + px, s.y + y, &p);
+                    }
+                    g_assert_cmpint(p.slider_target, ==, kind);
+                    drag_begin(NULL, s.x + px, s.y + y, &p);
+                    g_assert_cmpint(p.drag_kind, ==, kind == 1 ? DRAG_VOLUME : DRAG_BRIGHTNESS);
+                    pointer_leave(NULL, &p);
+                    g_assert_cmpint(p.slider_target, ==, kind);
+                    finish_drag(&p);
+                    g_assert_cmpint(p.slider_target, ==, 0);
+                    found = TRUE;
+                    break;
+                }
+                g_assert_true(found);
+                if (p.slider_started)
+                    sample_slider(&p, p.slider_started + 200000);
+                g_assert_cmpint(p.scene.slider_kind, ==, 0);
+                g_assert_cmpfloat(p.scene.slider_progress, ==, 0);
+            }
+            clear_preview(&p);
+        }
+    }
+}
+
+static void test_brightness_control(void)
+{
+    g_autofree char *root = g_dir_make_tmp("orbit-light-XXXXXX", NULL);
+    g_assert_nonnull(root);
+    g_autofree char *panel = g_build_filename(root, "panel", NULL);
+    g_autofree char *level = g_build_filename(panel, "brightness", NULL);
+    g_autofree char *maximum = g_build_filename(panel, "max_brightness", NULL);
+    g_autofree char *command = g_build_filename(root, "mock", NULL);
+    g_assert_cmpint(g_mkdir(panel, 0700), ==, 0);
+    g_assert_true(g_file_set_contents(maximum, "100", -1, NULL));
+    g_assert_true(g_file_set_contents(command,
+        "#!/bin/sh\n"
+        "test \"$*\" = '-q -c backlight -d panel set 100%' || exit 1\n"
+        "echo 100 > \"${0%/*}/panel/brightness\"\n", -1, NULL));
+    g_assert_cmpint(g_chmod(command, 0700), ==, 0);
+
+    for (int layout = 0; layout < 4; ++layout) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = layout & 1;
+        p.scene.auto_sliders = layout >= 2;
+        p.expanded = TRUE;
+        p.no_brightness = TRUE; /* Compact alerts off, slider still available. */
+        p.interaction.no_scroll_volume = TRUE;
+        p.interaction.brightness_step = 7;
+        p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+        apply_geometry(&p, p.target);
+        g_assert_true(g_file_set_contents(level, "40", -1, NULL));
+        island_sensors_brightness(&p.sensors, root);
+        sync_screen(&p);
+        g_assert_false(p.scene.has_brightness);
+        p.brightnessctl = g_strdup(command);
+        sync_screen(&p);
+        g_assert_true(p.scene.has_brightness);
+        g_assert_cmpint(p.scene.screen_percent, ==, 40);
+        double x = -1, y = -1;
+        if (p.scene.auto_sliders) {
+            double sun_x, sun_y;
+            g_assert_true(island_view_slider_icon(&p.scene, 2, &sun_x, &sun_y));
+            pointer_move(NULL, p.scene.x + sun_x, p.scene.y + sun_y, &p);
+            g_assert_cmpint(p.scene.slider_kind, ==, 2);
+        }
+        for (int row = 0; row < p.scene.height && x < 0; ++row) {
+            for (int col = 0; col < p.scene.width; ++col) {
+                double fraction = NAN;
+                if (island_view_hit(&p.scene, p.scene.x + col, row, &fraction) ==
+                        ISLAND_HIT_BRIGHTNESS && fabs(fraction - .5) < .02) {
+                    x = p.scene.x + col;
+                    y = row;
+                    break;
+                }
+            }
+        }
+        g_assert_cmpfloat(x, >=, 0);
+        pointer_move(NULL, x, y, &p);
+        g_assert_true(scroll_volume(NULL, 0, -1, &p));
+        g_assert_cmpint(p.scene.screen_percent, ==, 47);
+        guint pending = p.screen_write_id;
+        g_assert_cmpuint(pending, !=, 0);
+        drag_begin(NULL, x, y, &p);
+        g_assert_cmpint(p.drag_kind, ==, DRAG_BRIGHTNESS);
+        drag_update(NULL, -1000, 0, &p);
+        g_assert_cmpint(p.scene.screen_percent, ==, 1);
+        drag_end(NULL, 1000, 0, &p);
+        g_assert_cmpint(p.scene.screen_percent, ==, 100);
+        g_assert_cmpuint(p.screen_write_id, ==, pending);
+        fire_timer(&p.screen_write_id);
+        gint64 until = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+        while (p.screen_child_id && g_get_monotonic_time() < until) {
+            g_main_context_iteration(NULL, FALSE);
+            g_usleep(1000);
+        }
+        g_assert_cmpuint(p.screen_child_id, ==, 0);
+        g_assert_cmpint(island_sensors_brightness(&p.sensors, root), ==, 100);
+        g_assert_true(g_file_set_contents(level, "25", -1, NULL));
+        island_sensors_brightness(&p.sensors, root);
+        sync_screen(&p);
+        g_assert_cmpint(p.scene.screen_percent, ==, 25);
+        set_screen(&p, 33);
+        g_assert_cmpint(g_remove(level), ==, 0);
+        island_sensors_brightness(&p.sensors, root);
+        sync_screen(&p);
+        g_assert_false(p.scene.has_brightness);
+        g_assert_cmpuint(p.screen_write_id, ==, 0);
+        clear_preview(&p);
+    }
+    g_remove(command);
+    g_remove(maximum);
+    g_rmdir(panel);
+    g_rmdir(root);
+}
+
+static void click_time(Preview *p, int action)
+{
+    IslandScene scene = scene_now(p);
+    for (int y = 0; y < scene.height; ++y)
+        for (int x = 0; x < scene.width; ++x)
+            if (island_view_time_hit(&scene, scene.x + x, scene.y + y) == action &&
+                island_view_contains(&scene, scene.x + x, scene.y + y)) {
+                drag_begin(NULL, scene.x + x, scene.y + y, p);
+                apply_geometry(p, p->target);
+                return;
+            }
+    g_error("Missing time action %d", action);
+}
+
+static void test_button_hover(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, notch ? MOTION_DYNAMIC : MOTION_OFF);
+        p.scene.notch = notch;
+        p.scene.time_tools = TRUE;
+        p.scene.notification_center = TRUE;
+        island_timer_init(&p.timer, 5, 25, 5);
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        const double bell = header_button_x(&p.scene, FALSE);
+        pointer_move(NULL, bell, p.scene.y + 22, &p);
+        g_assert_cmpfloat(p.scene.hover_button.width, >, 0);
+        g_assert_cmpstr(gdk_cursor_get_name(gtk_widget_get_cursor(p.area)), ==, "pointer");
+        pointer_leave(NULL, &p);
+        g_assert_null(gtk_widget_get_cursor(p.area));
+        g_assert_cmpfloat(p.scene.hover_button.width, ==, 0);
+        p.no_button_hover = TRUE;
+        pointer_move(NULL, bell, p.scene.y + 22, &p);
+        g_assert_null(gtk_widget_get_cursor(p.area));
+        click_time(&p, 0);
+        g_assert_true(p.scene.time_open);
+        g_assert_cmpint(p.press_started, ==, 0);
+        p.no_button_hover = FALSE;
+        click_time(&p, 9);
+        g_assert_cmpint(scene_now(&p).timer_seconds, ==, 360);
+        g_assert_cmpfloat(p.scene.hover_button.width, >, 0);
+        if (p.motion != MOTION_OFF) {
+            g_assert_cmpfloat(p.scene.button_press, ==, 1);
+            sample_press(&p, p.press_started + 75000);
+            g_assert_cmpfloat(p.scene.button_press, ==, .25);
+            sample_press(&p, p.press_started + 150000);
+        }
+        g_assert_cmpint(p.press_started, ==, 0);
+        g_assert_cmpfloat(p.scene.button_press, ==, 0);
+        set_expanded(&p, FALSE);
+        g_assert_null(gtk_widget_get_cursor(p.area));
+        clear_preview(&p);
+    }
+}
+
+static void test_time_tools(void)
+{
+    for (int layout = 0; layout < 3; layout++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = layout != 0;
+        p.scene.no_calendar = layout == 2;
+        p.scene.time_tools = TRUE;
+        island_timer_init(&p.timer, 5, 25, 5);
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        click_time(&p, 0);
+        g_assert_true(p.scene.time_open);
+        click_time(&p, 9);
+        g_assert_cmpint(scene_now(&p).timer_seconds, ==, 360);
+        click_time(&p, 3);
+        g_assert_cmpint(p.scene.time_mode, ==, 1);
+        click_time(&p, 6);
+        g_assert_true(scene_now(&p).timer_running);
+        click_time(&p, 6);
+        g_assert_false(scene_now(&p).timer_running);
+        click_time(&p, 7);
+        click_time(&p, 2);
+        click_time(&p, 6);
+        click_time(&p, 1);
+        g_assert_false(p.scene.time_open);
+        set_expanded(&p, FALSE);
+        apply_geometry(&p, p.target);
+        g_assert_true(scene_now(&p).timer_active);
+        p.no_timer_progress = TRUE;
+        g_assert_false(scene_now(&p).timer_running);
+        update_timers(&p, g_get_monotonic_time() + 361 * G_USEC_PER_SEC);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Hết giờ");
+        if (p.notice_window)
+            gtk_window_destroy(p.notice_window);
+        clear_preview(&p);
+    }
+}
+
+static void open_from_compact(Preview *p, gboolean hover)
+{
+    g_assert_false(p->expanded);
+    apply_geometry(p, p->target);
+    if (hover) {
+        enter(p);
+        fire_timer(&p->hover_id);
+    } else {
+        drag_begin(NULL, p->scene.x + p->scene.width / 2, 10, p);
+    }
+    g_assert_true(p->expanded);
+    apply_geometry(p, p->target);
+}
+
+static void auto_close_preview(Preview *p)
+{
+    apply_geometry(p, p->target);
+    pointer_leave(NULL, p);
+    fire_timer(&p->close_id);
+    g_assert_false(p->expanded);
+    apply_geometry(p, p->target);
+}
+
+static void test_context_timer(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        for (int mode = 0; mode < 3; ++mode) {
+            for (int hover = 0; hover <= 1; ++hover) {
+                Preview p;
+                init_preview(&p, MOTION_DYNAMIC);
+                p.scene.notch = notch;
+                p.scene.time_tools = TRUE;
+                island_timer_init(&p.timer, 5, 25, 5);
+                const gint64 now = g_get_monotonic_time();
+                island_timer_action(&p.timer, mode, 6, now - 23 * G_USEC_PER_SEC);
+                island_timer_action(&p.timer, mode, 6, now);
+                p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+                const IslandScene before = scene_now(&p);
+                g_assert_cmpint(before.timer_mode, ==, mode);
+                g_assert_true(before.timer_active);
+                g_assert_false(before.timer_running);
+
+                open_from_compact(&p, hover);
+                const IslandScene after = scene_now(&p);
+                g_assert_cmpint(after.page, ==, PAGE_HOME);
+                g_assert_true(after.time_open);
+                g_assert_cmpint(after.time_mode, ==, mode);
+                g_assert_true(after.timer_active);
+                g_assert_false(after.timer_running);
+                g_assert_cmpint(after.timer_seconds, ==, before.timer_seconds);
+                clear_preview(&p);
+            }
+        }
+    }
+}
+
+static void test_context_hidden_timer(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.scene.time_tools = TRUE;
+        p.no_timer_progress = TRUE;
+        island_timer_init(&p.timer, 1, 25, 5);
+        const gint64 now = g_get_monotonic_time();
+        island_timer_action(&p.timer, 0, 6, now);
+        p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+        g_assert_false(scene_now(&p).timer_active);
+        open_from_compact(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        g_assert_false(p.scene.time_open);
+
+        auto_close_preview(&p);
+        update_timers(&p, now + 60 * G_USEC_PER_SEC);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Hết giờ");
+        g_assert_false(scene_now(&p).timer_active);
+        open_from_compact(&p, FALSE);
+        g_assert_true(p.scene.time_open);
+        g_assert_cmpint(p.scene.time_mode, ==, 0);
+        g_assert_true(scene_now(&p).timer_done);
+        clear_preview(&p);
+    }
+}
+
+static void test_context_app_banner(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.scene.notification_center = TRUE;
+        IslandMessage message = {.id = 12, .app = "Mail", .title = "Hello", .action = TRUE};
+        display_message(&p, &message, g_get_monotonic_time());
+        p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+        open_from_compact(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_NOTIFICATIONS);
+        g_assert_null(p.scene.app_name);
+        auto_close_preview(&p);
+        open_from_compact(&p, FALSE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_NOTIFICATIONS);
+        clear_preview(&p);
+    }
+}
+
+static void test_context_hud(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        for (int kind = 1; kind <= 2; ++kind) {
+            for (int hover = 0; hover <= 1; ++hover) {
+                Preview p;
+                init_preview(&p, MOTION_DYNAMIC);
+                IslandAudio audio = {.snapshot = {.has_output = TRUE, .output_volume = .4}};
+                p.audio = &audio;
+                p.scene.notch = notch;
+                p.scene.auto_sliders = TRUE;
+                p.scene.has_brightness = TRUE;
+                p.scene.screen_percent = 45;
+                p.screen_device = g_strdup("fake-panel");
+                p.brightnessctl = g_strdup("/nonexistent/brightnessctl");
+                if (kind == 1) {
+                    audio.snapshot.output_revision++;
+                    refresh_backends(&p);
+                    g_assert_cmpint(scene_now(&p).audio_feedback, ==, ISLAND_AUDIO_FEEDBACK_OUTPUT);
+                } else {
+                    show_notice(&p, "Độ sáng", 45);
+                    g_assert_true(p.scene.brightness_notice);
+                }
+
+                open_from_compact(&p, hover);
+                g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+                g_assert_cmpint(p.slider_target, ==, kind);
+                g_assert_cmpint(p.drag_kind, ==, DRAG_NONE);
+                g_assert_cmpuint(audio.writes, ==, 0);
+                g_assert_cmpuint(p.screen_write_id, ==, 0);
+                g_assert_cmpuint(p.screen_child_id, ==, 0);
+                g_assert_cmpint(p.scene.screen_percent, ==, 45);
+                clear_preview(&p);
+            }
+        }
+    }
+}
+
+static void test_resume_pages(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.scene.time_tools = p.scene.agenda_enabled = TRUE;
+        island_timer_init(&p.timer, 5, 25, 5);
+
+        show_page(&p, PAGE_SHELF);
+        auto_close_preview(&p);
+        open_from_compact(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+
+        show_page(&p, PAGE_CALENDAR);
+        p.panel.year = 2024;
+        p.panel.month = 2;
+        p.panel.selected_day = 29;
+        auto_close_preview(&p);
+        open_from_compact(&p, FALSE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_CALENDAR);
+        g_assert_cmpuint(p.panel.year, ==, 2024);
+        g_assert_cmpuint(p.panel.month, ==, 2);
+        g_assert_cmpuint(p.panel.selected_day, ==, 29);
+
+        IslandAudio audio = {.snapshot = {.has_input = TRUE}};
+        p.audio = &audio;
+        auto_close_preview(&p);
+        audio.snapshot.input_mute_revision++;
+        refresh_backends(&p);
+        g_assert_cmpint(p.feedback, ==, ISLAND_AUDIO_FEEDBACK_INPUT);
+        open_from_compact(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        g_assert_false(audio.snapshot.input_muted);
+        g_assert_cmpint(p.slider_target, ==, 0);
+
+        show_page(&p, PAGE_HOME);
+        if (p.page_started)
+            sample_page(&p, p.page_started + G_USEC_PER_SEC);
+        apply_geometry(&p, p.target);
+        click_time(&p, 0);
+        const int modes[] = {1, 3};
+        for (guint i = 0; i < G_N_ELEMENTS(modes); ++i) {
+            click_time(&p, 2 + modes[i]);
+            auto_close_preview(&p);
+            open_from_compact(&p, TRUE);
+            g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+            g_assert_true(p.scene.time_open);
+            g_assert_cmpint(p.scene.time_mode, ==, modes[i]);
+        }
+        clear_preview(&p);
+    }
+}
+
+static void test_resume_fallback(void)
+{
+    enum { EXPLICIT_CLOSE, NO_RESUME, DISABLED_PAGE, TIMER_WINS, NO_CONTEXT };
+    for (int notch = 0; notch <= 1; ++notch) {
+        for (int reason = EXPLICIT_CLOSE; reason <= NO_CONTEXT; ++reason) {
+            Preview p;
+            init_preview(&p, MOTION_DYNAMIC);
+            p.scene.notch = notch;
+            p.no_resume_page = reason == NO_RESUME;
+            p.no_context_open = reason == NO_CONTEXT;
+            show_page(&p, PAGE_SHELF);
+            if (reason == EXPLICIT_CLOSE) {
+                g_assert_true(key_pressed(NULL, GDK_KEY_Escape, 0, 0, &p));
+            } else {
+                auto_close_preview(&p);
+            }
+            if (reason == DISABLED_PAGE)
+                p.scene.no_file_shelf = TRUE;
+            if (reason == TIMER_WINS || reason == NO_CONTEXT) {
+                p.scene.time_tools = TRUE;
+                island_timer_init(&p.timer, 5, 25, 5);
+                island_timer_action(&p.timer, 2, 6, g_get_monotonic_time());
+                g_assert_true(scene_now(&p).timer_running);
+            }
+            open_from_compact(&p, TRUE);
+            g_assert_cmpint(p.scene.page, ==, reason == NO_CONTEXT ? PAGE_SHELF : PAGE_HOME);
+            g_assert_cmpint(p.scene.time_open, ==, reason == TIMER_WINS);
+            if (reason == TIMER_WINS) {
+                g_assert_cmpint(p.scene.time_mode, ==, 2);
+                g_assert_true(scene_now(&p).timer_running);
+            }
+            clear_preview(&p);
+        }
+    }
+}
+
+static void test_offline_holidays(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.scene.time_tools = notch;
+        p.scene.time_mode = notch ? 0 : 3;
+        p.panel.holiday_groups = ISLAND_HOLIDAY_VN | ISLAND_HOLIDAY_WORLD | ISLAND_HOLIDAY_LUNAR;
+        p.scene.agenda_enabled = TRUE;
+        p.agenda = island_agenda_new(NULL, p.panel.holiday_groups, sources_changed, &p);
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        g_assert_true(scene_now(&p).agenda_holidays);
+        click_time(&p, 0);
+        if (p.scene.time_tools)
+            click_time(&p, 5);
+        IslandScene scene = scene_now(&p);
+        g_assert_true(scene.time_open);
+        g_assert_cmpint(scene.time_mode, ==, 3);
+        g_assert_nonnull(scene.agenda_lines[0]);
+        g_assert_nonnull(scene.agenda_next);
+        g_assert_null(scene.agenda_status);
+        click_time(&p, 1);
+        g_assert_false(p.scene.time_open);
+        island_agenda_free(p.agenda);
+        clear_preview(&p);
+    }
+}
+
+static void test_source_list(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.window = GTK_WINDOW(gtk_window_new());
+        p.scene.notch = notch;
+        p.scene.tab_sources = TRUE;
+        p.sources = island_sources_new(NULL, NULL, NULL, sources_changed, &p);
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        const double x = p.scene.x + (notch ? 369 : 282);
+        const double y = notch ? 83 : 48;
+        drag_begin(NULL, x, y, &p);
+        g_assert_true(p.scene.sources_open);
+        apply_geometry(&p, p.target);
+        g_assert_cmpint(p.scene.height, ==, notch ? 208 : 256);
+        g_assert_cmpint(scene_now(&p).source_count, ==, 0);
+        g_assert_true(scroll_volume(NULL, 0, 1, &p));
+        g_assert_cmpint(p.scene.source_offset, ==, 0);
+        g_assert_true(key_pressed(NULL, GDK_KEY_Escape, 0, 0, &p));
+        g_assert_false(p.scene.sources_open);
+        g_assert_true(p.expanded);
+        apply_geometry(&p, p.target);
+        g_assert_cmpint(p.scene.height, ==, notch ? 208 : 112);
+        drag_begin(NULL, x, y, &p);
+        g_assert_true(p.scene.sources_open);
+        set_expanded(&p, FALSE);
+        g_assert_false(p.scene.sources_open);
+        island_sources_free(p.sources);
+        gtk_window_destroy(p.window);
+        clear_preview(&p);
+    }
+}
+
+static void test_cover_transition(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    p.cover_accent = TRUE;
+    p.scene.cover_vinyl = TRUE;
+    p.artwork = island_artwork_new(artwork_changed, &p);
+    g_autofree char *root = g_dir_make_tmp("orbit-cover-XXXXXX", NULL);
+    g_assert_nonnull(root);
+    g_autofree char *path = g_build_filename(root, "cover.png", NULL);
+    g_autofree char *first = g_filename_to_uri(path, NULL, NULL);
+    g_autofree char *second = g_filename_to_uri(path, "localhost", NULL);
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 4, 4);
+    cairo_t *cr = cairo_create(image);
+    for (int i = 0; i < 3; i++) {
+        const char *uri = i == 1 ? second : first;
+        cairo_set_source_rgb(cr, i != 1, i == 1, 0);
+        cairo_paint(cr);
+        g_assert_cmpint(cairo_surface_write_to_png(image, path), ==, CAIRO_STATUS_SUCCESS);
+        if (i == 2)
+            p.motion = MOTION_OFF;
+        p.blur_enabled = i != 0;
+        update_cover(&p, uri);
+        g_assert_null(p.scene.cover_blur);
+        g_assert_cmphex(p.cover_color, ==, 0);
+        gint64 until = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+        while (!island_artwork_get(p.artwork, uri) && g_get_monotonic_time() < until) {
+            g_main_context_iteration(NULL, FALSE);
+            g_usleep(1000);
+        }
+        g_assert_cmphex(p.cover_color, ==, i == 1 ? 0x00ff00 : 0xff0000);
+        g_assert_cmpint(p.cover_started != 0, ==, i == 1);
+        g_assert_cmpint(p.scene.cover_blur != NULL, ==, p.blur_enabled);
+        IslandMediaSnapshot media = {.has_player = TRUE, .playing = TRUE, .art_url = uri};
+        update_vinyl(&p, media);
+        g_assert_cmpint(p.spinning, ==, i != 2);
+        if (i == 0) {
+            sample_cover_effects(&p, 1000000);
+            g_assert_true(sample_cover_effects(&p, 1100000));
+            double angle = p.scene.cover_angle;
+            g_assert_cmpfloat(angle, >, 0);
+            media.playing = FALSE;
+            update_vinyl(&p, media);
+            g_assert_false(sample_cover_effects(&p, 5000000));
+            g_assert_cmpfloat(p.scene.cover_angle, ==, angle);
+            media.playing = TRUE;
+            update_vinyl(&p, media);
+            sample_cover_effects(&p, 6000000);
+            g_assert_cmpfloat(p.scene.cover_angle, ==, angle);
+            p.scene.page = PAGE_SHELF;
+            update_vinyl(&p, media);
+            g_assert_false(p.spinning);
+            p.scene.page = PAGE_HOME;
+            p.zoom_started = 6000000;
+            p.zoom_target = 1;
+            g_assert_true(sample_cover_effects(&p, 6080000));
+            g_assert_cmpfloat(p.scene.cover_hover, ==, .5);
+            g_assert_true(sample_cover_effects(&p, 6160000));
+            g_assert_cmpfloat(p.scene.cover_hover, ==, 1);
+            g_assert_cmpint(p.zoom_started, ==, 0);
+        }
+        media.playing = FALSE;
+        update_vinyl(&p, media);
+        if (i == 1) {
+            g_assert_cmphex(island_artwork_accent(p.scene.previous_cover), ==, 0xff0000);
+            p.cover_started -= COVER_FADE_US;
+            gtk_widget_remove_tick_callback(p.area, p.tick_id);
+            g_assert_false(tick(p.area, NULL, &p));
+        }
+        g_assert_null(p.scene.previous_cover);
+    }
+    update_cover(&p, NULL);
+    g_assert_null(p.scene.cover_blur);
+    g_free(p.cover_uri);
+    g_assert_cmphex(p.cover_color, ==, 0);
+    cairo_destroy(cr);
+    cairo_surface_destroy(image);
+    island_artwork_free(p.artwork);
+    g_remove(path);
+    g_rmdir(root);
+    clear_preview(&p);
+}
+
+static void test_fullscreen_alerts(void)
+{
+    if (!gtk_layer_is_supported()) {
+        g_test_skip("Requires a Wayland compositor with layer-shell");
+        return;
+    }
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.window = GTK_WINDOW(gtk_window_new());
+        gtk_layer_init_for_window(p.window);
+        gtk_layer_set_layer(p.window, GTK_LAYER_SHELL_LAYER_TOP);
+        gtk_layer_set_exclusive_zone(p.window, CLOCK_HEIGHT);
+        gtk_layer_set_keyboard_mode(p.window, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+        IslandAudio audio = {.snapshot = {.has_output = TRUE, .has_input = TRUE}};
+        p.audio = &audio;
+        refresh_backends(&p);
+        g_assert_cmpint(gtk_layer_get_layer(p.window), ==, GTK_LAYER_SHELL_LAYER_TOP);
+        audio.snapshot.output_revision++;
+        refresh_backends(&p);
+        g_assert_nonnull(p.notice_window);
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        g_assert_cmpint(gtk_layer_get_layer(p.notice_window), ==, GTK_LAYER_SHELL_LAYER_OVERLAY);
+        g_assert_cmpint(gtk_layer_get_exclusive_zone(p.notice_window), ==, -1);
+        g_assert_cmpint(gtk_layer_get_keyboard_mode(p.notice_window), ==, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+        g_assert_cmpint(gtk_layer_get_layer(p.window), ==, GTK_LAYER_SHELL_LAYER_TOP);
+        show_notice(&p, "Độ sáng", 50);
+        p.feedback_until = 0;
+        refresh_backends(&p);
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_false(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        g_assert_cmpint(gtk_layer_get_layer(p.window), ==, GTK_LAYER_SHELL_LAYER_TOP);
+        audio.snapshot.input_mute_revision++;
+        refresh_backends(&p);
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        g_assert_false(p.expanded);
+        g_assert_cmpint(gtk_layer_get_exclusive_zone(p.window), ==, CLOCK_HEIGHT);
+        g_assert_cmpint(gtk_layer_get_keyboard_mode(p.window), ==, GTK_LAYER_SHELL_KEYBOARD_MODE_NONE);
+        set_expanded(&p, TRUE);
+        g_assert_false(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        g_assert_cmpint(gtk_layer_get_layer(p.window), ==, GTK_LAYER_SHELL_LAYER_TOP);
+        set_expanded(&p, FALSE);
+        p.no_fullscreen_alerts = TRUE;
+        show_notice(&p, "Caps Lock · Bật", -1);
+        audio.snapshot.output_revision++;
+        refresh_backends(&p);
+        g_assert_cmpint(gtk_layer_get_layer(p.window), ==, GTK_LAYER_SHELL_LAYER_TOP);
+        g_assert_nonnull(p.scene.system_notice);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_true(g_str_has_prefix(p.scene.system_notice, "Loa · "));
+        g_assert_false(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        gtk_window_destroy(p.notice_window);
+        gtk_window_destroy(p.window);
+        clear_preview(&p);
+    }
+}
+
+static void test_auto_hide(void)
+{
+    guint mask;
+    g_assert_false(parse_alerts("timer,other", &mask));
+    g_assert_false(parse_alerts("", &mask));
+    g_assert_true(parse_alerts("none", &mask));
+    g_assert_cmpuint(mask, ==, 0);
+    for (int notch = 0; notch < 2; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.shelf_edge = TRUE;
+        g_assert_true(parse_alerts(NULL, &p.fullscreen_allow));
+        g_assert_true(parse_alerts("apps,audio,system,media", &p.game_allow));
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        queue_notice(&p, EVENT_PROFILE, "Power");
+        queue_notice(&p, EVENT_PLAYBACK, "Play");
+        g_assert_nonnull(p.scene.expanded_notice);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        p.tools.view.recording = TRUE;
+        apply_focus(&p, ISLAND_FOCUS_FULLSCREEN);
+        g_assert_true(p.focus_deferred);
+        g_assert_true(p.expanded);
+        p.tools.view.recording = FALSE;
+        apply_focus(&p, ISLAND_FOCUS_FULLSCREEN);
+        g_assert_false(p.expanded);
+        g_assert_false(p.focus_deferred);
+        g_assert_false(notice_active(&p));
+        g_assert_cmpuint(p.events.count, ==, 0);
+        cairo_region_t *region = canvas_region(&p);
+        g_assert_true(cairo_region_is_empty(region));
+        cairo_region_destroy(region);
+        for (int i = 0; i < 100; ++i) {
+            queue_notice(&p, EVENT_PLAYBACK, i % 2 ? "Play" : "Pause");
+            queue_notice(&p, EVENT_CAPS, "Caps");
+            show_notice(&p, "Brightness", i);
+        }
+        IslandAudio audio = {.snapshot = {.has_output = TRUE, .output_revision = 1}};
+        p.audio = &audio;
+        refresh_backends(&p);
+        g_assert_cmpint(p.feedback, ==, ISLAND_AUDIO_FEEDBACK_NONE);
+        g_assert_false(notice_active(&p));
+        g_assert_cmpuint(p.events.count, ==, 0);
+        IslandMessage message = {.id = 1, .app = "Mail"};
+        display_message(&p, &message, 1);
+        g_assert_null(p.scene.app_name);
+        submit_notice(&p, EVENT_TIMER, "Timer", 1, -1);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Timer");
+        queue_notice(&p, EVENT_CAMERA, "Camera");
+        g_assert_cmpstr(p.scene.system_notice, ==, "Camera");
+        queue_notice(&p, EVENT_CRITICAL_BATTERY, "Battery");
+        g_assert_cmpstr(p.scene.system_notice, ==, "Battery");
+        apply_focus(&p, ISLAND_FOCUS_GAME);
+        g_assert_false(notice_active(&p));
+        g_assert_cmpuint(p.events.count, ==, 0);
+        display_message(&p, &message, 2);
+        g_assert_cmpstr(p.scene.app_name, ==, "Mail");
+        display_message(&p, NULL, 0);
+        queue_notice(&p, EVENT_PROFILE, "Profile");
+        g_assert_cmpstr(p.scene.system_notice, ==, "Profile");
+        p.no_fullscreen_alerts = TRUE;
+        apply_focus(&p, ISLAND_FOCUS_FULLSCREEN);
+        queue_notice(&p, EVENT_CAMERA, "Camera");
+        g_assert_false(notice_active(&p));
+        apply_focus(&p, ISLAND_FOCUS_NORMAL);
+        region = canvas_region(&p);
+        g_assert_false(cairo_region_is_empty(region));
+        cairo_region_destroy(region);
+        dispatch_notice(&p, island_events_now() + 30 * G_USEC_PER_SEC);
+        g_assert_false(notice_active(&p));
+        queue_notice(&p, EVENT_CAPS, "Caps");
+        g_assert_cmpstr(p.scene.system_notice, ==, "Caps");
+        clear_preview(&p);
+    }
+}
+
+static void test_output_policy(void)
+{
+    g_assert_cmpint(output_rank("DP-3", "DP-3"), >, output_rank("eDP-2", "DP-3"));
+    g_assert_cmpint(output_rank("eDP-2", NULL), >, output_rank("eDP-1", NULL));
+    g_assert_cmpint(output_rank("eDP-1", "absent"), >, output_rank("HDMI-A-1", "absent"));
+    g_assert_cmpint(output_rank(NULL, NULL), ==, 0);
+    for (int notch = 0; notch < 2; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.scene.quick = &p.tools.view;
+        p.scene.page = PAGE_QUICK;
+        p.scene.expansion = 1;
+        p.scene.app_name = "Test";
+        p.scene.app_body = "Private";
+        p.scene.expanded_notice = "Test";
+        p.tools.view.camera_on = TRUE;
+        g_assert_true(output_busy(&p));
+        IslandScene passive = p.scene;
+        compact_scene(&p, &passive);
+        g_assert_null(passive.quick);
+        g_assert_null(passive.app_name);
+        g_assert_null(passive.app_body);
+        g_assert_null(passive.expanded_notice);
+        g_assert_cmpfloat(passive.expansion, ==, 0);
+        g_assert_cmpfloat(passive.width, ==, notch ? 192 : 160);
+        g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
+        g_assert_nonnull(p.scene.app_body);
+        p.tools.view.camera_on = FALSE;
+        p.panel.drop_active = TRUE;
+        g_assert_true(output_busy(&p));
+        clear_preview(&p);
+    }
+}
+
+/* Opt in only on a disposable, two-output compositor. */
+static void test_output_handoff(void)
+{
+    g_assert_nonnull(g_getenv("ISLAND_TEST_DISPLAY"));
+    g_assert_cmpstr(g_getenv("ISLAND_TEST_DISPLAY"), ==, g_getenv("WAYLAND_DISPLAY"));
+    GListModel *outputs = gdk_display_get_monitors(gdk_display_get_default());
+    g_assert_cmpuint(g_list_model_get_n_items(outputs), ==, 2);
+    for (int notch = 0; notch < 2; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.all_monitors = p.shelf_edge = TRUE;
+        p.monitors = outputs;
+        p.window = GTK_WINDOW(gtk_window_new());
+        g_object_unref(p.area);
+        IslandCanvas *canvas = g_object_new(island_canvas_get_type(), NULL);
+        canvas->preview = &p;
+        p.area = GTK_WIDGET(canvas);
+        p.tools.area = p.area;
+        g_autoptr(GdkMonitor) primary = target_monitor(&p);
+        bind_canvas(&p, p.window, p.area, primary, 0, TRUE);
+        gtk_window_present(p.window);
+        sync_outputs(&p);
+        g_assert_cmpuint(g_list_length(p.satellites), ==, 1);
+        GtkWindow *second = p.satellites->data;
+        g_assert_true(gtk_layer_get_monitor(second) != primary);
+        g_assert_cmpint(gtk_layer_get_exclusive_zone(second), ==, CLOCK_HEIGHT);
+        g_assert_true(parse_alerts(NULL, &p.fullscreen_allow));
+        p.focus_outputs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        g_hash_table_insert(p.focus_outputs, g_strdup(gdk_monitor_get_connector(primary)),
+                            GINT_TO_POINTER(ISLAND_FOCUS_FULLSCREEN));
+        p.drag_kind = DRAG_SEEK;
+        sync_focus(&p);
+        g_assert_true(p.focus_deferred);
+        g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_NORMAL);
+        drag_cancel(NULL, NULL, &p);
+        g_assert_false(p.focus_deferred);
+        g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_FULLSCREEN);
+        g_assert_true(cairo_region_is_empty(p.input_region));
+        apply_focus(&p, ISLAND_FOCUS_NORMAL);
+        p.swiping = TRUE;
+        sync_focus(&p);
+        g_assert_true(p.focus_deferred);
+        g_hash_table_remove_all(p.focus_outputs);
+        sync_focus(&p);
+        finish_swipe(&p, FALSE);
+        g_assert_false(p.focus_deferred);
+        g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_NORMAL);
+        g_assert_false(cairo_region_is_empty(p.input_region));
+        p.exporting = TRUE;
+        g_hash_table_insert(p.focus_outputs, g_strdup(gdk_monitor_get_connector(primary)),
+                            GINT_TO_POINTER(ISLAND_FOCUS_FULLSCREEN));
+        sync_focus(&p);
+        g_assert_true(p.focus_deferred);
+        export_end(NULL, NULL, FALSE, &p);
+        g_assert_false(p.focus_deferred);
+        g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_FULLSCREEN);
+        g_assert_cmpint(window_focus(&p, second), ==, ISLAND_FOCUS_NORMAL);
+        g_assert_true(cairo_region_is_empty(p.input_region));
+        g_assert_cmpint(gtk_layer_get_exclusive_zone(p.window), ==, CLOCK_HEIGHT);
+        queue_notice(&p, EVENT_PLAYBACK, "Play");
+        g_assert_cmpuint(p.events.count, ==, 0);
+        queue_notice(&p, EVENT_CAMERA, "Camera");
+        g_assert_true(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        clear_notice(&p);
+        visibility_changed(NULL, NULL, &p);
+        g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_NORMAL);
+        g_assert_false(cairo_region_is_empty(p.input_region));
+        g_assert_false(gtk_widget_get_visible(GTK_WIDGET(p.notice_window)));
+        sync_outputs(&p);
+        g_assert_true(second == p.satellites->data);
+        GtkWidget *area = gtk_window_get_child(second);
+        GtkEventController *controller = gtk_event_controller_motion_new();
+        gtk_widget_add_controller(area, controller);
+        show_notice(&p, "Test", -1);
+        g_assert_nonnull(p.notice_window);
+        p.exporting = TRUE;
+        g_assert_false(activate_canvas(&p, controller));
+        p.exporting = FALSE;
+        g_assert_true(activate_canvas(&p, controller));
+        g_assert_true(p.area == area && p.tools.area == area);
+        g_assert_true(p.window == second);
+        g_assert_true(gtk_layer_get_monitor(p.notice_window) == gtk_layer_get_monitor(second));
+        g_assert_cmpstr(p.scene.system_notice, ==, "Test");
+        g_assert_cmpuint(p.events.count, ==, 0);
+        g_assert_cmpint(file_enter(NULL, p.scene.x + p.scene.width / 2, 10, &p), ==, GDK_ACTION_COPY);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+        file_leave(NULL, &p);
+        if (p.tick_id)
+            gtk_widget_remove_tick_callback(p.area, p.tick_id);
+        clear_connector_watches(&p);
+        destroy_satellites(&p);
+        gtk_window_destroy(p.notice_window);
+        g_object_ref(p.area);
+        gtk_window_destroy(p.window);
+        g_clear_pointer(&p.input_region, cairo_region_destroy);
+        clear_preview(&p);
+    }
+}
+
+static void test_notice_burst(void)
+{
+    for (int notch = 0; notch < 2; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        IslandMediaSnapshot m = {.has_player = TRUE, .track_revision = 1};
+        media_notice(&p, m);
+        p.had_player = TRUE;
+        for (int i = 0; i < 201; ++i) {
+            m.playing = !m.playing;
+            media_notice(&p, m);
+            g_assert_null(p.scene.system_notice);
+            g_assert_cmpuint(p.events.count, ==, 1);
+        }
+        gint64 ready = p.events.items[0].ready;
+        dispatch_notice(&p, ready - 1);
+        g_assert_null(p.scene.system_notice);
+        dispatch_notice(&p, ready);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Đang phát");
+        m.playing = FALSE;
+        media_notice(&p, m);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        dispatch_notice(&p, p.events.items[0].ready);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Đã tạm dừng");
+        dispatch_notice(&p, ready + 42 * G_USEC_PER_SEC);
+        g_assert_cmpuint(p.events.count, ==, 0);
+        g_assert_null(p.scene.system_notice);
+
+        radio_notice(ISLAND_RADIO_WIFI, "down", 0, &p);
+        radio_notice(ISLAND_RADIO_WIFI, "up", 0, &p);
+        g_assert_cmpuint(p.events.count, ==, 0);
+        radio_notice(ISLAND_RADIO_BLUETOOTH, "on", 1, &p);
+        radio_notice(ISLAND_RADIO_BLUETOOTH, "on", 2, &p);
+        radio_notice(ISLAND_RADIO_HEADSET, "75%", 1, &p);
+        radio_notice(ISLAND_RADIO_HEADSET, NULL, 1, &p);
+        radio_notice(ISLAND_RADIO_BLUETOOTH, "off", 1, &p);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        g_assert_cmpuint(p.events.items[0].source, ==, 2);
+        queue_notice(&p, EVENT_CAPS, "on");
+        g_assert_cmpstr(p.scene.system_notice, ==, "on");
+        submit_notice(&p, EVENT_TIMER, "Timer A", 1, -1);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Timer A");
+        submit_notice(&p, EVENT_TIMER, "Timer B", 2, -1);
+        queue_notice(&p, EVENT_CAMERA, "Camera");
+        g_assert_cmpstr(p.scene.system_notice, ==, "Camera");
+        for (int i = 0; i < 200; ++i)
+            show_notice(&p, "Brightness", i % 101);
+        dispatch_notice(&p, p.notice_until + 60 * G_USEC_PER_SEC);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Timer A");
+        dispatch_notice(&p, p.notice_until);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Timer B");
+        dispatch_notice(&p, p.notice_until);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpuint(p.events.count, ==, 0);
+        /* Sustained, distinct status events must yield to normal content. */
+        gint64 t = island_events_now() + 90 * G_USEC_PER_SEC;
+        for (int i = 0; i < 3; ++i) {
+            island_events_push(&p.events, &(IslandEvent){.kind = EVENT_PROFILE,
+                .brightness = -1, .label = "Profile"}, t);
+            dispatch_notice(&p, t);
+            g_assert_cmpint(notice_active(&p), ==, i < 2);
+            t += 2 * G_USEC_PER_SEC;
+        }
+        t -= 2 * G_USEC_PER_SEC;
+        island_events_push(&p.events, &(IslandEvent){.kind = EVENT_MIC_USE,
+            .brightness = -1, .label = "Mic"}, t);
+        dispatch_notice(&p, t);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Mic");
+        dispatch_notice(&p, p.notice_until);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpuint(p.events.count, ==, 0);
+        clear_preview(&p);
+    }
+}
+
+static void test_system_notices(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+        apply_geometry(&p, p.target);
+        enter(&p);
+        g_assert_cmpuint(p.hover_id, !=, 0);
+        show_notice(&p, "Độ sáng", 0);
+        g_assert_false(p.expanded);
+        g_assert_cmpuint(p.hover_id, ==, 0);
+        g_assert_false(p.preview_hover);
+        g_assert_true(p.scene.brightness_notice);
+        g_assert_cmpint(p.scene.brightness_percent, ==, 0);
+        g_assert_cmpfloat(p.target.width, ==, notch ? 224 : 196);
+        show_notice(&p, "Độ sáng", 95);
+        g_assert_cmpint(p.scene.brightness_percent, ==, 95);
+        radio_notice(ISLAND_RADIO_BLUETOOTH, "Bluetooth", 1, &p);
+        radio_notice(ISLAND_RADIO_HEADSET, "Tai nghe · 78%", 1, &p);
+        p.notice_until = 0;
+        dispatch_notice(&p, island_events_now() + 800000);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Bluetooth");
+        p.notice_until = 0;
+        dispatch_notice(&p, island_events_now() + 900000);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Tai nghe · 78%");
+        g_assert_false(p.scene.brightness_notice);
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpfloat(p.target.width, ==, notch ? 192 : 160);
+        g_assert_false(p.expanded);
+
+        p.drag_kind = DRAG_SEEK;
+        radio_notice(ISLAND_RADIO_WIFI, "Wi-Fi", 0, &p);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpint(p.drag_kind, ==, DRAG_SEEK);
+        p.drag_kind = DRAG_NONE;
+        refresh_backends(&p);
+        g_assert_null(p.scene.system_notice);
+        dispatch_notice(&p, island_events_now() + G_USEC_PER_SEC);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Wi-Fi");
+        radio_notice(ISLAND_RADIO_WIFI, "Wi-Fi", 0, &p);
+        radio_notice(ISLAND_RADIO_BLUETOOTH, "Bluetooth", 1, &p);
+        set_expanded(&p, TRUE);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Wi-Fi");
+        g_assert_cmpuint(p.events.count, ==, 1);
+        show_notice(&p, "Caps Lock · Bật", -1);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpuint(p.events.count, ==, 2);
+        p.notice_until = 0;
+        dispatch_notice(&p, island_events_now() + 800000);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Bluetooth");
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Caps Lock · Bật");
+        clear_preview(&p);
+    }
+}
+
+static void test_input_notices(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+#if GTK_CHECK_VERSION(4, 18, 0)
+        layout_notice(&p, "US", TRUE);
+        g_assert_cmpuint(p.layout_delay, !=, 0);
+#endif
+        input_method_changed("unikey", &p);
+        g_assert_cmpuint(p.layout_delay, ==, 0);
+        g_assert_cmpstr(p.scene.system_notice, ==, "VI · UniKey");
+        input_method_changed("keyboard-us", &p);
+#if GTK_CHECK_VERSION(4, 18, 0)
+        layout_notice(&p, "US", TRUE);
+        g_assert_cmpuint(p.layout_delay, ==, 0);
+#endif
+        g_assert_cmpstr(p.scene.system_notice, ==, "EN · US");
+        g_assert_cmpuint(p.events.count, ==, 0);
+        set_expanded(&p, TRUE);
+        input_method_changed("mozc", &p);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Bộ gõ · mozc");
+        p.notice_until = 0;
+        refresh_backends(&p);
+#if GTK_CHECK_VERSION(4, 18, 0)
+        p.last_im_change = 0;
+        layout_notice(&p, "French", TRUE);
+        fire_timer(&p.layout_delay);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Phím · French");
+        p.notice_until = 0;
+        refresh_backends(&p);
+#endif
+        background_volume(.42, &p);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Phát nền · 42%");
+        radio_notice(ISLAND_RADIO_WIFI_POWER, "Wi-Fi · Bật", 0, &p);
+        input_method_changed("unikey", &p);
+        input_method_changed("keyboard-us", &p);
+        g_assert_cmpuint(p.events.count, ==, 2);
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "EN · US");
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Wi-Fi · Bật");
+        clear_preview(&p);
+    }
+}
+
+static void test_camera_leave(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.scene.notch = notch;
+        p.close_delay_ms = 250;
+        p.tools.view.enabled[4] = TRUE;
+        p.scene.quick = island_tools_init(&p.tools, p.area, NULL, FALSE);
+        show_page(&p, PAGE_QUICK);
+        p.tools.view.camera_on = TRUE;
+        p.tools.view.camera_large = notch;
+        p.tools.view.frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
+        refresh_backends(&p);
+        g_assert_true(sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC));
+        p.animation_started = 0;
+        g_assert_nonnull(p.scene.expanded_notice);
+        enter(&p);
+        const gint64 start = g_get_monotonic_time();
+        pointer_leave(NULL, &p);
+        const gint64 deadline = g_source_get_ready_time(find_timer(p.close_id));
+        g_assert_cmpint(deadline, >=, start + 250000);
+        g_assert_cmpint(deadline, <=, g_get_monotonic_time() + 251000);
+        enter(&p);
+        g_assert_cmpuint(p.close_id, ==, 0);
+        g_assert_true(p.tools.view.camera_on);
+        pointer_leave(NULL, &p);
+        fire_timer(&p.close_id);
+        g_assert_false(p.expanded);
+        g_assert_false(p.tools.view.camera_on);
+        g_assert_null(p.tools.view.frame);
+        refresh_backends(&p);
+        g_test_message("closing height=%.0f, compact alert=%s, queued=%u", p.scene.height,
+                       p.scene.system_notice ? p.scene.system_notice : "-", p.events.count);
+        g_assert_null(p.scene.system_notice);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        const gint64 closing = p.spring.sampled_at;
+        sample_spring(&p, closing + 45000);
+        g_assert_cmpfloat(p.scene.height, <, VIEW_HEIGHT);
+        g_assert_true(sample_spring(&p, closing + G_USEC_PER_SEC));
+        refresh_backends(&p);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Camera · Đã tắt");
+        g_assert_cmpuint(p.events.count, ==, 0);
+        clear_preview(&p);
+    }
+}
+
+static void test_privacy_reconnect(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    privacy_changed(0, &p);
+    privacy_changed(ISLAND_PRIVACY_SCREEN | ISLAND_PRIVACY_MIC, &p);
+    g_assert_true(notice_active(&p));
+    g_assert_cmpuint(p.events.count, ==, 1);
+    privacy_lost(&p);
+    g_assert_false(notice_active(&p));
+    g_assert_cmpuint(p.events.count, ==, 0);
+    g_assert_false(p.privacy_ready);
+    privacy_changed(ISLAND_PRIVACY_SCREEN, &p);
+    g_assert_false(notice_active(&p));
+    privacy_changed(0, &p);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Đã dừng chia sẻ");
+    privacy_lost(&p);
+    p.local_capture = ISLAND_PRIVACY_CAMERA;
+    capture_changes(&p, 0, p.local_capture);
+    privacy_changed(ISLAND_PRIVACY_CAMERA, &p);
+    privacy_lost(&p);
+    g_assert_cmpstr(p.scene.system_notice, ==, "Camera · Đang dùng");
+    g_assert_cmpuint(p.local_capture, ==, ISLAND_PRIVACY_CAMERA);
+    clear_preview(&p);
+}
+
+static void test_capture_notices(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        privacy_changed(ISLAND_PRIVACY_SCREEN, &p);
+        g_assert_null(p.scene.system_notice);
+        privacy_changed(ISLAND_PRIVACY_MIC, &p);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Đang dùng mic");
+        p.notice_until = 0;
+        refresh_backends(&p);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Đã dừng chia sẻ");
+        p.notice_until = 0;
+        refresh_backends(&p);
+        set_expanded(&p, TRUE);
+        p.tools.view.camera_on = TRUE;
+        refresh_backends(&p);
+        g_assert_null(p.scene.expanded_notice);
+        p.tools.view.frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 1, 1);
+        refresh_backends(&p);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Camera · Đang dùng");
+        g_clear_pointer(&p.tools.view.frame, cairo_surface_destroy);
+        p.tools.view.camera_on = FALSE;
+        refresh_backends(&p);
+        g_assert_cmpuint(p.events.count, ==, 0);
+        g_assert_cmpstr(p.scene.expanded_notice, ==, "Camera · Đã tắt");
+        set_expanded(&p, FALSE);
+        g_assert_cmpstr(p.scene.system_notice, ==, "Camera · Đã tắt");
+        p.no_capture_alerts = p.no_sharing_alerts = p.no_camera_alerts = TRUE;
+        privacy_changed(ISLAND_PRIVACY_CAMERA | ISLAND_PRIVACY_SCREEN, &p);
+        g_assert_cmpuint(p.events.count, ==, 0);
+        g_autoptr(GVariant) night = g_variant_ref_sink(g_variant_new("(b)", TRUE));
+        nightlight_changed(NULL, NULL, NULL, NULL, NULL, night, &p);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        IslandAudio audio = {.snapshot = {.output_route = 1, .input_route = 1}};
+        p.audio = &audio;
+        refresh_backends(&p);
+        g_assert_cmpuint(p.events.count, ==, 1);
+        audio.snapshot.input_route++;
+        audio.snapshot.output_route++;
+        refresh_backends(&p);
+        g_assert_cmpuint(p.events.count, ==, 3);
+        clear_preview(&p);
+    }
+}
+
+static void test_low_battery_notices(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    p.low_threshold = 20;
+    p.no_power_alerts = TRUE;
+    p.power = (IslandPower){ .have_online = TRUE, .percent = 21 };
+    power_notice(&p, FALSE);
+    g_assert_null(p.scene.system_notice);
+    p.power.percent = 20;
+    power_notice(&p, FALSE);
+    g_assert_nonnull(p.scene.system_notice);
+    g_assert_true(g_str_has_prefix(p.scene.system_notice, "Pin yếu"));
+    p.notice_until = 0;
+    refresh_backends(&p);
+    p.power.percent = 19;
+    power_notice(&p, FALSE);
+    g_assert_null(p.scene.system_notice);
+    p.power.percent = 5;
+    power_notice(&p, FALSE);
+    g_assert_true(g_str_has_prefix(p.scene.system_notice, "Pin sắp cạn"));
+    p.power.online = TRUE;
+    power_notice(&p, TRUE);
+    g_assert_null(p.scene.system_notice);
+    p.no_low_battery = TRUE;
+    p.no_power_alerts = FALSE;
+    p.power.online = FALSE;
+    power_notice(&p, TRUE);
+    g_assert_null(p.scene.system_notice);
+    dispatch_notice(&p, island_events_now() + 500000);
+    g_assert_nonnull(p.scene.system_notice);
+    g_assert_true(g_str_has_prefix(p.scene.system_notice, "Đã rút sạc"));
+    clear_preview(&p);
+}
+
+static void test_page_transition(void)
+{
+    const Motion modes[] = {MOTION_QUICK, MOTION_SMOOTH, MOTION_DYNAMIC, MOTION_OFF};
+    for (int notch = 0; notch <= 1; notch++) {
+        for (guint i = 0; i < G_N_ELEMENTS(modes); i++) {
+            Preview p;
+            init_preview(&p, modes[i]);
+            p.scene.notch = notch;
+            set_expanded(&p, TRUE);
+            apply_geometry(&p, p.target);
+            show_page(&p, PAGE_SHELF);
+            apply_geometry(&p, p.target);
+            if (modes[i] != MOTION_OFF) {
+                const gint64 duration = modes[i] == MOTION_QUICK ? 120000 : 180000;
+                g_assert_true(p.scene.page_transition);
+                g_assert_cmpint(p.page_started, >, 0);
+                sample_page(&p, p.page_started + duration / 4);
+                g_assert_cmpfloat(p.scene.page_progress, ==, .25);
+                g_assert_false(page_input_ready(&p));
+                p.pointer_present = TRUE;
+                g_assert_false(scroll_volume(NULL, 0, 1, &p));
+                show_page(&p, PAGE_HOME);
+                g_assert_cmpint(p.scene.previous_page, ==, PAGE_SHELF);
+                g_assert_cmpfloat(p.scene.page_progress, ==, .75);
+                g_assert_true(page_input_ready(&p));
+                sample_page(&p, p.page_started + duration);
+                g_assert_false(p.scene.page_transition);
+                g_assert_cmpint(p.page_started, ==, 0);
+                show_page(&p, PAGE_SHELF);
+                sample_page(&p, p.page_started + duration / 4);
+                show_page(&p, PAGE_CALENDAR);
+                g_assert_cmpint(p.scene.previous_page, ==, PAGE_HOME);
+                g_assert_cmpint(p.scene.page, ==, PAGE_CALENDAR);
+                g_assert_cmpfloat(p.scene.page_progress, ==, 0);
+                apply_geometry(&p, p.target);
+                p.panel.year = 2026;
+                p.panel.month = 12;
+                double day_x = 0, day_y = 0;
+                for (int y = 95; !day_x && y < p.scene.height; y += 4)
+                    for (int x = 20; x < p.scene.width; x += 4)
+                        if (calendar_day_at(&p, p.scene.x + x, p.scene.y + y) == 15) {
+                            day_x = p.scene.x + x;
+                            day_y = p.scene.y + y;
+                            break;
+                        }
+                g_assert_cmpfloat(day_x, >, 0);
+                dispatch_press(day_x, day_y, &p);
+                g_assert_cmpuint(p.panel.selected_day, ==, 0);
+                set_expanded(&p, FALSE);
+                g_assert_false(p.scene.page_transition);
+                g_assert_cmpint(p.page_started, ==, 0);
+                show_page(&p, PAGE_SHELF); /* Direct opening, not a page turn. */
+            }
+            g_assert_false(p.scene.page_transition);
+            g_assert_cmpfloat(p.scene.page_progress, ==, 1);
+            p.no_page_transition = TRUE;
+            show_page(&p, PAGE_CALENDAR);
+            g_assert_cmpint(p.page_started, ==, 0);
+            g_assert_cmpfloat(p.scene.page_progress, ==, 1);
+            g_assert_true(page_input_ready(&p));
+            p.no_page_transition = FALSE;
+            p.panel.drop_active = TRUE;
+            show_page(&p, PAGE_SHELF);
+            g_assert_false(p.scene.page_transition);
+            clear_preview(&p);
+        }
+    }
+}
+
+static void test_page_order(void)
+{
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.scene.quick = &p.tools.view;
+        p.scene.notification_center = TRUE;
+        g_assert_cmpint(island_view_page_at(&p.scene, 1), ==, PAGE_SHELF);
+        g_assert_false(parse_page_order(&p.scene, "quick,shelf"));
+        g_assert_false(parse_page_order(&p.scene, "quick,shelf,calendar,home,home"));
+        g_assert_false(parse_page_order(&p.scene, "quick,shelf,calendar,home,unknown"));
+        g_assert_true(parse_page_order(&p.scene, "calendar,home,quick,notifications,shelf"));
+        g_assert_true(parse_page("calendar", &p.default_page));
+        open_compact(&p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_CALENDAR);
+        apply_geometry(&p, p.target);
+        p.swipe_x = -60;
+        finish_swipe(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        apply_geometry(&p, p.target);
+        int quick = -1, bell = -1, shelf = -1;
+        for (int i = 0; i < p.scene.width; i++) {
+            const double x = p.scene.x + i, y = p.scene.y + 21;
+            if (island_view_quick_hit(&p.scene, x, y))
+                quick = i;
+            if (island_view_notice_hit(&p.scene, x, y) == 1)
+                bell = i;
+            if (island_view_shelf_hit(&p.scene, x, y))
+                shelf = i;
+        }
+        g_assert_true(quick > 0 && quick < bell && bell < shelf);
+        auto_close_preview(&p);
+        open_compact(&p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME); /* Resume takes priority. */
+        apply_geometry(&p, p.target);
+        p.scene.notification_center = FALSE;
+        finish_swipe(&p, FALSE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        finish_swipe(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
+        p.tools.view.camera_on = TRUE;
+        finish_swipe(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
+        p.tools.view.camera_on = FALSE;
+        finish_swipe(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+        finish_swipe(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+        p.swipe_x = 65;
+        finish_swipe(&p, TRUE);
+        g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
+        set_expanded(&p, FALSE);
+        p.scene.no_calendar = TRUE;
+        open_compact(&p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        set_expanded(&p, FALSE);
+        p.default_page = PAGE_QUICK;
+        p.tools.view.enabled[5] = TRUE;
+        open_compact(&p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        clear_preview(&p);
+    }
+}
+
+static void test_swipe_direction(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    p.swipe_x = 80;
+    p.swipe_y = 55;
+    finish_swipe(&p, TRUE);
+    g_assert_false(p.expanded);
+    p.swipe_x = 0;
+    finish_swipe(&p, FALSE);
+    g_assert_false(p.expanded);
+    finish_swipe(&p, TRUE);
+    g_assert_true(p.expanded);
+    p.swipe_y = -55;
+    finish_swipe(&p, TRUE);
+    g_assert_false(p.expanded);
+    clear_preview(&p);
+}
+
+static void test_camera_controls(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.scene.no_calendar = TRUE;
+        IslandQuick *q = &p.tools.view;
+        q->metrics = METRICS_ALL;
+        p.scene.quick = island_tools_init(&p.tools, p.area, NULL, FALSE);
+        p.scene.page = PAGE_QUICK;
+        p.expanded = TRUE;
+        Geometry before = target_geometry(&p, (IslandMediaSnapshot){0});
+        q->enabled[4] = TRUE;
+        g_assert_cmpfloat(target_geometry(&p, (IslandMediaSnapshot){0}).height, ==, before.height);
+        g_assert_cmpint(viewport_height(&p.scene), >=, ISLAND_CALENDAR_HEIGHT);
+        /* No device or output files: use a synthetic frame, and only arm
+         * a delayed shutter with no video source running to trigger it. */
+        q->camera_on = TRUE;
+        q->frame = cairo_image_surface_create(CAIRO_FORMAT_RGB24, 640, 360);
+        g_assert_cmpfloat(target_geometry(&p, (IslandMediaSnapshot){0}).height, ==, VIEW_HEIGHT);
+        island_tools_action(&p.tools, QUICK_ENLARGE);
+        g_assert_cmpfloat(target_geometry(&p, (IslandMediaSnapshot){0}).height, ==, ISLAND_CALENDAR_HEIGHT);
+        island_tools_action(&p.tools, QUICK_MIRROR);
+        g_assert_true(q->camera_mirror);
+        q->camera_delay = 3;
+        island_tools_action(&p.tools, QUICK_SHUTTER);
+        g_assert_cmpint(q->countdown, ==, 0);
+        q->camera_capture = TRUE;
+        q->video_enabled = TRUE;
+        island_tools_action(&p.tools, QUICK_MODE);
+        g_assert_true(q->video_mode);
+        g_assert_false(q->video_mic);
+        island_tools_action(&p.tools, QUICK_VIDEO_MIC);
+        island_tools_action(&p.tools, QUICK_QUALITY);
+        g_assert_cmpint(q->video_height, ==, 1080);
+        island_tools_action(&p.tools, QUICK_SHUTTER);
+        g_assert_cmpint(q->countdown, ==, 3);
+        island_tools_action(&p.tools, QUICK_VIDEO_MIC);
+        island_tools_action(&p.tools, QUICK_MODE);
+        g_assert_true(q->video_mode && q->video_mic);
+        island_tools_action(&p.tools, QUICK_SHUTTER);
+        g_assert_cmpint(q->countdown, ==, 0);
+        island_tools_action(&p.tools, QUICK_MODE);
+        g_assert_false(q->video_mode);
+        for (int i = 0; i < 3; i++) {
+            int delay = q->camera_delay;
+            g_assert_cmpint(delay, ==, i == 0 ? 3 : i == 1 ? 5 : 10);
+            island_tools_action(&p.tools, QUICK_SHUTTER);
+            g_assert_cmpint(q->countdown, ==, delay);
+            island_tools_action(&p.tools, QUICK_DELAY);
+            g_assert_cmpint(q->camera_delay, ==, delay);
+            island_tools_action(&p.tools, QUICK_SHUTTER);
+            g_assert_cmpint(p.tools.shutter_deadline, ==, 0);
+            island_tools_action(&p.tools, QUICK_DELAY);
+        }
+        g_assert_cmpint(q->camera_delay, ==, 0);
+        island_tools_action(&p.tools, QUICK_DELAY);
+        island_tools_action(&p.tools, QUICK_SHUTTER);
+        g_assert_cmpint(q->countdown, ==, 3);
+        set_expanded(&p, FALSE);
+        g_assert_null(q->frame);
+        g_assert_null(p.tools.photo);
+        g_assert_false(q->camera_on);
+        g_assert_false(q->video_mic);
+        g_assert_cmpint(q->countdown, ==, 0);
+        g_assert_cmpint(p.tools.shutter_deadline, ==, 0);
+        clear_preview(&p);
+    }
+}
+
+static void test_quick_tools(void)
+{
+    for (int notch = 0; notch <= 1; notch++) {
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.scene.notch = notch;
+        p.scene.control_center = TRUE;
+        p.scene.notification_center = TRUE;
+        p.scene.time_tools = TRUE;
+        g_assert_null(island_tools_init(&p.tools, p.area, "/tmp/invalid.desktop,not-an-id", FALSE));
+        show_page(&p, PAGE_QUICK);
+        g_assert_false(p.expanded);
+        p.scene.quick = island_tools_init(&p.tools, p.area, NULL, TRUE);
+        p.tools.history.items[0] = g_strdup("fixture");
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        IslandScene s = scene_now(&p);
+        for (int x = 0; x < s.width; x++)
+            if (island_view_quick_hit(&s, s.x + x, s.y + 20)) {
+                dispatch_press(s.x + x, s.y + 20, &p);
+                break;
+            }
+        g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
+        g_assert_null(p.tools.controls);
+        g_assert_null(p.tools.camera);
+        g_assert_null(p.tools.history.pending);
+        g_assert_cmpstr(p.tools.view.history[0], ==, "fixture");
+        p.tools.history.items[1] = g_strdup("second");
+        p.tools.history.items[2] = g_strdup("third");
+        island_tools_action(&p.tools, 14);
+        g_assert_cmpstr(p.tools.view.history[0], ==, "fixture");
+        g_assert_cmpstr(p.tools.view.history[1], ==, "third");
+        g_assert_null(p.tools.view.history[2]);
+        apply_geometry(&p, p.target);
+        s = scene_now(&p);
+        for (int x = 0; x < s.width; x++) {
+            IslandPage page;
+            if (island_view_nav_hit(&s, s.x + x, s.y + 20, &page) && page == PAGE_HOME) {
+                dispatch_press(s.x + x, s.y + 20, &p);
+                break;
+            }
+        }
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        g_assert_null(p.tools.view.history[0]);
+        show_page(&p, PAGE_QUICK);
+        island_tools_action(&p.tools, 6);
+        g_assert_null(p.tools.history.items[0]);
+        set_expanded(&p, FALSE);
+        p.resume_page = PAGE_QUICK;
+        open_compact(&p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+        clear_preview(&p);
+    }
+}
+
+static void soak_iterate(void)
+{
+    if (!g_main_context_iteration(NULL, FALSE))
+        g_usleep(1000);
+}
+
+static void soak_wait_idle(const Preview *p, IslandPage page)
+{
+    const gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+    while (p->tick_id && g_get_monotonic_time() < deadline)
+        soak_iterate();
+    g_assert_cmpuint(p->tick_id, ==, 0);
+    g_assert_cmpint(p->scene.page, ==, page);
+    g_assert_false(p->scene.page_transition);
+    g_assert_cmpfloat(p->scene.page_progress, ==, 1);
+    g_assert_cmpint(p->page_started, ==, 0);
+    g_assert_cmpint(p->month_started, ==, 0);
+    g_assert_cmpint(p->animation_started, ==, 0);
+}
+
+static void soak_reverse_calendar(Preview *p)
+{
+    show_page(p, PAGE_CALENDAR);
+    const gint64 deadline = g_get_monotonic_time() + G_USEC_PER_SEC;
+    while (p->scene.page_progress < .25 && g_get_monotonic_time() < deadline)
+        soak_iterate();
+    /* Reverse the first frame at or beyond a quarter turn, not a synthetic tick. */
+    const double progress = p->scene.page_progress;
+    g_assert_cmpfloat(progress, >=, .25);
+    g_assert_cmpfloat(progress, <, 1);
+    g_assert_true(p->scene.page_transition);
+    g_assert_cmpint(p->scene.previous_page, ==, PAGE_HOME);
+    const double width = p->scene.width, height = p->scene.height;
+    const double velocity = p->spring.height.velocity;
+    show_page(p, PAGE_HOME);
+    g_assert_true(p->scene.page_transition);
+    g_assert_cmpint(p->scene.previous_page, ==, PAGE_CALENDAR);
+    g_assert_cmpfloat_with_epsilon(p->scene.page_progress + progress, 1, 1e-9);
+    g_assert_cmpfloat(p->scene.width, ==, width);
+    g_assert_cmpfloat(p->scene.height, ==, height);
+    g_assert_cmpfloat(p->spring.height.velocity, ==, velocity);
+    soak_wait_idle(p, PAGE_HOME);
+}
+
+static void test_soak(void)
+{
+    GdkDisplay *display = gdk_display_get_default();
+    /* The isolated runners use an explicitly named socket, never an inherited FD. */
+    const char *wayland = g_getenv("WAYLAND_DISPLAY");
+    if (g_strcmp0(wayland, "orbit-test") ||
+        g_strcmp0(wayland, g_getenv("ISLAND_TEST_DISPLAY")) || g_getenv("WAYLAND_SOCKET") ||
+        !GDK_IS_WAYLAND_DISPLAY(display) || g_strcmp0(wayland, gdk_display_get_name(display)) ||
+        !gtk_layer_is_supported()) {
+        g_test_skip("Requires the private orbit-test Wayland display with layer-shell");
+        return;
+    }
+
+    const guint cycles = 60;
+    for (int notch = 0; notch <= 1; ++notch) {
+        Preview p;
+        init_preview(&p, MOTION_DYNAMIC);
+        p.close_delay_ms = 30000;
+        p.scene.notch = notch;
+        p.scene.notification_center = TRUE;
+        p.scene.quick = &p.tools.view;
+        p.panel.year = 2026;
+        p.panel.month = 12;
+        p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+        apply_geometry(&p, p.target);
+
+        g_object_unref(p.area);
+        IslandCanvas *canvas = g_object_ref_sink(g_object_new(island_canvas_get_type(), NULL));
+        canvas->preview = &p;
+        p.area = p.tools.area = GTK_WIDGET(canvas);
+        p.window = GTK_WINDOW(gtk_window_new());
+        gtk_window_set_default_size(p.window, viewport_width(&p.scene), viewport_height(&p.scene));
+        gtk_layer_init_for_window(p.window);
+        gtk_layer_set_namespace(p.window, "orbit-interaction-soak");
+        gtk_layer_set_anchor(p.window, GTK_LAYER_SHELL_EDGE_TOP, TRUE);
+        gtk_window_set_child(p.window, p.area);
+        g_signal_connect(p.window, "realize", G_CALLBACK(realized), &p);
+        gtk_window_present(p.window);
+        const gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
+        while (!gtk_widget_get_mapped(p.area) && g_get_monotonic_time() < deadline)
+            soak_iterate();
+        g_assert_true(gtk_widget_get_mapped(p.area));
+        g_assert_nonnull(p.input_region);
+
+        const char *style = notch ? "notch" : "island";
+        g_test_message("%s: starting %u cycles", style, cycles);
+        IslandMediaSnapshot playback = {.has_player = TRUE};
+        media_notice(&p, playback);
+        p.had_player = TRUE;
+        for (guint cycle = 0; cycle < cycles; ++cycle) {
+            open_compact(&p);
+            g_assert_true(p.expanded);
+            soak_wait_idle(&p, PAGE_HOME);
+            soak_reverse_calendar(&p);
+
+            show_page(&p, PAGE_SHELF);
+            soak_wait_idle(&p, PAGE_SHELF);
+            show_page(&p, PAGE_CALENDAR);
+            soak_wait_idle(&p, PAGE_CALENDAR);
+            dispatch_press(p.scene.x + p.scene.width - (notch ? 48 : 34), 64, &p);
+            g_assert_cmpint(p.panel.slide_direction, ==, 1);
+            g_assert_cmpuint(p.panel.previous_year, ==, 2026);
+            g_assert_cmpuint(p.panel.previous_month, ==, 12);
+            soak_wait_idle(&p, PAGE_CALENDAR);
+            g_assert_cmpfloat(p.panel.slide_progress, ==, 1);
+            p.panel.year = 2026;
+            p.panel.month = 12;
+
+            show_page(&p, PAGE_NOTIFICATIONS);
+            soak_wait_idle(&p, PAGE_NOTIFICATIONS);
+            show_page(&p, PAGE_QUICK);
+            soak_wait_idle(&p, PAGE_QUICK);
+            show_page(&p, PAGE_HOME);
+            soak_wait_idle(&p, PAGE_HOME);
+            g_assert_true(key_pressed(NULL, GDK_KEY_Escape, 0, 0, &p));
+            g_assert_false(p.expanded);
+            soak_wait_idle(&p, PAGE_HOME);
+            g_assert_cmpfloat(p.scene.expansion, ==, 0);
+            g_assert_false(cairo_region_is_empty(p.input_region));
+            cairo_region_t *normal_input = cairo_region_reference(p.input_region);
+
+            const IslandFocus focus = cycle % 2 ? ISLAND_FOCUS_GAME : ISLAND_FOCUS_FULLSCREEN;
+            apply_focus(&p, focus);
+            g_assert_cmpint(p.focus, ==, focus);
+            g_assert_true(cairo_region_is_empty(p.input_region));
+            for (guint i = 0; i < 1000; ++i) {
+                playback.playing = !playback.playing;
+                media_notice(&p, playback);
+                g_assert_cmpuint(p.events.count, ==, 0);
+                g_assert_false(notice_active(&p));
+            }
+            g_assert_cmpint(p.last_playback_at, ==, 0);
+            g_assert_null(p.notice_window);
+            apply_focus(&p, ISLAND_FOCUS_NORMAL);
+            g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_NORMAL);
+            g_assert_true(cairo_region_equal(normal_input, p.input_region));
+            cairo_region_destroy(normal_input);
+            soak_wait_idle(&p, PAGE_HOME);
+        }
+        g_test_message("%s: completed %u cycles", style, cycles);
+        gtk_window_destroy(p.window);
+        cairo_region_destroy(p.input_region);
+        clear_preview(&p);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    g_test_init(&argc, &argv, NULL);
+    gdk_set_allowed_backends("wayland");
+    gtk_init();
+    g_test_add_func("/interaction/quick-tools", test_quick_tools);
+    g_test_add_func("/interaction/camera-controls", test_camera_controls);
+    g_test_add_func("/interaction/dynamic-hover", test_dynamic_hover);
+    g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
+    g_test_add_func("/interaction/closing", test_closing);
+    g_test_add_func("/interaction/drag", test_drag);
+    g_test_add_func("/interaction/escape", test_escape);
+    g_test_add_func("/interaction/other-modes", test_other_modes);
+    g_test_add_func("/interaction/compact-scroll", test_compact_scroll);
+    g_test_add_func("/interaction/hover-options", test_hover_options);
+    g_test_add_func("/interaction/volume-options", test_volume_options);
+    g_test_add_func("/interaction/panel-navigation", test_panel_navigation);
+    g_test_add_func("/interaction/calendar-selection", test_calendar_selection);
+    g_test_add_func("/interaction/calendar-height", test_calendar_height);
+    g_test_add_func("/interaction/app-notifications", test_app_notifications);
+    g_test_add_func("/interaction/extended-osd", test_extended_osd);
+    g_test_add_func("/interaction/notification-center", test_notification_center);
+    g_test_add_func("/interaction/control-center", test_control_center);
+    g_test_add_func("/interaction/expanded-clock", test_expanded_clock);
+    g_test_add_func("/interaction/calendar-events", test_calendar_events);
+    g_test_add_func("/interaction/file-transfer", test_file_transfer);
+    g_test_add_func("/interaction/shelf-edge", test_shelf_edge);
+    g_test_add_func("/interaction/shelf-text", test_shelf_text);
+    g_test_add_func("/interaction/shelf-import", test_shelf_import);
+    g_test_add_func("/interaction/shelf-multiple", test_shelf_multiple);
+    g_test_add_func("/interaction/shelf-previews", test_shelf_previews);
+    g_test_add_func("/interaction/shelf-restart", test_shelf_restart);
+    g_test_add_func("/interaction/notch-pages", test_notch_pages);
+    g_test_add_func("/interaction/system-notices", test_system_notices);
+    g_test_add_func("/interaction/notice-burst", test_notice_burst);
+    g_test_add_func("/interaction/output-policy", test_output_policy);
+    g_test_add_func("/interaction/auto-hide", test_auto_hide);
+    g_test_add_func("/interaction/privacy-reconnect", test_privacy_reconnect);
+    g_test_add_func("/interaction/media-invalidation", test_media_invalidation);
+    g_test_add_func("/interaction/paint-bounds", test_paint_bounds);
+    if (g_getenv("ISLAND_TEST_TWO_OUTPUTS"))
+        g_test_add_func("/interaction/output-handoff", test_output_handoff);
+    g_test_add_func("/interaction/capture-notices", test_capture_notices);
+    g_test_add_func("/interaction/camera-leave", test_camera_leave);
+    g_test_add_func("/interaction/input-notices", test_input_notices);
+    g_test_add_func("/interaction/fullscreen-alerts", test_fullscreen_alerts);
+    g_test_add_func("/interaction/cover-transition", test_cover_transition);
+    g_test_add_func("/interaction/source-list", test_source_list);
+    g_test_add_func("/interaction/time-tools", test_time_tools);
+    g_test_add_func("/interaction/context-timer", test_context_timer);
+    g_test_add_func("/interaction/context-hidden-timer", test_context_hidden_timer);
+    g_test_add_func("/interaction/context-app-banner", test_context_app_banner);
+    g_test_add_func("/interaction/context-hud", test_context_hud);
+    g_test_add_func("/interaction/resume-pages", test_resume_pages);
+    g_test_add_func("/interaction/resume-fallback", test_resume_fallback);
+    g_test_add_func("/interaction/offline-holidays", test_offline_holidays);
+    g_test_add_func("/interaction/brightness-control", test_brightness_control);
+    g_test_add_func("/interaction/auto-sliders", test_auto_sliders);
+    g_test_add_func("/interaction/ui-scale", test_ui_scale);
+    g_test_add_func("/interaction/button-hover", test_button_hover);
+    g_test_add_func("/interaction/low-battery", test_low_battery_notices);
+    g_test_add_func("/interaction/swipe-direction", test_swipe_direction);
+    g_test_add_func("/interaction/page-order", test_page_order);
+    g_test_add_func("/interaction/page-transition", test_page_transition);
+    if (g_strcmp0(g_getenv("ISLAND_TEST_SOAK"), "1") == 0)
+        g_test_add_func("/interaction/soak", test_soak);
+    return g_test_run();
+}

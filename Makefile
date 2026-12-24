@@ -1,0 +1,213 @@
+PKGS := gtk4-layer-shell-0 gtk4 wayland-client gio-2.0 gio-unix-2.0 pangocairo cairo \
+	libpulse-mainloop-glib libpulse fftw3f gdk-pixbuf-2.0 libpipewire-0.3 json-glib-1.0
+AUDIO_TEST_PKGS := glib-2.0 libpulse libpulse-mainloop-glib fftw3f
+WARNINGS := -std=c17 -Wall -Wextra -Wpedantic
+SOURCES := src/main.c src/island_tools.c src/island_controls.c src/island_camera.c src/island_privacy.c \
+	src/island_events.c src/island_fcitx.c src/island_pointer.c \
+	src/island_visibility.c src/island_focus.c \
+	src/island_history.c src/island_view.c src/island_media.c src/island_audio.c \
+	src/island_spectrum.c src/island_theme.c src/island_artwork.c src/island_session.c \
+	src/island_motion.c src/island_power.c src/island_panel.c src/island_shelf_store.c \
+	src/island_sensors.c src/island_radio.c src/island_lyrics.c src/island_sources.c \
+	src/island_timer.c src/island_agenda.c src/island_holidays.c src/island_inbox.c src/island_notifications.c src/island_native.c
+HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island_camera.h src/island_quick.h src/island_privacy.h \
+	src/island_events.h src/island_fcitx.h src/island_pointer.h \
+	src/island_visibility.h src/island_focus.h \
+	src/island_history.h src/island_view.h src/island_media.h src/island_audio.h src/island_spectrum.h \
+	src/island_theme.h src/island_artwork.h src/island_session.h src/island_motion.h \
+	src/island_power.h src/island_panel.h src/island_sensors.h src/island_radio.h src/island_lyrics.h \
+	src/island_sources.h src/island_timer.h src/island_agenda.h src/island_holidays.h \
+	src/island_inbox.h src/island_notifications.h src/island_native.h src/island_shelf_store.h
+
+.PHONY: all clean test-binaries
+all: build/orbit build/orbit-tabs build/orbit-agenda
+
+test-binaries: $(subst _,-,$(patsubst tests/%.c,build/%,$(wildcard tests/test_*.c)))
+
+build/orbit-agenda: src/orbit_agenda.py
+	install -Dm644 -- "$<" "$@"
+
+build/test-controls: tests/test_controls.c src/island_controls.c src/island_controls.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_controls.c src/island_controls.c $$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-camera: tests/test_camera.c src/island_camera.c src/island_camera.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0 cairo) \
+		$(LDFLAGS) -o "$@" tests/test_camera.c src/island_camera.c $$(pkg-config --libs gio-2.0 cairo) $(LDLIBS)
+
+build/test-history: tests/test_history.c src/island_history.c src/island_history.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gtk4) \
+		$(LDFLAGS) -o "$@" tests/test_history.c src/island_history.c $$(pkg-config --libs gtk4) $(LDLIBS)
+
+build/test-privacy: tests/test_privacy.c src/island_privacy.c src/island_privacy.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0 libpipewire-0.3) \
+		$(LDFLAGS) -o "$@" tests/test_privacy.c src/island_privacy.c $$(pkg-config --libs glib-2.0 libpipewire-0.3) $(LDLIBS)
+
+build/test-native: tests/test_native.c src/island_native.c src/island_native.h src/island_inbox.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_native.c src/island_native.c $$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-notifications: tests/test_notifications.c src/island_notifications.c src/island_notifications.h src/island_inbox.c src/island_inbox.h src/island_native.c src/island_native.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-unix-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_notifications.c src/island_notifications.c src/island_inbox.c src/island_native.c \
+		$$(pkg-config --libs gio-unix-2.0) $(LDLIBS)
+
+build/test-shelf-store: tests/test_shelf_store.c src/island_shelf_store.c src/island_shelf_store.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_shelf_store.c src/island_shelf_store.c \
+		$$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-inbox: tests/test_inbox.c src/island_inbox.c src/island_inbox.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_inbox.c src/island_inbox.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
+
+build/test-timer: tests/test_timer.c src/island_timer.c src/island_timer.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_timer.c src/island_timer.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
+
+build/test-holidays: tests/test_holidays.c src/island_holidays.c src/island_holidays.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_holidays.c src/island_holidays.c $$(pkg-config --libs glib-2.0) -lm $(LDLIBS)
+
+build/test-agenda: tests/test_agenda.c src/island_agenda.c src/island_holidays.c $(HEADERS) Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags pangocairo gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_agenda.c src/island_holidays.c $$(pkg-config --libs pangocairo gio-2.0) -lm $(LDLIBS)
+
+build/orbit-tabs: src/orbit_tabs.c Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags atspi-2 gio-2.0) \
+		$(LDFLAGS) -o "$@" src/orbit_tabs.c $$(pkg-config --libs atspi-2 gio-2.0) $(LDLIBS)
+
+build/orbit: $(SOURCES) $(HEADERS) Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) $$(pkg-config --cflags $(PKGS)) \
+		$(LDFLAGS) -o "$@" $(SOURCES) \
+		$$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
+
+build/test-lyrics: tests/test_lyrics.c src/island_lyrics.c src/island_lyrics.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_lyrics.c src/island_lyrics.c \
+		$$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-media: tests/test_media.c src/island_media.c src/island_media.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_media.c src/island_media.c \
+		$$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-artwork: tests/test_artwork.c src/island_artwork.c src/island_artwork.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0 gdk-pixbuf-2.0 cairo) \
+		$(LDFLAGS) -o "$@" tests/test_artwork.c src/island_artwork.c \
+		$$(pkg-config --libs gio-2.0 gdk-pixbuf-2.0 cairo) $(LDLIBS)
+
+build/test-audio: tests/test_audio.c src/island_audio.c src/island_audio.h \
+		src/island_spectrum.c src/island_spectrum.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags $(AUDIO_TEST_PKGS)) \
+		$(LDFLAGS) -o "$@" tests/test_audio.c src/island_audio.c src/island_spectrum.c \
+		$$(pkg-config --libs $(AUDIO_TEST_PKGS)) -lm $(LDLIBS)
+
+build/test-spectrum: tests/test_spectrum.c src/island_spectrum.c src/island_spectrum.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags fftw3f) \
+		$(LDFLAGS) -o "$@" tests/test_spectrum.c src/island_spectrum.c \
+		$$(pkg-config --libs fftw3f) -lm $(LDLIBS)
+
+build/test-theme: tests/test_theme.c src/island_theme.c src/island_theme.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_theme.c src/island_theme.c \
+		$$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-session: tests/test_session.c src/island_session.c src/island_session.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_session.c src/island_session.c \
+		$$(pkg-config --libs glib-2.0) $(LDLIBS)
+
+build/test-motion: tests/test_motion.c src/island_motion.c src/island_motion.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc \
+		$(LDFLAGS) -o "$@" tests/test_motion.c src/island_motion.c -lm $(LDLIBS)
+
+build/test-power: tests/test_power.c src/island_power.c src/island_power.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_power.c src/island_power.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
+
+build/test-sensors: tests/test_sensors.c src/island_sensors.c src/island_sensors.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_sensors.c src/island_sensors.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
+
+build/test-fcitx: tests/test_fcitx.c src/island_fcitx.c src/island_fcitx.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_fcitx.c src/island_fcitx.c $$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-focus: tests/test_focus.c src/island_focus.c src/island_focus.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags json-glib-1.0) \
+		$(LDFLAGS) -o "$@" $< src/island_focus.c $$(pkg-config --libs json-glib-1.0) $(LDLIBS)
+
+build/test-visibility: tests/test_visibility.c src/island_visibility.c src/island_visibility.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-unix-2.0) \
+		$(LDFLAGS) -o "$@" $< src/island_visibility.c $$(pkg-config --libs gio-unix-2.0) $(LDLIBS)
+
+build/test-pointer: tests/test_pointer.c src/island_pointer.c src/island_pointer.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-unix-2.0) \
+		$(LDFLAGS) -o "$@" $< src/island_pointer.c $$(pkg-config --libs gio-unix-2.0) $(LDLIBS)
+
+build/test-events: tests/test_events.c src/island_events.c src/island_events.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_events.c src/island_events.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
+
+build/test-radio: tests/test_radio.c src/island_radio.c src/island_radio.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_radio.c src/island_radio.c $$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-panel: tests/test_panel.c src/island_panel.c src/island_panel.h src/island_font.h src/island_holidays.c src/island_holidays.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags pangocairo gio-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_panel.c src/island_panel.c src/island_holidays.c \
+		$$(pkg-config --libs pangocairo gio-2.0) -lm $(LDLIBS)
+
+build/test-shape build/test-font: build/test-%: tests/test_%.c src/island_view.c src/island_panel.c src/island_holidays.c $(HEADERS) Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags pangocairo gio-2.0) \
+		$(LDFLAGS) -o "$@" $< src/island_view.c src/island_panel.c src/island_holidays.c \
+		$$(pkg-config --libs pangocairo gio-2.0) -lm $(LDLIBS)
+
+build/test-interaction: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags $(PKGS)) \
+		$(LDFLAGS) -o "$@" tests/test_interaction.c $(filter-out src/main.c,$(SOURCES)) \
+		$$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
+
+clean:
+	rm -f -- build/test-history build/test-camera build/test-controls
+	rm -f -- build/test-inbox build/test-notifications build/test-native build/test-shelf-store build/test-privacy
+	rm -f -- build/test-timer build/test-agenda build/test-holidays build/orbit-agenda
+	rm -f -- build/orbit build/test-media build/test-artwork build/test-lyrics \
+		build/test-audio build/test-spectrum build/test-theme build/test-session \
+		build/test-motion build/test-shape build/test-font build/test-interaction build/test-panel build/test-power \
+		build/test-sensors build/test-radio build/test-events build/test-fcitx build/test-pointer \
+		build/test-focus build/test-visibility
+	rm -f -- build/orbit-tabs

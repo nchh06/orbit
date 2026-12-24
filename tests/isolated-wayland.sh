@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# KWin needs one DRM render node, not input, capture or display-control devices.
+set -euo pipefail
+case ${1:-} in
+    ui|native|regression) ;;
+    *) echo "Usage: bash tests/isolated-wayland.sh ui|native|regression" >&2; exit 2 ;;
+esac
+ulimit -c 0
+render=
+for node in /dev/dri/renderD*; do
+    [[ -c $node && -r $node && -w $node ]] || continue
+    render=${render:-$node}
+    boot=/sys/class/drm/${node##*/}/device/boot_vga
+    if [[ -r $boot && $(<"$boot") == 1 ]]; then render=$node; break; fi
+done
+[[ -n $render ]] || { echo "KWin requires a usable DRM render node" >&2; exit 1; }
+native_masks=()
+if [[ $1 == native && -e /usr/bin/noctalia ]]; then
+    # /usr is shared read-only; mask the real CLI even for absolute invocations.
+    noctalia_path=$(readlink -f -- /usr/bin/noctalia)
+    if [[ $noctalia_path == /usr/* ]]; then
+        native_masks=(--ro-bind /dev/null "$noctalia_path")
+    fi
+fi
+exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
+    ISLAND_TEST_SOAK=1 ORBIT_SOAK_ROUNDS="${ORBIT_SOAK_ROUNDS:-30}" \
+    GSK_RENDERER=cairo GIO_USE_VFS=local GDK_DEBUG=no-portals GTK_A11Y=none GDK_BACKEND=wayland \
+    timeout 600s bwrap --die-with-parent --unshare-net --unshare-pid --unshare-ipc --unshare-uts \
+    --ro-bind /usr /usr --symlink usr/lib /lib --symlink usr/lib /lib64 --symlink usr/bin /bin \
+    --ro-bind /etc/fonts /etc/fonts --ro-bind /etc/xdg /etc/xdg --ro-bind /etc/passwd /etc/passwd \
+    --ro-bind /etc/group /etc/group --ro-bind /etc/machine-id /etc/machine-id \
+    --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
+    --dev-bind "$render" "$render" --ro-bind /sys /sys \
+    --perms 0700 --dir /tmp/r --perms 0700 --dir /tmp/home \
+    --ro-bind "$PWD/build" /build --ro-bind "$PWD/tests" /tests --chdir /tmp \
+    "${native_masks[@]}" \
+    dbus-run-session -- bash -eu -o pipefail -c '
+    umask 077
+    kwin_wayland --virtual --width 1536 --height 960 --scale 1.25 --socket orbit-test \
+        --no-lockscreen --no-global-shortcuts --no-kactivities >/tmp/kwin.log 2>&1 &
+    compositor=$!
+    for i in {1..100}; do
+        [[ -S /tmp/r/orbit-test ]] && break
+        kill -0 "$compositor" || { cat /tmp/kwin.log; exit 1; }
+        sleep .05
+    done
+    test -S /tmp/r/orbit-test
+    export WAYLAND_DISPLAY=orbit-test ISLAND_TEST_DISPLAY=orbit-test
+    if [[ $1 == native ]]; then
+        export XDG_CURRENT_DESKTOP=Hyprland
+        python3 -B /tests/soak_native.py
+    elif [[ $1 == ui ]]; then
+        G_DEBUG=fatal-warnings /build/test-interaction -p /interaction/soak | tee /tmp/ui.log
+        grep -qx "ok 1 /interaction/soak" /tmp/ui.log
+    else
+        unset ISLAND_TEST_SOAK
+        export G_DEBUG=fatal-warnings
+        /build/test-history
+        /build/test-interaction
+        for style in notch island; do
+            for motion in dynamic smooth quick off; do
+                /build/orbit --smoke --demo-media --style "$style" --motion "$motion" \
+                    --offset-y 0 --reserve-space
+                /build/orbit --smoke --demo-media --style "$style" --motion "$motion"
+            done
+        done
+    fi
+' bash "$1"
