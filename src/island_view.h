@@ -100,7 +100,7 @@ typedef struct {
     const char *agenda_status, *agenda_next, *agenda_lines[3];
     const char *agenda_heading;
     gboolean agenda_holidays;
-    gboolean notification_center, control_center;
+    gboolean notification_center;
     const IslandNoticeRow *notices; /* Only the visible rows; NULL title and body hide content. */
     int notice_count, notice_offset, notice_unread; /* Total, first visible index, total unread. */
     const IslandQuick *quick; /* NULL hides the Quick Tools shortcut. */
@@ -134,12 +134,10 @@ int island_view_time_hit(const IslandScene *s, double x, double y);
 int island_view_notice_hit(const IslandScene *s, double x, double y);
 gboolean island_view_banner_close_hit(const IslandScene *s, double x, double y);
 /* Expanded Home buttons at surface coordinates. */
-gboolean island_view_control_hit(const IslandScene *s, double x, double y);
 gboolean island_view_shelf_hit(const IslandScene *s, double x, double y);
 gboolean island_view_quick_hit(const IslandScene *s, double x, double y);
 /* Surface coordinates: action index in IslandQuick.enabled, or -1. */
 int island_view_quick_action(const IslandScene *s, double x, double y);
-gboolean island_view_settings_hit(const IslandScene *s, double x, double y);
 gboolean island_view_nav_hit(const IslandScene *s, double x, double y, IslandPage *page);
 /* Zero-based position in the configured order, including disabled pages. */
 IslandPage island_view_page_at(const IslandScene *s, guint position);

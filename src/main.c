@@ -97,7 +97,6 @@ typedef struct {
     gint64 month_started;
     gboolean no_timer_progress, no_timer_alerts;
     gboolean no_resume_page, no_context_open;
-    gboolean no_collapse_control;
     IslandPage resume_page, default_page;
     gboolean resume_saved, resume_time, resume_sources;
     int recent_timer;
@@ -2888,16 +2887,6 @@ static void shelf_click(Preview *p, double x, double y)
     shelf_next_preview(p);
 }
 
-static gboolean noctalia_message(const char *command, const char *target)
-{
-    g_autoptr(GError) error = NULL;
-    g_autoptr(GSubprocess) process = g_subprocess_new(
-        G_SUBPROCESS_FLAGS_STDOUT_SILENCE, &error, "noctalia", "msg", command, target, NULL);
-    if (!process)
-        g_warning("Cannot run Noctalia %s: %s", command, error->message);
-    return process != NULL;
-}
-
 static void dispatch_press(double x, double y, Preview *p)
 {
     if (p->smoke || !island_view_contains(&p->scene, x, y))
@@ -2927,11 +2916,6 @@ static void dispatch_press(double x, double y, Preview *p)
     const IslandScene scene = scene_now(p);
     if (p->expanded && island_view_quick_hit(&scene, x, y)) {
         show_page(p, PAGE_QUICK);
-        return;
-    }
-    if (p->expanded && island_view_control_hit(&scene, x, y)) {
-        if (noctalia_message("panel-toggle", "control-center") && !p->no_collapse_control)
-            set_expanded(p, FALSE);
         return;
     }
     if (center_click(p, &scene, x, y))
@@ -2975,10 +2959,6 @@ static void dispatch_press(double x, double y, Preview *p)
     const double local = x - p->scene.x;
     if ((p->scene.notch || p->scene.page == PAGE_QUICK) && p->expanded && p->scene.expansion >= .85) {
         IslandPage page;
-        if (island_view_settings_hit(&scene, x, y)) {
-            noctalia_message("settings-open-plugin", "hoang/orbit");
-            return;
-        }
         if (island_view_nav_hit(&scene, x, y, &page)) {
             show_page(p, page);
             return;
@@ -3635,7 +3615,6 @@ int main(int argc, char **argv)
     gboolean no_layout = FALSE, no_profile = FALSE, no_fcitx = FALSE;
     p.banner_seconds = 4;
     gboolean no_center = FALSE;
-    gboolean no_control_center = FALSE;
     gboolean no_auto_sliders = FALSE;
     g_autofree char *allow_apps = NULL, *block_apps = NULL;
     gboolean no_time_tools = FALSE;
@@ -3675,9 +3654,7 @@ int main(int argc, char **argv)
         { "no-banner-close", 0, 0, G_OPTION_ARG_NONE, &no_banner_close, "Hide the banner close button", NULL },
         { "no-app-fallback", 0, 0, G_OPTION_ARG_NONE, &no_app_fallback, "Only invoke native notification actions", NULL },
         { "no-notification-center", 0, 0, G_OPTION_ARG_NONE, &no_center, "Disable in-memory notification center", NULL },
-        { "no-control-center", 0, 0, G_OPTION_ARG_NONE, &no_control_center, "Hide the Noctalia Control Center button", NULL },
         { "no-expanded-clock", 0, 0, G_OPTION_ARG_NONE, &p.no_expanded_clock, "Hide the centered time in expanded headers", NULL },
-        { "no-collapse-control", 0, 0, G_OPTION_ARG_NONE, &p.no_collapse_control, "Keep Orbit expanded when toggling Control Center", NULL },
         { "app-dnd", 0, 0, G_OPTION_ARG_NONE, &app_dnd, "Start with Orbit app banners and sounds muted", NULL },
         { "hide-app-content", 0, 0, G_OPTION_ARG_NONE, &hide_content, "Hide titles and bodies", NULL },
         { "allow-apps", 0, 0, G_OPTION_ARG_STRING, &allow_apps, "Allowed app names or desktop IDs", "CSV" },
@@ -3973,7 +3950,6 @@ int main(int argc, char **argv)
     }
     p.scene.dynamic_motion = p.motion == MOTION_DYNAMIC;
     p.scene.auto_sliders = !no_auto_sliders;
-    p.scene.control_center = !no_control_center;
     if (style && !g_str_equal(style, "island") && !g_str_equal(style, "notch")) {
         g_printerr("--style must be island or notch.\n");
         return 2;

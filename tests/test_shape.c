@@ -241,7 +241,7 @@ static void check_system_notice(void)
             CHECK(island_view_contains(&s, clicks[j], cy));
             CHECK(island_view_hit(&s, clicks[j], cy, NULL) == ISLAND_HIT_BODY);
             CHECK(!island_view_nav_hit(&s, clicks[j], cy, NULL));
-            CHECK(!island_view_settings_hit(&s, clicks[j], cy));
+            CHECK(!island_view_button_at(&s, clicks[j], cy, NULL));
         }
         cairo_surface_t *zero = render_scene(&s);
         s.brightness_percent = 45;
@@ -409,8 +409,7 @@ static void check_notch_content(void)
     CHECK(island_view_nav_hit(&s, s.x + 550, s.y + 85, &page) && page == PAGE_CALENDAR);
     CHECK(!island_view_nav_hit(&s, s.x + 419, s.y + 85, NULL));
     CHECK(!island_view_nav_hit(&s, s.x + 550, s.y + 21, NULL));
-    CHECK(island_view_settings_hit(&s, s.x + 644, s.y + 21));
-    CHECK(!island_view_settings_hit(&s, s.x + 644, s.y + 42));
+    CHECK(!island_view_button_at(&s, s.x + 644, s.y + 21, NULL));
     s.no_file_shelf = TRUE;
     CHECK(!island_view_nav_hit(&s, s.x + 66, s.y + 21, NULL));
     s.no_calendar = TRUE;
@@ -432,8 +431,8 @@ static void check_notch_content(void)
     s.player_icon = NULL;
     s.battery_percent = 65;
     s.on_ac = TRUE;
-    CHECK(island_view_settings_hit(&s, s.x + 574, s.y + 21));
-    CHECK(!island_view_settings_hit(&s, s.x + 644, s.y + 21));
+    CHECK(!island_view_button_at(&s, s.x + 574, s.y + 21, NULL));
+    CHECK(!island_view_button_at(&s, s.x + 644, s.y + 21, NULL));
     cairo_surface_t *charging = render_scene(&s);
     CHECK(region_changes(settled, charging, s.x + 622, s.y + 8, s.x + 660, s.y + 32) > 30);
     CHECK(region_changes(settled, charging, s.x, s.y + 40, s.x + 680, s.y + 208) == 0);
@@ -572,7 +571,7 @@ static void check_brightness_controls(void)
         CHECK(island_view_brightness_fraction(&s, end + 100) == 1);
         CHECK(island_view_hit(&s, mid, y + 15, NULL) != ISLAND_HIT_BRIGHTNESS);
         CHECK(!island_view_nav_hit(&s, sun, y, NULL));
-        CHECK(!island_view_settings_hit(&s, label, y));
+        CHECK(!island_view_button_at(&s, label, y, NULL));
 
         const double volume = s.x + cases[i].volume + offset;
         const double audio_y = s.y + cases[i].audio_y;
@@ -634,7 +633,7 @@ static void check_auto_sliders(void)
                 CHECK(vx - bx == 34);
                 CHECK(island_view_notice_hit(&s, s.x + 92, vy) == 1);
                 CHECK(island_view_slider_hover(&s, s.x + 92, vy) == 0);
-                CHECK(island_view_settings_hit(&s, vx + 68, vy));
+                CHECK(!island_view_button_at(&s, vx + 68, vy, NULL));
                 CHECK(island_view_hit(&s, vx + 34, vy, NULL) == ISLAND_HIT_INPUT_MUTE);
             } else {
                 CHECK(island_view_hit(&s, vx + 34, vy, NULL) == ISLAND_HIT_INPUT_MUTE);
@@ -800,7 +799,7 @@ static void check_button_highlight(void)
         CHECK(island_view_button_at(&s, s.x + (notch ? 550 : 30), s.y + (notch ? 85 : 80),
                                     NULL)); /* Week preview or artwork. */
         if (notch)
-            CHECK(island_view_button_at(&s, s.x + 644, header, NULL));
+            CHECK(!island_view_button_at(&s, s.x + 644, header, NULL)); /* No Settings target. */
         else
             CHECK(!island_view_button_at(&s, s.x + s.width - 25, header, NULL)); /* No calendar glyph. */
 
@@ -1035,7 +1034,6 @@ static void check_source_list(void)
               ISLAND_HIT_BODY);
         CHECK(!island_view_nav_hit(&s, s.x + 40, s.y + 21, NULL));
         CHECK(!island_view_nav_hit(&s, s.x + 520, row1, NULL));
-        CHECK(!island_view_settings_hit(&s, s.x + s.width - 36, s.y + 21));
         cairo_surface_t *list = render_scene(&s);
         CHECK(region_changes(home, list, body_x, top, right, row3) > 300);
         cairo_surface_destroy(home);
@@ -1119,7 +1117,6 @@ static void check_time_controls(void)
                 for (int x = trigger_x - 16; x <= trigger_x + 16; ++x) {
                     if (island_view_time_hit(&s, x, y) != 0)
                         continue;
-                    CHECK(!island_view_settings_hit(&s, x, y));
                     CHECK(!island_view_nav_hit(&s, x, y, NULL));
                     CHECK(island_view_hit(&s, x, y, NULL) == ISLAND_HIT_BODY);
                     if (!notch)
@@ -2004,7 +2001,7 @@ static void check_expanded_clock(void)
                 .date_time = "Thứ Tư 23/12", .accent = 0x86dcc3,
                 .show_battery = TRUE, .on_ac = TRUE, .battery_percent = 94,
                 .time_tools = TRUE, .agenda_enabled = TRUE, .timer_seconds = 300,
-                .notification_center = TRUE, .control_center = TRUE, .notices = notices,
+                .notification_center = TRUE, .quick = &(IslandQuick){.enabled = {TRUE}}, .notices = notices,
                 .notice_count = G_N_ELEMENTS(notices), .notice_unread = 1,
                 .sources = sources, .source_count = G_N_ELEMENTS(sources), .tab_sources = TRUE,
                 .sources_open = cases[i].sources, .time_open = cases[i].time,
@@ -2072,7 +2069,7 @@ static void check_expanded_notice(void)
             .radius = 28, .expansion = 1, .round_top = !notch, .notch = notch,
             .date_time = "Thứ Tư 23/12 · 16:48", .expanded_clock = "16:48",
             .quick = &quick, .panel = &panel, .notification_center = TRUE,
-            .control_center = TRUE, .time_tools = TRUE,
+            .time_tools = TRUE,
             .notices = &row, .notice_count = 1, .notice_unread = 1,
             .audio = {.has_output = TRUE, .has_input = TRUE, .output_volume = .68},
             .has_brightness = TRUE, .screen_percent = 72,
@@ -2325,12 +2322,11 @@ static void check_quick_tools(void)
         CHECK(island_view_quick_action(&s, cam_x, cy) == 4);
         CHECK(island_view_button_at(&s, cam_x, cy, &b) && b.width >= 30 && b.height >= 28);
         CHECK(!island_view_nav_hit(&s, cam_x, cy, NULL));
-        CHECK(!island_view_settings_hit(&s, cam_x, cy));
         CHECK(island_view_nav_hit(&s, s.x + 40, cy, &page) && page == PAGE_HOME);
         CHECK(!island_view_button_at(&s, cx, cy, NULL));
         if (notch) {
             CHECK(island_view_nav_hit(&s, s.x + 66, cy, &page) && page == PAGE_SHELF);
-            CHECK(island_view_settings_hit(&s, s.x + s.width - 106, cy));
+            CHECK(!island_view_button_at(&s, s.x + s.width - 106, cy, NULL));
             CHECK(!island_view_button_at(&s, s.x + s.width - 49, cy, NULL));
             s.page_progress = .5;
             CHECK(island_view_quick_action(&s, cam_x, cy) == -1);
@@ -2494,6 +2490,7 @@ static void check_quick_tools(void)
 static void check_home_shortcuts(void)
 {
     IslandPanel panel = {0};
+    const IslandQuick tools = {.enabled = {TRUE}};
     const char *date = "Thứ Tư 23/12 · 16:48";
     for (int notch = 0; notch <= 1; ++notch) {
         IslandScene s = {
@@ -2516,7 +2513,7 @@ static void check_home_shortcuts(void)
             s.time_tools = (mask & 1) != 0;
             s.no_file_shelf = (mask & 2) == 0;
             s.notification_center = (mask & 4) != 0;
-            s.control_center = (mask & 8) != 0;
+            s.quick = (mask & 8) ? &tools : NULL;
             int x = s.x + cx0 + (notch ? step : 0);
             gboolean started = notch;
             for (int i = 0; i < 4; ++i) {
@@ -2529,25 +2526,25 @@ static void check_home_shortcuts(void)
                 CHECK((island_view_time_hit(&s, x, y) == 0) == (i == 0));
                 CHECK(island_view_shelf_hit(&s, x, y) == (i == 1));
                 CHECK((island_view_notice_hit(&s, x, y) == 1) == (i == 2));
-                CHECK(island_view_control_hit(&s, x, y) == (i == 3));
+                CHECK(island_view_quick_hit(&s, x, y) == (i == 3));
                 CHECK(island_view_hit(&s, x, y, NULL) == ISLAND_HIT_BODY);
                 cairo_rectangle_t b;
                 CHECK(island_view_button_at(&s, x, y, &b));
                 CHECK(b.x + b.width / 2 == x - s.x && b.y + b.height / 2 == y - s.y);
                 x += step;
             }
-            CHECK(!island_view_control_hit(&s, x, y));
+            CHECK(!island_view_quick_hit(&s, x, y));
         }
 
-        const int bell = s.x + cx0 + (notch ? 3 : 2) * step, control = bell + step;
+        const int bell = s.x + cx0 + (notch ? 3 : 2) * step, quick = bell + step;
         s.auto_sliders = TRUE; /* Test shortcut ink independently of fixed rail reflow. */
-        s.control_center = FALSE;
-        CHECK(!island_view_button_at(&s, control, y, NULL));
+        s.quick = NULL;
+        CHECK(!island_view_button_at(&s, quick, y, NULL));
         cairo_surface_t *disabled = render_scene(&s);
-        s.control_center = TRUE;
+        s.quick = &tools;
         cairo_surface_t *plain = render_scene(&s);
-        CHECK(region_changes(disabled, plain, control - 10, y - 10, control + 10, y + 10) > 45);
-        CHECK(region_changes(disabled, plain, 0, 0, control - 12, s.y + s.height) == 0);
+        CHECK(region_changes(disabled, plain, quick - 10, y - 10, quick + 10, y + 10) > 45);
+        CHECK(region_changes(disabled, plain, 0, 0, quick - 12, s.y + s.height) == 0);
 
         /* Neither an idle background pill nor a count shifts the bell ink. */
         for (int dy = -9; dy <= 9; ++dy)
@@ -2560,7 +2557,7 @@ static void check_home_shortcuts(void)
         CHECK(region_changes(plain, unread, bell + 13, 0, s.x + s.width, y - 2) == 0);
         CHECK(island_view_notice_hit(&s, bell + 11, y - 10) == 1);
 
-        for (int x = bell; x <= control; x += step) {
+        for (int x = bell; x <= quick; x += step) {
             CHECK(island_view_button_at(&s, x, y, &s.hover_button));
             cairo_surface_t *hover = render_scene(&s);
             s.button_press = 1;
@@ -2593,19 +2590,19 @@ static void check_home_shortcuts(void)
                 double vx, bx, sy;
                 CHECK(island_view_slider_icon(&s, 1, &vx, &sy));
                 CHECK(island_view_slider_icon(&s, 2, &bx, NULL));
-                CHECK(island_view_control_hit(&s, control, y));
+                CHECK(island_view_quick_hit(&s, quick, y));
                 s.slider_kind = 2;
-                CHECK(island_view_control_hit(&s, control, y));
+                CHECK(island_view_quick_hit(&s, quick, y));
                 s.slider_progress = 1;
-                CHECK(!island_view_control_hit(&s, control, y));
+                CHECK(!island_view_quick_hit(&s, quick, y));
                 CHECK(!island_view_notice_hit(&s, bell, y));
-                CHECK(!island_view_button_at(&s, control, y, NULL));
-                CHECK(island_view_slider_hover(&s, control, y + 13) == 0);
+                CHECK(!island_view_button_at(&s, quick, y, NULL));
+                CHECK(island_view_slider_hover(&s, quick, y + 13) == 0);
                 CHECK(island_view_hit(&s, s.x + bx - 48, s.y + sy, NULL) == ISLAND_HIT_BRIGHTNESS);
                 CHECK(island_view_hit(&s, s.x + vx, s.y + sy, NULL) == ISLAND_HIT_OUTPUT_MUTE);
                 s.slider_kind = 0;
                 s.slider_progress = 0;
-                CHECK(island_view_control_hit(&s, control, y));
+                CHECK(island_view_quick_hit(&s, quick, y));
                 CHECK(island_view_notice_hit(&s, bell, y) == 1);
             } else if (notch) {
                 CHECK(island_view_hit(&s, s.x + 204, y, NULL) == ISLAND_HIT_VOLUME);
@@ -2619,19 +2616,19 @@ static void check_home_shortcuts(void)
             }
         }
         s.page = PAGE_NOTIFICATIONS;
-        CHECK(!island_view_control_hit(&s, control, y));
+        CHECK(!island_view_quick_hit(&s, quick, y));
         s.page = PAGE_HOME;
         s.sources_open = TRUE;
-        CHECK(!island_view_control_hit(&s, control, y));
+        CHECK(!island_view_quick_hit(&s, quick, y));
         s.sources_open = FALSE;
         s.time_open = TRUE;
-        CHECK(!island_view_control_hit(&s, control, y));
+        CHECK(!island_view_quick_hit(&s, quick, y));
         s.time_open = FALSE;
         s.app_name = "Orbit";
-        CHECK(!island_view_control_hit(&s, control, y));
+        CHECK(!island_view_quick_hit(&s, quick, y));
         s.app_name = NULL;
         s.expansion = 0;
-        CHECK(!island_view_control_hit(&s, control, y));
+        CHECK(!island_view_quick_hit(&s, quick, y));
         cairo_surface_destroy(unread);
         cairo_surface_destroy(plain);
         cairo_surface_destroy(disabled);
@@ -2730,7 +2727,7 @@ static void check_notification_center(void)
         CHECK(island_view_hit(&s, ox + bell_x, oy + 22, NULL) == ISLAND_HIT_BODY);
         CHECK(island_view_time_hit(&s, ox + (notch ? 65 : width - 165), oy + 22) == 0);
         if (notch) {
-            CHECK(island_view_settings_hit(&s, ox + width - 36, oy + 22));
+            CHECK(!island_view_button_at(&s, ox + width - 36, oy + 22, NULL));
             CHECK(island_view_hit(&s, ox + 465, oy + 21, NULL) == ISLAND_HIT_BRIGHTNESS);
             CHECK(island_view_hit(&s, ox + 518, oy + 21, NULL) == ISLAND_HIT_VOLUME);
             CHECK(island_view_hit(&s, ox + width - 104, oy + 21, NULL) == ISLAND_HIT_OUTPUT_MUTE);
@@ -2810,7 +2807,7 @@ static void check_notification_center(void)
     IslandScene narrow = {
         .width = 440, .height = 208, .radius = 24, .notch = TRUE, .expansion = 1,
         .no_calendar = TRUE, .show_battery = TRUE, .battery_percent = 70,
-        .notification_center = TRUE, .control_center = TRUE, .time_tools = TRUE,
+        .notification_center = TRUE, .quick = &(IslandQuick){.enabled = {TRUE}}, .time_tools = TRUE,
         .panel = &(IslandPanel){0}, .has_brightness = TRUE, .screen_percent = 64,
         .media = {.has_player = TRUE}, .audio = {.has_output = TRUE, .has_input = TRUE},
     };

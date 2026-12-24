@@ -126,7 +126,8 @@ static void check_notch_slider_clearance(void)
                      .no_calendar = TRUE, .auto_sliders = TRUE,
                      .audio = {.has_output = TRUE, .output_volume = .68, .has_input = TRUE},
                      .has_brightness = TRUE, .screen_percent = 72, .slider_progress = 1,
-                     .notification_center = TRUE, .control_center = TRUE, .time_tools = TRUE};
+                     .notification_center = TRUE, .quick = &(IslandQuick){.enabled = {TRUE}},
+                     .time_tools = TRUE};
     for (int slider = 1; slider <= 2; ++slider) {
         s.slider_kind = slider;
         s.expanded_clock = NULL;

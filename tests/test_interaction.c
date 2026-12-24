@@ -487,15 +487,17 @@ static void click_notice(Preview *p, int wanted)
     g_error("Missing notification control %d", wanted);
 }
 
-static double header_button_x(const IslandScene *s, gboolean control)
+static double header_button_x(const IslandScene *s, gboolean quick)
 {
     const double y = s->y + 22;
     double first = -1, last = -1;
     for (int x = 0; x < s->width; ++x) {
         const double px = s->x + x;
-        if (control ? island_view_control_hit(s, px, y) : island_view_notice_hit(s, px, y) == 1) {
+        if (quick ? island_view_quick_hit(s, px, y) : island_view_notice_hit(s, px, y) == 1) {
             if (first < 0)
                 first = px;
+            else
+                g_assert_cmpfloat(px, ==, last + 1);
             last = px;
         }
     }
@@ -511,7 +513,8 @@ static void test_expanded_clock(void)
         p.scene.notch = i & 1;
         p.no_expanded_clock = !!(i & 2);
         p.scene.date_time = p.clock;
-        p.scene.control_center = p.scene.notification_center = TRUE;
+        p.scene.quick = &p.tools.view;
+        p.scene.notification_center = TRUE;
         update_clock(&p);
         g_assert_true(g_regex_match_simple(" · [0-2][0-9]:[0-5][0-9]$", p.clock, 0, 0));
         set_expanded(&p, TRUE);
@@ -534,7 +537,7 @@ static void test_expanded_clock(void)
     }
 }
 
-static void test_control_center(void)
+static void test_quick_shortcut(void)
 {
     for (int i = 0; i < 16; ++i) {
         Preview p;
@@ -543,7 +546,9 @@ static void test_control_center(void)
         p.scene.notification_center = !!(i & 2);
         p.scene.no_file_shelf = !!(i & 4);
         p.scene.time_tools = !!(i & 8);
-        p.scene.control_center = TRUE;
+        const IslandQuick *quick = island_tools_init(&p.tools, p.area, NULL, TRUE);
+        g_assert_nonnull(quick);
+        p.scene.quick = quick;
         set_expanded(&p, TRUE);
         apply_geometry(&p, p.target);
         const double x = header_button_x(&p.scene, TRUE), y = p.scene.y + 22;
@@ -551,16 +556,16 @@ static void test_control_center(void)
         g_assert_cmpfloat(p.scene.hover_button.width, >, 0);
         g_assert_cmpint(island_view_notice_hit(&p.scene, x, y), ==, 0);
         g_assert_cmpint(island_view_time_hit(&p.scene, x, y), ==, -1);
-        g_assert_false(island_view_settings_hit(&p.scene, x, y));
         g_assert_false(island_view_shelf_hit(&p.scene, x, y));
-        p.scene.control_center = FALSE;
-        g_assert_false(island_view_control_hit(&p.scene, x, y));
-        p.scene.control_center = TRUE;
-        if (!p.scene.notch && !p.scene.no_file_shelf) {
-            drag_begin(NULL, shelf_button_x(&p.scene), y, &p);
-            g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
-            g_assert_false(island_view_control_hit(&p.scene, x, y));
-        }
+        p.scene.quick = NULL;
+        g_assert_false(island_view_quick_hit(&p.scene, x, y));
+        p.scene.quick = quick;
+        dispatch_press(x, y, &p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
+        g_assert_false(island_view_quick_hit(&p.scene, x, y));
+        apply_geometry(&p, p.target);
+        dispatch_press(p.scene.x + 40, p.scene.y + 22, &p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
         clear_preview(&p);
     }
 }
@@ -572,7 +577,6 @@ static void test_notification_center(void)
         init_preview(&p, MOTION_OFF);
         p.scene.notch = notch;
         p.scene.notification_center = TRUE;
-        p.scene.control_center = TRUE;
         p.scene.time_tools = TRUE;
         p.scene.has_brightness = TRUE;
         p.scene.show_battery = TRUE;
@@ -2746,13 +2750,42 @@ static void test_camera_controls(void)
     }
 }
 
+static void test_quick_dnd(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    p.tools.area = p.area;
+    p.tools.view.enabled[3] = TRUE;
+    p.tools.view.state[3] = 0;
+    island_tools_open(&p.tools);
+    g_assert_null(p.tools.controls);
+    g_assert_cmpuint(p.tools.refresh, ==, 0);
+    island_tools_action(&p.tools, 3);
+    g_assert_cmpint(p.tools.view.state[3], ==, 1);
+    g_assert_false(alert_allowed(&p, ALERT_APPS));
+    g_assert_true(alert_allowed(&p, ALERT_TIMER));
+    island_tools_close(&p.tools);
+    island_tools_open(&p.tools);
+    g_assert_false(alert_allowed(&p, ALERT_APPS));
+    p.focus = ISLAND_FOCUS_GAME;
+    p.game_allow = ALERT_APPS;
+    g_assert_false(alert_allowed(&p, ALERT_APPS));
+    p.game_allow = 0;
+    island_tools_action(&p.tools, 3);
+    g_assert_cmpint(p.tools.view.state[3], ==, 0);
+    g_assert_false(alert_allowed(&p, ALERT_APPS));
+    p.focus = ISLAND_FOCUS_NORMAL;
+    g_assert_true(alert_allowed(&p, ALERT_APPS));
+    g_assert_null(p.tools.controls);
+    clear_preview(&p);
+}
+
 static void test_quick_tools(void)
 {
     for (int notch = 0; notch <= 1; notch++) {
         Preview p;
         init_preview(&p, MOTION_OFF);
         p.scene.notch = notch;
-        p.scene.control_center = TRUE;
         p.scene.notification_center = TRUE;
         p.scene.time_tools = TRUE;
         g_assert_null(island_tools_init(&p.tools, p.area, "/tmp/invalid.desktop,not-an-id", FALSE));
@@ -2957,6 +2990,7 @@ int main(int argc, char **argv)
     gdk_set_allowed_backends("wayland");
     gtk_init();
     g_test_add_func("/interaction/quick-tools", test_quick_tools);
+    g_test_add_func("/interaction/quick-dnd", test_quick_dnd);
     g_test_add_func("/interaction/camera-controls", test_camera_controls);
     g_test_add_func("/interaction/dynamic-hover", test_dynamic_hover);
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
@@ -2973,7 +3007,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/app-notifications", test_app_notifications);
     g_test_add_func("/interaction/extended-osd", test_extended_osd);
     g_test_add_func("/interaction/notification-center", test_notification_center);
-    g_test_add_func("/interaction/control-center", test_control_center);
+    g_test_add_func("/interaction/quick-shortcut", test_quick_shortcut);
     g_test_add_func("/interaction/expanded-clock", test_expanded_clock);
     g_test_add_func("/interaction/calendar-events", test_calendar_events);
     g_test_add_func("/interaction/file-transfer", test_file_transfer);
