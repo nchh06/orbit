@@ -1,4 +1,4 @@
-# Orbit Standalone
+# Orbit
 
 Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It has two layouts, `island` and `notch`, with media controls, a calendar, timers and a file shelf.
 
@@ -37,9 +37,9 @@ Use `--no-tab-sources` to disable media-tab lookup through accessibility APIs. N
 
 ## License
 
-Copyright (C) 2026 nchh06 and Orbit Standalone contributors.
+Copyright (C) 2026 nchh06 and Orbit contributors.
 
-Orbit Standalone is free software: you can redistribute it and/or modify it
+Orbit is free software: you can redistribute it and/or modify it
 under the terms of the GNU General Public License as published by the Free
 Software Foundation, either version 3 of the License, or (at your option)
 any later version (`GPL-3.0-or-later`).
