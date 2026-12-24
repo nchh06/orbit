@@ -58,6 +58,19 @@ make -j4 CFLAGS='-O2 -Werror' all test-binaries
 
 `build/orbit` is the overlay. `build/orbit-tabs` and `build/orbit-agenda` are helpers. Building does not install anything, start a service or change desktop settings.
 
+### Build with Rust and C17
+
+The default `make` build still uses C17 alone. To try the Rust entry point, install Rust 1.85 or newer and Cargo in addition to the native dependencies above. From the repository root, run:
+
+```sh
+make rust
+./build/rust/orbit --help
+```
+
+`make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Use that directory to run the app. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
+
+Rust passes the command-line arguments to C on the main thread. C still handles option parsing, the GTK event loop and rendering. When adding a C source or a required system library, update `native/sources.txt` or `native/packages.txt` respectively. Both builds read these lists.
+
 ## Isolated checks
 
 Run from the repository root. `test-binaries` only compiles the tests. Use the wrappers for tests that interact with a display, clipboard, audio server or notification service.
@@ -75,6 +88,20 @@ The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus
 If `/usr/bin/noctalia` is installed, run `bash tests/isolated-wayland.sh handoff` to verify that a private Noctalia instance regains notification ownership after Orbit exits or is killed.
 
 For longer runs, use `bash tests/isolated-wayland.sh ui` to exercise both layouts or omit `ORBIT_SOAK_ROUNDS` to run all 30 Native rounds. These tests use synthetic inputs and do not establish compatibility with physical devices.
+
+To compare the two builds, install the `rustfmt` and `clippy` components and run:
+
+```sh
+make -j4 all test-binaries rust
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked
+bash tests/compare-cli.sh build/orbit build/rust/orbit
+bash tests/isolated-wayland.sh regression rust
+ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native rust
+```
+
+The CLI comparison checks exit codes and both output streams. The regression wrapper runs the shared C interaction tests, then launches the Rust executable for 16 smoke runs across both layouts. Add `rust` to the `handoff` command above to test notification ownership with that executable.
 
 ## Privacy
 
