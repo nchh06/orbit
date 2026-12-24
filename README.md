@@ -74,6 +74,28 @@ make rust
 
 Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. When adding a user setting, update the option list in `src/config.rs` as well as the C option table.
 
+## Control a running overlay
+
+Both source builds support commands. The 0.1.2 download does not. Start Orbit normally, then run a command from another terminal in the same Wayland session. These examples use the Rust build; use `./build/orbit` for the C build.
+
+```sh
+./build/rust/orbit toggle    # Switch between compact and expanded
+./build/rust/orbit expand    # Open Orbit, or leave it open
+./build/rust/orbit collapse  # Return to the compact view
+./build/rust/orbit status    # Print expanded or collapsed
+./build/rust/orbit quit      # Stop Orbit, including its optional supervisor
+```
+
+`status` reports the target state even while Orbit is animating. If you expand Orbit with the pointer outside it, the overlay stays open until you move the pointer in and out or collapse it yourself. Fullscreen and game policies still apply. Finish any drag, gesture or camera session before changing state or quitting. Quitting clears running timers and unsaved shelf entries.
+
+Commands use the session D-Bus and target only standalone Orbit on the current Wayland display. They do not launch a second overlay or read the settings file. A successful command returns 0. If Orbit is unavailable or refuses a command, it returns 1. Invalid commands or extra arguments return 2. Run commands separately from startup options.
+
+For a Hyprland shortcut, replace `/absolute/path/to/orbit` with the full path to your executable and choose an unused key combination:
+
+```ini
+bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
+```
+
 ## Save your settings
 
 **Requires the Rust build from source.** The v0.1.2 download and the C-only build do not read TOML.
@@ -129,6 +151,8 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 bash tests/config.sh build/rust/orbit
 bash tests/compare-cli.sh build/orbit build/rust/orbit
+bash tests/isolated-wayland.sh control
+bash tests/isolated-wayland.sh control rust
 bash tests/isolated-wayland.sh regression rust
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native rust
 ```
