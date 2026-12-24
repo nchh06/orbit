@@ -5,6 +5,15 @@ case ${1:-} in
     ui|native|regression|handoff) ;;
     *) echo "Usage: bash tests/isolated-wayland.sh ui|native|regression|handoff" >&2; exit 2 ;;
 esac
+app_dir="$PWD/build"
+if (( $# > 1 )); then
+    if [[ $# != 2 || $2 != rust || $1 == ui ]]; then
+        echo "Only regression, native and handoff accept the optional rust argument" >&2
+        exit 2
+    fi
+    app_dir="$PWD/build/rust"
+    [[ -x $app_dir/orbit ]] || { echo "Run make rust first" >&2; exit 1; }
+fi
 ulimit -c 0
 render=
 for node in /dev/dri/renderD*; do
@@ -33,7 +42,8 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     --proc /proc --dev /dev --tmpfs /tmp --tmpfs /run \
     --dev-bind "$render" "$render" --ro-bind /sys /sys \
     --perms 0700 --dir /tmp/r --perms 0700 --dir /tmp/home \
-    --ro-bind "$PWD/build" /build --ro-bind "$PWD/tests" /tests --chdir /tmp \
+    --ro-bind "$app_dir" /build --ro-bind "$PWD/build" /test-bin \
+    --ro-bind "$PWD/tests" /tests --chdir /tmp \
     "${noctalia_masks[@]}" \
     dbus-run-session -- bash -eu -o pipefail -c '
     umask 077
@@ -70,8 +80,8 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     else
         unset ISLAND_TEST_SOAK
         export G_DEBUG=fatal-warnings
-        /build/test-history
-        /build/test-interaction
+        /test-bin/test-history
+        /test-bin/test-interaction
         for style in notch island; do
             for motion in dynamic smooth quick off; do
                 /build/orbit --smoke --demo-media --style "$style" --motion "$motion" \
