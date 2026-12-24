@@ -878,12 +878,13 @@ static void test_shelf_restart(void)
     g_autofree char *original = g_build_filename(dir, "original", NULL);
     g_assert_true(g_file_set_contents(original, "unchanged", -1, NULL));
     g_autoptr(GFile) file = g_file_new_for_path(original);
-    for (int pass = 0; pass < 4; ++pass) {
+    for (int pass = 0; pass < 5; ++pass) {
         Preview p;
         init_preview(&p, MOTION_OFF);
         p.panel.capacity = 4;
-        shelf_restore(&p, path, pass == 1 || pass == 2, TRUE);
-        g_assert_cmpuint(p.panel.count, ==, pass == 2 ? 1 : 0);
+        const gboolean persist = pass == 1 || pass == 2 || pass == 4;
+        shelf_restore(&p, path, persist);
+        g_assert_cmpuint(p.panel.count, ==, persist && pass > 1 ? 1 : 0);
         show_page(&p, PAGE_SHELF);
         apply_geometry(&p, p.target);
         if (pass < 2) {
@@ -894,17 +895,18 @@ static void test_shelf_restart(void)
             g_value_unset(&files);
             shelf_action_at(&p, SHELF_SELECT, 0);
             shelf_action_at(&p, SHELF_PIN, 0);
-        } else if (pass == 2) {
+        } else if (persist) {
             g_assert_true(g_file_equal(p.panel.files[0], file));
             g_assert_true(p.panel.pinned[0]);
             g_assert_false(p.panel.selected[0]);
         }
         clear_preview(&p);
-        g_assert_cmpint(g_file_test(path, G_FILE_TEST_EXISTS), ==, pass == 1 || pass == 2);
+        g_assert_cmpint(g_file_test(path, G_FILE_TEST_EXISTS), ==, pass > 0);
     }
     g_autofree char *contents = NULL;
     g_assert_true(g_file_get_contents(original, &contents, NULL, NULL));
     g_assert_cmpstr(contents, ==, "unchanged");
+    g_remove(path);
     g_remove(original);
     g_rmdir(dir);
 }
@@ -2471,8 +2473,7 @@ static void test_capture_notices(void)
         p.no_capture_alerts = p.no_sharing_alerts = p.no_camera_alerts = TRUE;
         privacy_changed(ISLAND_PRIVACY_CAMERA | ISLAND_PRIVACY_SCREEN, &p);
         g_assert_cmpuint(p.events.count, ==, 0);
-        g_autoptr(GVariant) night = g_variant_ref_sink(g_variant_new("(b)", TRUE));
-        nightlight_changed(NULL, NULL, NULL, NULL, NULL, night, &p);
+        queue_notice(&p, EVENT_DND, "Không làm phiền · Bật");
         g_assert_cmpuint(p.events.count, ==, 1);
         IslandAudio audio = {.snapshot = {.output_route = 1, .input_route = 1}};
         p.audio = &audio;

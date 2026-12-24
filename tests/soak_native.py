@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -15,6 +16,8 @@ import time
 RUNTIME = Path("/tmp/r")
 HOME = Path("/tmp/home")
 ORBIT = Path("/build/orbit")
+ORBIT_ARGS = (str(ORBIT), "--no-native-sound", "--no-tab-sources",
+              "--app-notifications", "--notification-backend", "native")
 BUS = "org.freedesktop.DBus"
 BUS_PATH = "/org/freedesktop/DBus"
 NOTIFY = "org.freedesktop.Notifications"
@@ -40,8 +43,9 @@ def sandbox():
     }
     for name, value in required.items():
         require(os.environ.get(name) == value, f"requires {name}={value}")
-    for device in ("/dev/snd", "/dev/video0"):
+    for device in ("/dev/snd", "/dev/input", "/dev/v4l", "/dev/bus/usb"):
         require(not os.path.lexists(device), f"{device} must be absent")
+    require(not list(Path("/dev").glob("video*")), "video devices must be absent")
     require(Path("/proc/1/comm").read_text().strip() == "bwrap",
             "requires bwrap as PID 1 with an isolated /proc")
     mounts = {}
@@ -57,7 +61,8 @@ def sandbox():
     require(stat.S_ISSOCK((RUNTIME / "orbit-test").lstat().st_mode),
             "private Wayland socket not found")
     require(ORBIT.is_file() and os.access(ORBIT, os.X_OK), f"requires executable {ORBIT}")
-    require(shutil.which("noctalia") is None, "real Noctalia must not be executable in the sandbox")
+    for cli in ("noctalia", "noctalia-shell"):
+        require(shutil.which(cli) is None, f"{cli} must not be executable in the sandbox")
 
     address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "")
     # No autolaunch, abstract sockets, TCP, or fallback addresses.
@@ -104,15 +109,32 @@ def stop(proc):
             proc.wait(timeout=3)
 
 
-def orbit_identity(pid, parent):
+def orbit_identity(pid, parent=None):
     proc = Path("/proc") / str(pid)
     try:
         fields = (proc / "stat").read_text().rsplit(")", 1)[1].split()
-        if int(fields[1]) == parent and fields[0] != "Z" and os.path.samefile(proc / "exe", ORBIT):
+        if ((parent is None or int(fields[1]) == parent) and fields[0] != "Z"
+                and os.path.samefile(proc / "exe", ORBIT)):
             return pid, fields[19]  # Start time also detects PID reuse.
     except (ProcessLookupError, FileNotFoundError):
         pass
     return None
+
+
+def launch_orbit(env, *options):
+    return subprocess.Popen([*ORBIT_ARGS, *options], env=env,
+                            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL)
+
+
+def terminate_orbit(proc, bus, identity, *, supervised=False):
+    require(proc.poll() is None, f"Orbit already exited before SIGTERM: {proc.returncode}")
+    proc.terminate()
+    status = proc.wait(timeout=WAIT)
+    # orbit-watch handles the signal, reaps its child, and returns 128 + SIGTERM.
+    expected = 128 + signal.SIGTERM if supervised else 0
+    require(status == expected, f"Orbit exit status after SIGTERM: {status}, expected {expected}")
+    wait_for("Orbit process to stop", lambda: orbit_identity(identity[0]) != identity)
+    wait_for("notification name to become unowned", lambda: not bus.has_owner())
 
 
 class PrivatePipeWire:
@@ -289,25 +311,6 @@ class Notifications:
         self.connection.close_sync(None)
 
 
-class DndStub:
-    def __init__(self, directory):
-        self.directory = Path(directory)
-        self.cli = self.directory / "noctalia"
-        self.cli.write_text("""\
-#!/bin/sh
-[ "$#" -eq 2 ] && [ "$1" = msg ] && [ "$2" = notification-dnd-status ] || exit 2
-IFS= read -r state < "${0%/*}/dnd" || exit 1
-printf '%s\\n' "$state"
-""")
-        self.cli.chmod(0o700)
-        self.set("off")
-
-    def set(self, state):
-        pending = self.directory / "dnd.new"
-        pending.write_text(f"{state}\n")
-        pending.replace(self.directory / "dnd")
-
-
 class Resources:
     def __init__(self):
         self.previous = {}
@@ -356,22 +359,63 @@ class Resources:
         self.previous = current
 
 
+def check_initial_dnd(address, env):
+    bus = Notifications(address)
+    orbit = None
+    try:
+        require(not bus.has_owner(), f"{NOTIFY} must be unowned before launching Orbit")
+        orbit = launch_orbit(env, "--app-dnd")
+
+        def orbit_owner():
+            require(orbit.poll() is None, f"Orbit with --app-dnd exited: {orbit.returncode}")
+            info = bus.owner_info()
+            identity = orbit_identity(orbit.pid, os.getpid())
+            if info and info[1] == orbit.pid and identity:
+                return info[0], identity
+            return None
+
+        owner_name, identity = wait_for("Orbit notification ownership with --app-dnd", orbit_owner)
+        bus.watch_orbit(owner_name)
+        (notice,) = bus.call(owner_name, NOTIFY_PATH, NOTIFY, "Notify", "(susssasa{sv}i)",
+                             ("Orbit Soak", 0, "", "Initial app DND", "", [],
+                              {"suppress-sound": bus.glib.Variant("b", True)}, 0), "(u)")
+        require(notice != 0, "invalid notification ID with --app-dnd")
+        bus.call(owner_name, NOTIFY_PATH, NOTIFY, "CloseNotification", "(u)", (notice,))
+        wait_for("NotificationClosed with --app-dnd", lambda: bus.all_closed({notice}))
+        require(bus.closed == {notice: 3} and not bus.duplicates,
+                f"unexpected closes with --app-dnd: {bus.closed}, duplicates={bus.duplicates}")
+        require(orbit_owner() == (owner_name, identity), "Native ownership changed with --app-dnd")
+        terminate_orbit(orbit, bus, identity)
+        log("PASS: initial --app-dnd owned the Native service and closed a notification")
+    finally:
+        try:
+            stop(orbit)
+        finally:
+            bus.close()
+
+
+def check_lock(env):
+    diagnostic = "Orbit is already running for this Wayland display"
+    for mode, options in (("normal", ()), ("--auto-restart", ("--auto-restart",))):
+        second = subprocess.run([*ORBIT_ARGS, *options], env=env, stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                                text=True, timeout=WAIT)
+        require(second.returncode == 2 and second.stderr.count(diagnostic) == 1,
+                f"second Orbit ({mode}) did not fail once on the session lock: "
+                f"status={second.returncode}, stderr={second.stderr.strip()!r}")
+
+
 def soak(address, rounds):
     bus = Notifications(address)
     orbit = None
     try:
-        with (tempfile.TemporaryDirectory(prefix="soak-dnd-", dir="/tmp") as dnd_directory,
-              tempfile.TemporaryDirectory(prefix="soak-pw-", dir=RUNTIME) as directory):
-            dnd = DndStub(dnd_directory)
+        with tempfile.TemporaryDirectory(prefix="soak-pw-", dir=RUNTIME) as directory:
             pipewire = PrivatePipeWire(directory)
             try:
                 pipewire.start()
+                check_initial_dnd(address, pipewire.env)
                 require(not bus.has_owner(), f"{NOTIFY} must be unowned before launching Orbit")
-                orbit_env = dict(pipewire.env, PATH=f"{dnd_directory}:{pipewire.env['PATH']}")
-                orbit = subprocess.Popen(
-                    [str(ORBIT), "--no-native-sound", "--no-tab-sources", "--managed",
-                     "--app-notifications", "--notification-backend", "native"],
-                    env=orbit_env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+                orbit = launch_orbit(pipewire.env, "--auto-restart")
 
                 def orbit_owner():
                     require(orbit.poll() is None, f"orbit-watch exited: {orbit.returncode}")
@@ -385,10 +429,16 @@ def soak(address, rounds):
                 original_owner = wait_for("Orbit child notification ownership", orbit_owner)
                 owner_name, identity = original_owner
                 orbit_pid = identity[0]
+                watch_comm = Path("/proc") / str(orbit.pid) / "comm"
+                wait_for("orbit-watch parent process name",
+                         lambda: watch_comm.read_text().strip() == "orbit-watch")
                 bus.watch_orbit(owner_name)
                 pipewire.verify_orbit(orbit)
                 log(f"Native owner: unowned → Orbit[{orbit_pid}] "
                     f"(orbit-watch[{orbit.pid}]); one Orbit PipeWire client")
+                check_lock(pipewire.env)
+                require(orbit_owner() == original_owner, "second Orbit disturbed the Native owner")
+                log("PASS: normal and --auto-restart launches refused the held session lock")
                 resources = Resources()
 
                 def sample(label):
@@ -401,15 +451,13 @@ def soak(address, rounds):
                     expected = {}
                     exercise = round_number == 1 or round_number % 5 == 0
                     if exercise:
-                        dnd.set("on")
                         pipewire.stop()
                         bus.batch(round_number, 0, NOTICE_COUNT // 2, expected)
                         pipewire.start()
                         pipewire.verify_orbit(orbit)
-                        wait_for("first wave to close with DND on",
+                        wait_for("first wave to close",
                                  lambda: bus.all_closed(expected.keys()))
-                        dnd.set("off")
-                        log(f"round {round_number}: DND on/off; PipeWire restarted, one Orbit client")
+                        log(f"round {round_number}: PipeWire restarted, one Orbit client")
                     bus.batch(round_number, NOTICE_COUNT // 2 if exercise else 0, NOTICE_COUNT, expected)
                     until = time.monotonic() + PAUSE
                     sample(f"round {round_number} burst")
@@ -429,16 +477,11 @@ def soak(address, rounds):
                     pipewire.verify_orbit(orbit)
                     sample(f"round {round_number}/{rounds} settled ({expired} expired, {evicted} evicted)")
 
-                # Managed Orbit must exit when the stream reader closes, not by signal.
-                orbit.stdout.close()
-                require(orbit.wait(timeout=WAIT) == 0, f"Orbit exit status: {orbit.returncode}")
-                wait_for("notification name to become unowned", lambda: not bus.has_owner())
-                log("PASS: closing managed stdout stopped Orbit and left the notification name unowned")
+                terminate_orbit(orbit, bus, identity, supervised=True)
+                log("PASS: SIGTERM stopped orbit-watch and Orbit and left the notification name unowned")
             finally:
                 try:
-                    if orbit is not None:
-                        orbit.stdout.close()
-                        stop(orbit)
+                    stop(orbit)
                 finally:
                     pipewire.stop()
     finally:

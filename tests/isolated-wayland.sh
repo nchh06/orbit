@@ -14,14 +14,14 @@ for node in /dev/dri/renderD*; do
     if [[ -r $boot && $(<"$boot") == 1 ]]; then render=$node; break; fi
 done
 [[ -n $render ]] || { echo "KWin requires a usable DRM render node" >&2; exit 1; }
-native_masks=()
-if [[ $1 == native && -e /usr/bin/noctalia ]]; then
-    # /usr is shared read-only; mask the real CLI even for absolute invocations.
-    noctalia_path=$(readlink -f -- /usr/bin/noctalia)
-    if [[ $noctalia_path == /usr/* ]]; then
-        native_masks=(--ro-bind /dev/null "$noctalia_path")
+noctalia_masks=()
+for cli in noctalia noctalia-shell; do
+    # /usr is shared read-only; mask the executable and its /usr/bin alias.
+    if noctalia_path=$(readlink -f -- "/usr/bin/$cli") &&
+        [[ $noctalia_path == /usr/* && -f $noctalia_path ]]; then
+        noctalia_masks+=(--ro-bind /dev/null "$noctalia_path")
     fi
-fi
+done
 exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     ISLAND_TEST_SOAK=1 ORBIT_SOAK_ROUNDS="${ORBIT_SOAK_ROUNDS:-30}" \
     GSK_RENDERER=cairo GIO_USE_VFS=local GDK_DEBUG=no-portals GTK_A11Y=none GDK_BACKEND=wayland \
@@ -33,9 +33,15 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     --dev-bind "$render" "$render" --ro-bind /sys /sys \
     --perms 0700 --dir /tmp/r --perms 0700 --dir /tmp/home \
     --ro-bind "$PWD/build" /build --ro-bind "$PWD/tests" /tests --chdir /tmp \
-    "${native_masks[@]}" \
+    "${noctalia_masks[@]}" \
     dbus-run-session -- bash -eu -o pipefail -c '
     umask 077
+    for cli in noctalia noctalia-shell; do
+        if [[ -x /usr/bin/$cli ]]; then
+            echo "Refusing to run with an executable Noctalia CLI: /usr/bin/$cli" >&2
+            exit 1
+        fi
+    done
     kwin_wayland --virtual --width 1536 --height 960 --scale 1.25 --socket orbit-test \
         --no-lockscreen --no-global-shortcuts --no-kactivities >/tmp/kwin.log 2>&1 &
     compositor=$!
@@ -47,7 +53,6 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
     test -S /tmp/r/orbit-test
     export WAYLAND_DISPLAY=orbit-test ISLAND_TEST_DISPLAY=orbit-test
     if [[ $1 == native ]]; then
-        export XDG_CURRENT_DESKTOP=Hyprland
         python3 -B /tests/soak_native.py
     elif [[ $1 == ui ]]; then
         G_DEBUG=fatal-warnings /build/test-interaction -p /interaction/soak | tee /tmp/ui.log

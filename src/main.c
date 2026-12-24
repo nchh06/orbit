@@ -145,10 +145,8 @@ typedef struct {
     guint capture_mask, local_capture;
     gboolean privacy_ready, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
     gboolean no_device_alerts, no_audio_alerts;
-    gboolean no_dnd_alerts, no_nightlight_alerts;
+    gboolean no_dnd_alerts;
     int quick_dnd;
-    GDBusConnection *shell_bus;
-    guint nightlight_watch;
     gint64 notice_until;
     guint power_id, sensors_id;
     char *brightnessctl, *screen_device;
@@ -1392,17 +1390,6 @@ static void local_capture_changed(Preview *p)
     p->local_capture = mask;
 }
 
-static void nightlight_changed(GDBusConnection *bus, const char *sender, const char *path,
-                              const char *iface, const char *signal, GVariant *params, gpointer data)
-{
-    (void)bus; (void)sender; (void)path; (void)iface; (void)signal;
-    gboolean active;
-    if (g_variant_is_of_type(params, G_VARIANT_TYPE("(b)"))) {
-        g_variant_get(params, "(b)", &active);
-        queue_notice(data, EVENT_NIGHTLIGHT, active ? "Ánh sáng đêm · Bật" : "Ánh sáng đêm · Tắt");
-    }
-}
-
 static void radio_notice(IslandRadioEvent kind, const char *label, guint64 source, gpointer data)
 {
     static const IslandEventKind types[] = {
@@ -2486,15 +2473,13 @@ static void shelf_cancel_preview(Preview *p)
     }
 }
 
-static void shelf_restore(Preview *p, const char *path, gboolean persist, gboolean managed)
+static void shelf_restore(Preview *p, const char *path, gboolean persist)
 {
     g_autoptr(GError) error = NULL;
     if (persist && !p->scene.no_file_shelf) {
         p->shelf_path = path;
         p->panel.count = island_shelf_load(path, p->panel.files, p->panel.pinned,
                                            p->panel.capacity, &error);
-    } else if (!persist && managed) {
-        island_shelf_forget(path, &error);
     }
     if (error)
         g_warning("Shelf state: %s", error->message);
@@ -3244,13 +3229,6 @@ static gboolean stop_loop(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
-static gboolean supervisor_lost(gint fd, GIOCondition condition, gpointer data)
-{
-    (void)fd;
-    (void)condition;
-    return stop_loop(data);
-}
-
 static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonitor *monitor,
                         int offset, gboolean reserve_space)
 {
@@ -3631,8 +3609,8 @@ int main(int argc, char **argv)
     g_autofree char *family = NULL, *clock_font = NULL, *weight = NULL, *shape = NULL;
     p.scene.font_scale = p.scene.cover_scale = 100;
     p.scene.cover_radius = 20;
-    gboolean no_artwork = FALSE, managed = FALSE;
-    gboolean no_auto_restart = FALSE;
+    gboolean no_artwork = FALSE;
+    gboolean auto_restart = FALSE;
     gboolean no_quick = FALSE, no_favorites = FALSE, history = FALSE;
     gboolean no_webcam_capture = FALSE;
     gboolean no_webcam_video = FALSE;
@@ -3737,7 +3715,6 @@ int main(int argc, char **argv)
         { "no-device-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_device_alerts, "Disable audio route alerts", NULL },
         { "no-audio-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_audio_alerts, "Disable volume and mute alerts", NULL },
         { "no-dnd-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_dnd_alerts, "Disable Quick Tools Do Not Disturb alerts", NULL },
-        { "no-nightlight-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_nightlight_alerts, "Disable Noctalia night light alerts", NULL },
         { "no-wifi-alerts", 0, 0, G_OPTION_ARG_NONE, &no_wifi, "Disable Wi-Fi alerts", NULL },
         { "no-bluetooth-alerts", 0, 0, G_OPTION_ARG_NONE, &no_bluetooth, "Disable Bluetooth alerts", NULL },
         { "no-headset-battery", 0, 0, G_OPTION_ARG_NONE, &no_headset, "Disable headset battery alerts", NULL },
@@ -3792,8 +3769,7 @@ int main(int argc, char **argv)
         { "cover-accent", 0, 0, G_OPTION_ARG_NONE, &p.cover_accent, "Use an accent from local album artwork", NULL },
         { "synced-lyrics", 0, 0, G_OPTION_ARG_NONE, &synced_lyrics, "Read synchronized lyrics from local LRC files", NULL },
         { "no-player-badge", 0, 0, G_OPTION_ARG_NONE, &p.no_player_badge, "Hide the player icon in Orbit", NULL },
-        { "managed", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &managed, "Run under the Noctalia plugin's supervision", NULL },
-        { "no-auto-restart", 0, 0, G_OPTION_ARG_NONE, &no_auto_restart, "Disable retries after a managed session error", NULL },
+        { "auto-restart", 0, 0, G_OPTION_ARG_NONE, &auto_restart, "Retry exit status 1 up to three times per minute", NULL },
         { "no-quick-tools", 0, 0, G_OPTION_ARG_NONE, &no_quick, "Hide quick tools", NULL },
         { "no-quick-wifi", 0, 0, G_OPTION_ARG_NONE, &no_controls[0], "Hide Wi-Fi control", NULL },
         { "no-quick-bluetooth", 0, 0, G_OPTION_ARG_NONE, &no_controls[1], "Hide Bluetooth control", NULL },
@@ -4001,8 +3977,8 @@ int main(int argc, char **argv)
         p.scene.hide_border = !notch_border;
     p.scene.elastic_motion = p.motion == MOTION_SMOOTH || p.scene.dynamic_motion;
     /* Fork only after validating options, before GTK starts any workers. */
-    if (managed && !p.smoke && !no_auto_restart) {
-        int status = island_session_supervise(STDOUT_FILENO);
+    if (auto_restart && !p.smoke) {
+        int status = island_session_supervise();
         if (status >= 0)
             return status;
     }
@@ -4012,19 +3988,18 @@ int main(int argc, char **argv)
     }
 
     int lock_fd = -1;
-    if (!p.smoke || managed) {
+    if (!p.smoke) {
         const char *display_name = gdk_display_get_name(gdk_display_get_default());
-        lock_fd = island_session_lock(g_getenv("XDG_RUNTIME_DIR"), display_name,
-                                      managed, STDOUT_FILENO, &error);
+        lock_fd = island_session_lock(g_getenv("XDG_RUNTIME_DIR"), display_name, &error);
         if (lock_fd < 0) {
             g_printerr("%s\n", error->message);
-            return 1;
+            return g_error_matches(error, G_FILE_ERROR, G_FILE_ERROR_AGAIN) ? 2 : 1;
         }
     }
 
-    g_autofree char *shelf_path = g_build_filename(g_get_user_state_dir(), "hoang-orbit", "shelf", NULL);
+    g_autofree char *shelf_path = g_build_filename(g_get_user_state_dir(), "orbit", "shelf", NULL);
     if (!p.smoke && !p.scene.demo_media)
-        shelf_restore(&p, shelf_path, persist_shelf, managed);
+        shelf_restore(&p, shelf_path, persist_shelf);
     p.started = g_get_monotonic_time();
     p.scene.date_time = p.clock;
     if (p.scene.agenda_enabled) {
@@ -4071,8 +4046,6 @@ int main(int argc, char **argv)
     p.loop = g_main_loop_new(NULL, FALSE);
     guint term_id = g_unix_signal_add(SIGTERM, stop_loop, p.loop);
     guint int_id = g_unix_signal_add(SIGINT, stop_loop, p.loop);
-    guint supervisor_id = managed ? g_unix_fd_add(STDOUT_FILENO,
-        G_IO_ERR | G_IO_HUP | G_IO_NVAL, supervisor_lost, p.loop) : 0;
     p.window = GTK_WINDOW(gtk_window_new());
     IslandCanvas *canvas = g_object_new(island_canvas_get_type(), NULL);
     canvas->preview = &p;
@@ -4123,13 +4096,6 @@ int main(int argc, char **argv)
     if (!p.smoke && !p.scene.demo_media) {
         if (!p.no_camera_alerts || !p.no_capture_alerts || !p.no_sharing_alerts)
             p.privacy = island_privacy_new(privacy_changed, privacy_lost, &p);
-        if (managed && !p.no_nightlight_alerts) {
-            p.shell_bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, NULL);
-            if (p.shell_bus)
-                p.nightlight_watch = g_dbus_connection_signal_subscribe(p.shell_bus, NULL,
-                    "org.orbit.Shell", "NightLight", "/org/orbit/Shell", NULL,
-                    G_DBUS_SIGNAL_FLAGS_NONE, nightlight_changed, &p, NULL);
-        }
         if (!p.no_power_alerts || p.scene.show_battery || !p.no_low_battery) {
             check_power(&p);
             p.power_id = g_timeout_add_seconds(2, check_power, &p);
@@ -4168,13 +4134,10 @@ int main(int argc, char **argv)
     gtk_window_present(p.window);
     p.monitor_watch = g_signal_connect(p.monitors, "items-changed", G_CALLBACK(outputs_changed), &p);
     sync_outputs(&p);
-    /* Only take over after successful GTK setup and the single-session lock.
-     * The session bus releases the name even on SIGKILL; do not persist a
-     * disabled daemon setting in Noctalia. */
     if (!p.smoke && !p.scene.demo_media && app_notifications) {
         if (native && gtk_widget_get_mapped(GTK_WIDGET(p.window))) {
             p.notifications = island_notifications_native(allow_apps, block_apps, hide_content,
-                p.banner_seconds, managed, no_native_sound, app_dnd);
+                p.banner_seconds, FALSE, no_native_sound, app_dnd);
             island_notifications_set_activation_provider(p.notifications, notification_activation_token);
             if (!p.notifications) {
                 g_warning("Native notification handoff unavailable; leaving the current receiver in place");
@@ -4192,7 +4155,7 @@ int main(int argc, char **argv)
     if (!p.smoke && !p.scene.demo_media && (!p.no_hide_games || !p.no_hide_fullscreen))
         p.visibility = island_visibility_new(visibility_changed, &p);
     if (p.media || p.audio || p.power_id || p.sensors_id || p.radio || p.notifications ||
-        p.privacy || p.nightlight_watch || p.profile_watch || p.layout_watch || p.fcitx || p.scene.quick)
+        p.privacy || p.profile_watch || p.layout_watch || p.fcitx || p.scene.quick)
         p.refresh_id = g_timeout_add(REFRESH_MS, refresh_backends, &p);
     if (p.smoke)
         p.smoke_timeout_id = g_timeout_add_seconds(4, smoke_timeout, &p);
@@ -4206,9 +4169,6 @@ int main(int argc, char **argv)
     g_clear_pointer(&p.pointer_watch, island_pointer_free);
     destroy_satellites(&p);
     island_privacy_free(p.privacy);
-    if (p.nightlight_watch)
-        g_dbus_connection_signal_unsubscribe(p.shell_bus, p.nightlight_watch);
-    g_clear_object(&p.shell_bus);
     if (p.profile_watch)
         g_dbus_connection_signal_unsubscribe(p.profile_bus, p.profile_watch);
     g_clear_object(&p.profile_bus);
@@ -4218,7 +4178,6 @@ int main(int argc, char **argv)
         g_signal_handler_disconnect(p.layout_keyboard, p.layout_watch);
     g_clear_object(&p.layout_keyboard);
     island_tools_clear(&p.tools);
-    g_clear_handle_id(&supervisor_id, g_source_remove);
     g_source_remove(int_id);
     g_source_remove(term_id);
     island_artwork_free(p.artwork);
