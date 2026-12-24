@@ -69,7 +69,36 @@ make rust
 
 `make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Use that directory to run the app. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
 
-Rust passes the command-line arguments to C on the main thread. C still handles option parsing, the GTK event loop and rendering. When adding a C source or a required system library, update `native/sources.txt` or `native/packages.txt` respectively. Both builds read these lists.
+Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. When adding a user setting, update the option list in `src/config.rs` as well as the C option table.
+
+## Save your settings
+
+**Requires the Rust build from source.** The v0.1.2 download and the C-only build do not read TOML.
+
+Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to use the notch layout and hide playback messages while keeping media controls:
+
+```toml
+style = "notch"
+motion = "dynamic"
+reserve_space = true
+offset_y = 0
+media_alerts = false
+```
+
+Check the file before restarting Orbit. Run these commands from the repository root:
+
+```sh
+./build/rust/orbit --check-config
+./build/rust/orbit --help
+```
+
+The first command checks the settings without opening a window or claiming notifications. A missing file uses the defaults. A malformed file, unknown key or invalid setting stops startup with exit code 2. Correct the reported setting and run the check again. `--help` works even if the file is broken.
+
+Use the option names in `--help` without the leading `--`, replacing hyphens with underscores. Keep all keys at the top level. Use integers for numeric options, quoted strings for text and comma-separated lists, and `true` or `false` for switches. For a switch like `--no-media-alerts`, omit `no_` and set `media_alerts = false`. The `--smoke`, `--demo-media` and `--check-config` commands are not settings.
+
+Command-line options override the file for one launch. For example, `./build/rust/orbit --style island --media-alerts` uses the island layout and turns playback messages back on without editing the file. Both `--webcam` and `--no-webcam` are supported. If you run Orbit through a service, check its launch arguments when a setting appears to have no effect.
+
+Notifications remain off by default. To enable Native notifications, set `app_notifications = true` and `notification_backend = "native"`. Set `allow_noctalia_handoff = true` only if you want Orbit to take over from Noctalia on every launch. Remove that permission before disabling notifications or switching to Mirror. Changes take effect on the next launch.
 
 ## Isolated checks
 
@@ -96,12 +125,13 @@ make -j4 all test-binaries rust
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
+bash tests/config.sh build/rust/orbit
 bash tests/compare-cli.sh build/orbit build/rust/orbit
 bash tests/isolated-wayland.sh regression rust
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native rust
 ```
 
-The CLI comparison checks exit codes and both output streams. The regression wrapper runs the shared C interaction tests, then launches the Rust executable for 16 smoke runs across both layouts. Add `rust` to the `handoff` command above to test notification ownership with that executable.
+The CLI comparison checks exit codes and shared output, excluding the Rust-only `--check-config` help entry. The regression wrapper runs the shared C interaction tests, then launches the Rust executable for 16 smoke runs across both layouts. The Native test uses a temporary configuration file in an isolated home directory. Add `rust` to the `handoff` command above to test notification ownership with that executable.
 
 ## Privacy
 
