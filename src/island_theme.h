@@ -5,12 +5,7 @@
 
 #define ISLAND_DEFAULT_ACCENT 0x9addccu
 
-typedef struct IslandTheme IslandTheme;
-typedef void (*IslandThemeChanged)(guint32 accent, gpointer data);
-
-/* Watches Noctalia's generated Hyprland palette; NULL selects the XDG path. */
-IslandTheme *island_theme_new(const char *path, IslandThemeChanged changed, gpointer data);
-guint32 island_theme_accent(const IslandTheme *theme);
-void island_theme_free(IslandTheme *theme);
+/* Zero selects the default. The high byte distinguishes explicit black. */
+gboolean island_theme_parse_color(const char *value, guint32 *rgb);
 
 #endif

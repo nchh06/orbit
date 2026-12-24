@@ -709,13 +709,6 @@ static cairo_surface_t *application_icon(GtkWidget *widget, const char *entry, c
     return app_image(widget, app ? g_app_info_get_icon(G_APP_INFO(app)) : NULL, theme_name);
 }
 
-static void accent_changed(guint32 accent, gpointer data)
-{
-    Preview *p = data;
-    p->scene.accent = accent;
-    queue_compact_draw(p);
-}
-
 static void ensure_tick(Preview *p);
 
 static void artwork_changed(gpointer data)
@@ -3596,20 +3589,6 @@ static gboolean valid_family(const char *family)
     return TRUE;
 }
 
-static gboolean parse_ui_color(const char *value, guint32 *rgb)
-{
-    if (!value || !*value) {
-        *rgb = 0;
-        return TRUE;
-    }
-    if (*value == '#')
-        value++;
-    if (strlen(value) != 6 || strspn(value, "0123456789abcdefABCDEF") != 6)
-        return FALSE;
-    *rgb = 0x01000000u | (guint32)g_ascii_strtoull(value, NULL, 16);
-    return TRUE;
-}
-
 static gboolean parse_page(const char *name, IslandPage *page)
 {
     static const char *const names[] = {
@@ -3652,7 +3631,7 @@ int main(int argc, char **argv)
     g_autofree char *family = NULL, *clock_font = NULL, *weight = NULL, *shape = NULL;
     p.scene.font_scale = p.scene.cover_scale = 100;
     p.scene.cover_radius = 20;
-    gboolean no_artwork = FALSE, fixed_accent = FALSE, managed = FALSE;
+    gboolean no_artwork = FALSE, managed = FALSE;
     gboolean no_auto_restart = FALSE;
     gboolean no_quick = FALSE, no_favorites = FALSE, history = FALSE;
     gboolean no_webcam_capture = FALSE;
@@ -3813,7 +3792,6 @@ int main(int argc, char **argv)
         { "cover-accent", 0, 0, G_OPTION_ARG_NONE, &p.cover_accent, "Use an accent from local album artwork", NULL },
         { "synced-lyrics", 0, 0, G_OPTION_ARG_NONE, &synced_lyrics, "Read synchronized lyrics from local LRC files", NULL },
         { "no-player-badge", 0, 0, G_OPTION_ARG_NONE, &p.no_player_badge, "Hide the player icon in Orbit", NULL },
-        { "fixed-accent", 0, 0, G_OPTION_ARG_NONE, &fixed_accent, "Use the built-in accent instead of watching the theme", NULL },
         { "managed", 0, G_OPTION_FLAG_HIDDEN, G_OPTION_ARG_NONE, &managed, "Run under the Noctalia plugin's supervision", NULL },
         { "no-auto-restart", 0, 0, G_OPTION_ARG_NONE, &no_auto_restart, "Disable retries after a managed session error", NULL },
         { "no-quick-tools", 0, 0, G_OPTION_ARG_NONE, &no_quick, "Hide quick tools", NULL },
@@ -3955,15 +3933,13 @@ int main(int argc, char **argv)
         g_printerr("--offset-y is too large to reserve space safely.\n");
         return 2;
     }
-    if (!parse_ui_color(background_color, &p.scene.background_rgb) ||
-        !parse_ui_color(accent_color, &p.scene.accent_rgb)) {
+    if (!island_theme_parse_color(background_color, &p.scene.background_rgb) ||
+        !island_theme_parse_color(accent_color, &p.scene.accent_rgb)) {
         g_printerr("--background-color and --accent-color expect RRGGBB or #RRGGBB.\n");
         return 2;
     }
-    if (p.scene.accent_rgb) {
-        fixed_accent = TRUE;
+    if (p.scene.accent_rgb)
         p.cover_accent = FALSE;
-    }
     if (p.ui_scale < MIN_UI_SCALE || p.ui_scale > MAX_UI_SCALE) {
         g_printerr("--ui-scale must be between %d and %d.\n", MIN_UI_SCALE, MAX_UI_SCALE);
         return 2;
@@ -4120,9 +4096,7 @@ int main(int argc, char **argv)
         p.artwork = island_artwork_new(artwork_changed, &p);
     if (p.media && synced_lyrics)
         p.lyrics = island_lyrics_new();
-    IslandTheme *theme = p.smoke || fixed_accent ? NULL :
-        island_theme_new(NULL, accent_changed, &p);
-    p.scene.accent = island_theme_accent(theme);
+    p.scene.accent = ISLAND_DEFAULT_ACCENT;
     GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(p.window));
     p.monitors = gdk_display_get_monitors(display);
     g_autoptr(GdkMonitor) monitor = target_monitor(&p);
@@ -4257,7 +4231,6 @@ int main(int argc, char **argv)
     g_free(p.player_entry);
     g_free(p.compact_title);
     g_free(p.compact_artist);
-    island_theme_free(theme);
     if (p.tick_id)
         gtk_widget_remove_tick_callback(p.area, p.tick_id);
     g_clear_handle_id(&p.close_id, g_source_remove);
