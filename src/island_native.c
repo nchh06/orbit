@@ -20,13 +20,18 @@ enum {
     DISMISSED = 2,
     CLOSED_BY_CALL = 3,
     UNDEFINED_REASON = 4,
+    MAX_SECONDARY_ACTIONS = 8,
+    MAX_ACTION_KEY = 128,
+    MAX_ACTION_LABEL = 256,
+    MAX_ACTION_VALUES = 512,
 };
 
 typedef struct {
     guint id;
     char *sender, *app, *summary, *body, *icon, *desktop;
-    gboolean action, resident, transient, suppress_sound, default_timeout;
-    gboolean held;
+    GVariant *actions;
+    gboolean resident, transient, suppress_sound, default_timeout;
+    gboolean held, action_invalidated;
     guchar urgency;
     gint64 expires_at;
     guint64 arrival_revision;
@@ -37,7 +42,7 @@ struct IslandNative {
     GMainContext *context;
     GSource *timer;
     GQueue notices, arrivals;
-    guint registration, last_id;
+    guint registration, owner_subscription, last_id;
     guint64 revision;
     int seconds;
     gboolean owned, hide, track_arrivals;
@@ -70,6 +75,7 @@ static void notice_free(gpointer data)
     g_free(notice->body);
     g_free(notice->icon);
     g_free(notice->desktop);
+    g_variant_unref(notice->actions);
     g_free(notice);
 }
 
@@ -190,16 +196,88 @@ static void schedule_expiry(IslandNative *native)
     g_source_attach(native->timer, native->context);
 }
 
-static gboolean default_action(GVariant *actions)
+static gboolean valid_action_text(const char *text, gsize max, gboolean allow_empty)
 {
-    gsize count = g_variant_n_children(actions);
-    for (gsize i = 0; i + 1 < count; i += 2) {
-        const char *key;
-        g_variant_get_child(actions, i, "&s", &key);
-        if (!strcmp(key, "default"))
+    gsize len = 0;
+    while (len <= max && text[len])
+        len++;
+    if (len > max || !g_utf8_validate(text, len, NULL))
+        return FALSE;
+    if (!len)
+        return allow_empty;
+    gboolean nonblank = FALSE;
+    for (const char *p = text; *p; p = g_utf8_next_char(p)) {
+        const gunichar ch = g_utf8_get_char(p);
+        if (g_unichar_iscntrl(ch))
+            return FALSE;
+        nonblank |= !g_unichar_isspace(ch);
+    }
+    return nonblank;
+}
+
+static gboolean has_action(GVariant *actions, const char *key)
+{
+    for (gsize i = 0; i < g_variant_n_children(actions); i += 2) {
+        const char *stored;
+        g_variant_get_child(actions, i, "&s", &stored);
+        if (g_str_equal(stored, key))
             return TRUE;
     }
     return FALSE;
+}
+
+static GVariant *hidden_actions(GVariant *actions)
+{
+    static const char *const primary[] = { "default", "" };
+    return g_variant_ref_sink(has_action(actions, "default") ?
+        g_variant_new_strv(primary, G_N_ELEMENTS(primary)) : g_variant_new_strv(NULL, 0));
+}
+
+static GVariant *parse_actions(GVariant *actions, gboolean hide)
+{
+    const gsize count = g_variant_n_children(actions);
+    /* Reject the entire oversized list rather than trust a prefix that
+     * could omit an ambiguous occurrence of a retained key. */
+    if (count > MAX_ACTION_VALUES)
+        return g_variant_ref_sink(g_variant_new_strv(NULL, 0));
+
+    /* Count keys before filtering labels or applying the limit. A malformed
+     * duplicate (even an unpaired final key) is still ambiguous. */
+    g_autoptr(GHashTable) counts = g_hash_table_new(g_str_hash, g_str_equal);
+    for (gsize i = 0; i < count; i += 2) {
+        const char *key;
+        g_variant_get_child(actions, i, "&s", &key);
+        if (valid_action_text(key, MAX_ACTION_KEY, FALSE) && (!hide || g_str_equal(key, "default"))) {
+            gpointer seen = g_hash_table_lookup(counts, key);
+            g_hash_table_replace(counts, (gpointer)key, GINT_TO_POINTER(seen ? 2 : 1));
+        }
+    }
+    GVariantBuilder result;
+    g_variant_builder_init(&result, G_VARIANT_TYPE_STRING_ARRAY);
+    guint secondary = 0;
+    for (gsize i = 0; i + 1 < count; i += 2) {
+        const char *key, *label;
+        g_variant_get_child(actions, i, "&s", &key);
+        const gboolean primary = g_str_equal(key, "default");
+        if ((!primary && (hide || secondary == MAX_SECONDARY_ACTIONS)) ||
+            !valid_action_text(key, MAX_ACTION_KEY, FALSE) ||
+            g_hash_table_lookup(counts, key) != GINT_TO_POINTER(1))
+            continue;
+        g_variant_get_child(actions, i + 1, "&s", &label);
+        if (!valid_action_text(label, MAX_ACTION_LABEL, primary))
+            continue;
+        g_variant_builder_add(&result, "s", key);
+        g_variant_builder_add(&result, "s", hide ? "" : label);
+        secondary += !primary;
+    }
+    return g_variant_ref_sink(g_variant_builder_end(&result));
+}
+
+static void mark_arrival(IslandNative *native, Notice *notice)
+{
+    if (++native->revision == 0)
+        native->revision++;
+    notice->arrival_revision = native->revision;
 }
 
 static GVariant *notice_dict(const Notice *notice, gboolean history);
@@ -245,7 +323,7 @@ static guint notify(IslandNative *native, const char *sender, GVariant *paramete
         notice->summary = bounded_text(summary, 256);
         notice->body = bounded_text(body, 512);
     }
-    notice->action = default_action(actions);
+    notice->actions = parse_actions(actions, native->hide);
     g_variant_lookup(hints, "resident", "b", &notice->resident);
     g_variant_lookup(hints, "transient", "b", &notice->transient);
     g_variant_lookup(hints, "suppress-sound", "b", &notice->suppress_sound);
@@ -275,7 +353,7 @@ static guint notify(IslandNative *native, const char *sender, GVariant *paramete
         notice->id = native->last_id;
         g_queue_push_tail(&native->notices, notice);
     }
-    notice->arrival_revision = ++native->revision;
+    mark_arrival(native, notice);
     if (native->track_arrivals)
         record_arrival(native, notice);
     schedule_expiry(native);
@@ -322,6 +400,69 @@ static void method_call(GDBusConnection *connection, const char *sender, const c
     }
 }
 
+static void invalidate_actions(IslandNative *native, const char *sender)
+{
+    const gint64 now = g_get_monotonic_time();
+    gboolean changed = FALSE;
+    gboolean reschedule = FALSE;
+    for (GList *link = native->notices.head; link; link = link->next) {
+        Notice *notice = link->data;
+        /* A banner with no actions does not depend on a live sender. */
+        if (!g_variant_n_children(notice->actions) || (sender && !g_str_equal(sender, notice->sender)))
+            continue;
+        notice->action_invalidated = TRUE;
+        g_variant_unref(notice->actions);
+        notice->actions = g_variant_ref_sink(g_variant_new_strv(NULL, 0));
+        if (notice->held) {
+            notice->held = FALSE;
+            notice->expires_at = native->seconds ? now + (gint64)native->seconds * G_USEC_PER_SEC : 0;
+            reschedule = TRUE;
+        }
+        changed = TRUE;
+    }
+    /* Redact unconsumed arrivals in place, including those already expired.
+     * Keep the original arrival revision so this cannot replay a banner. */
+    for (GList *link = native->arrivals.head; link; link = link->next) {
+        GVariant *item = link->data;
+        const char *origin;
+        if (!g_variant_lookup(item, "sender", "&s", &origin) || (sender && !g_str_equal(sender, origin)))
+            continue;
+        g_autoptr(GVariant) actions = g_variant_lookup_value(item, "actions", G_VARIANT_TYPE_STRING_ARRAY);
+        if (!actions || !g_variant_n_children(actions))
+            continue;
+        GVariantDict dict;
+        g_variant_dict_init(&dict, item);
+        g_variant_dict_insert_value(&dict, "actions", g_variant_new_strv(NULL, 0));
+        link->data = g_variant_ref_sink(g_variant_dict_end(&dict));
+        g_variant_unref(item);
+        changed = TRUE;
+    }
+    if (changed)
+        native->revision++;
+    if (reschedule)
+        schedule_expiry(native);
+}
+
+static void owner_changed(GDBusConnection *connection, const char *sender, const char *path,
+                          const char *interface, const char *signal, GVariant *parameters,
+                          gpointer data)
+{
+    (void)sender;
+    (void)path;
+    (void)interface;
+    (void)signal;
+    IslandNative *native = data;
+    const char *name, *previous, *current;
+    g_variant_get(parameters, "(&s&s&s)", &name, &previous, &current);
+    if (g_str_equal(name, NOTIFY_NAME) &&
+        g_str_equal(previous, g_dbus_connection_get_unique_name(connection))) {
+        native->owned = FALSE;
+        invalidate_actions(native, NULL);
+    } else if (g_dbus_is_unique_name(name) && !*current) {
+        invalidate_actions(native, name);
+    }
+}
+
 IslandNative *island_native_new(void)
 {
     static const GDBusInterfaceVTable vtable = { .method_call = method_call };
@@ -340,6 +481,9 @@ IslandNative *island_native_new(void)
     native->connection = connection;
     native->context = g_main_context_ref_thread_default();
     native->seconds = DEFAULT_SECONDS;
+    native->owner_subscription = g_dbus_connection_signal_subscribe(connection,
+        BUS_NAME, BUS_NAME, "NameOwnerChanged", BUS_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        owner_changed, native, NULL);
     native->registration = g_dbus_connection_register_object(connection, NOTIFY_PATH,
         info->interfaces[0], &vtable, native, NULL, NULL);
     if (!native->registration) {
@@ -444,6 +588,7 @@ void island_native_free(IslandNative *native)
     }
     if (native->registration)
         g_dbus_connection_unregister_object(native->connection, native->registration);
+    g_dbus_connection_signal_unsubscribe(native->connection, native->owner_subscription);
     if (!g_dbus_connection_is_closed(native->connection))
         g_dbus_connection_close_sync(native->connection, NULL, NULL);
     g_object_unref(native->connection);
@@ -476,9 +621,7 @@ static GVariant *notice_dict(const Notice *notice, gboolean history)
     add_text(&dict, "desktop_entry", notice->desktop);
     /* The bus assigned this unique name; never use a PID from notification hints. */
     add_text(&dict, "sender", notice->sender);
-    static const char *const action[] = { "default", "", NULL };
-    g_variant_builder_add(&dict, "{sv}", "actions",
-        g_variant_new_strv(notice->action ? action : NULL, notice->action ? 2 : 0));
+    g_variant_builder_add(&dict, "{sv}", "actions", notice->actions);
     g_variant_builder_add(&dict, "{sv}", "suppress_sound", g_variant_new_boolean(notice->suppress_sound));
     g_variant_builder_add(&dict, "{sv}", "urgency", g_variant_new_byte(notice->urgency));
     g_variant_builder_add(&dict, "{sv}", "default_timeout",
@@ -541,20 +684,38 @@ void island_native_close(IslandNative *native, guint id, guint reason)
     }
 }
 
-gboolean island_native_invoke(IslandNative *native, guint id, const char *token)
+gboolean island_native_actions_live(IslandNative *native, guint id, guint64 revision)
 {
+    if (!island_native_owned(native) || !revision)
+        return FALSE;
+    GList *link = find_notice(native, id);
+    const Notice *notice = link ? link->data : NULL;
+    return notice && notice->arrival_revision == revision && !notice->action_invalidated &&
+        g_variant_n_children(notice->actions) > 0 &&
+        (!notice->expires_at || notice->expires_at > g_get_monotonic_time());
+}
+
+gboolean island_native_invoke_key(IslandNative *native, guint id, guint64 revision,
+                                  const char *key, const char *token)
+{
+    if (!island_native_owned(native) || !revision || !key ||
+        !valid_action_text(key, MAX_ACTION_KEY, FALSE))
+        return FALSE;
     prune_expired(native);
     GList *link = find_notice(native, id);
     const Notice *notice = link ? link->data : NULL;
-    if (!island_native_owned(native) || !notice || !notice->action)
+    if (!notice || notice->arrival_revision != revision || notice->action_invalidated ||
+        !g_dbus_is_unique_name(notice->sender) || !has_action(notice->actions, key))
         return FALSE;
     /* The optional focus hint goes only to the original client, before its
-     * action. A missing or rejected hint must not suppress the click. */
+     * action. A missing or rejected hint must not suppress the click. The
+     * disconnect signal may still be pending; a unique name cannot
+     * be reassigned, and queuing a signal does not acknowledge delivery. */
     if (token && *token && g_utf8_validate(token, -1, NULL))
         g_dbus_connection_emit_signal(native->connection, notice->sender, NOTIFY_PATH,
             NOTIFY_NAME, "ActivationToken", g_variant_new("(us)", id, token), NULL);
     if (!g_dbus_connection_emit_signal(native->connection, notice->sender, NOTIFY_PATH,
-            NOTIFY_NAME, "ActionInvoked", g_variant_new("(us)", id, "default"), NULL))
+            NOTIFY_NAME, "ActionInvoked", g_variant_new("(us)", id, key), NULL))
         return FALSE;
     if (!notice->resident) {
         close_notice(native, link, DISMISSED);
@@ -563,12 +724,18 @@ gboolean island_native_invoke(IslandNative *native, guint id, const char *token)
     return TRUE;
 }
 
+gboolean island_native_invoke(IslandNative *native, guint id, const char *token)
+{
+    return island_native_owned(native) && island_native_invoke_key(native, id,
+        island_native_arrival_revision(native, id), "default", token);
+}
+
 void island_native_hold(IslandNative *native, guint id)
 {
     prune_expired(native);
     GList *link = find_notice(native, id);
     Notice *notice = link ? link->data : NULL;
-    if (!notice || !notice->default_timeout || notice->held)
+    if (!notice || !notice->default_timeout || notice->held || notice->action_invalidated)
         return;
     notice->expires_at = native->seconds ?
         g_get_monotonic_time() + (gint64)native->seconds * G_USEC_PER_SEC : 0;
@@ -583,7 +750,7 @@ void island_native_sync_queue(IslandNative *native, const guint *ids, guint coun
     prune_expired(native);
     for (GList *link = native->notices.head; link; link = link->next) {
         Notice *notice = link->data;
-        if (!notice->default_timeout)
+        if (!notice->default_timeout || notice->action_invalidated)
             continue;
         gboolean queued = FALSE;
         for (guint i = 0; i < count && !queued; i++)
@@ -607,6 +774,12 @@ void island_native_configure(IslandNative *native, gboolean hide, int seconds)
     g_queue_clear_full(&native->arrivals, (GDestroyNotify)g_variant_unref);
     for (GList *link = native->notices.head; link; link = link->next) {
         Notice *notice = link->data;
+        g_autoptr(GVariant) actions = hidden_actions(notice->actions);
+        if (!g_variant_equal(actions, notice->actions)) {
+            g_variant_unref(notice->actions);
+            notice->actions = g_steal_pointer(&actions);
+            mark_arrival(native, notice);
+        }
         if (notice->summary || notice->body) {
             g_clear_pointer(&notice->summary, g_free);
             g_clear_pointer(&notice->body, g_free);

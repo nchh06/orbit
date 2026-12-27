@@ -21,6 +21,13 @@ void island_native_free(IslandNative *native);
 GVariant *island_native_snapshot(IslandNative *native);
 guint64 island_native_revision(IslandNative *native);
 void island_native_close(IslandNative *native, guint id, guint reason);
+/* Check whether this exact arrival still has an action, without IPC or mutation. */
+gboolean island_native_actions_live(IslandNative *native, guint id, guint64 revision);
+/* Invoke only a current key for this exact, nonzero arrival revision.
+ * TRUE means the action signal was queued, not that the client acted on it. */
+gboolean island_native_invoke_key(IslandNative *native, guint id, guint64 revision,
+                                  const char *key, const char *token);
+/* Invoke the current default action, if any. */
 gboolean island_native_invoke(IslandNative *native, guint id, const char *token);
 /* Restart an active default-timeout notice's deadline; zero stays persistent. */
 void island_native_hold(IslandNative *native, guint id);

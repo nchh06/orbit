@@ -63,15 +63,13 @@ static GVariant *hints(gboolean resident)
     return g_variant_builder_end(&builder);
 }
 
-static guint notify(GDBusConnection *client, guint replaces, const char *icon, const char *title,
-                    const char *body, gboolean action, GVariant *options, gint timeout)
+static guint notify_actions(GDBusConnection *client, guint replaces, const char *icon, const char *title,
+                            const char *body, const char *const *actions, GVariant *options, gint timeout)
 {
-    const char *const actions[] = { "extra", "Ignore", "default", "Ignore label", NULL };
-    const char *const no_default[] = { "extra", "Ignore", "default", NULL };
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) result = call(client, "Notify",
         g_variant_new("(susss^as@a{sv}i)", "Mock", replaces, icon, title, body,
-                      action ? actions : no_default,
+                       actions,
                       options ? options : g_variant_new_array(G_VARIANT_TYPE("{sv}"), NULL, 0),
                       timeout), &error);
     g_assert_no_error(error);
@@ -79,6 +77,15 @@ static guint notify(GDBusConnection *client, guint replaces, const char *icon, c
     g_variant_get(result, "(u)", &id);
     g_assert_cmpuint(id, >, 0);
     return id;
+}
+
+static guint notify(GDBusConnection *client, guint replaces, const char *icon, const char *title,
+                    const char *body, gboolean action, GVariant *options, gint timeout)
+{
+    const char *const actions[] = { "extra", "Ignore", "default", "Default label", NULL };
+    const char *const no_default[] = { "extra", "Ignore", "default", NULL };
+    return notify_actions(client, replaces, icon, title, body,
+                          action ? actions : no_default, options, timeout);
 }
 
 static void test_ownership(void)
@@ -185,12 +192,10 @@ static void test_snapshot(void)
     g_assert_false(g_variant_lookup(second, "icon", "&s", &text));
     g_assert_false(g_variant_lookup(first, "image-path", "&s", &text));
     g_assert_false(g_variant_lookup(first, "x-private", "&s", &text));
+    const char *const expected_actions[] = { "extra", "Ignore", "default", "Default label", NULL };
     g_autoptr(GVariant) actions = g_variant_lookup_value(first, "actions", G_VARIANT_TYPE_STRING_ARRAY);
-    g_assert_cmpuint(g_variant_n_children(actions), ==, 2);
-    g_variant_get_child(actions, 0, "&s", &text);
-    g_assert_cmpstr(text, ==, "default");
-    g_variant_get_child(actions, 1, "&s", &text);
-    g_assert_cmpstr(text, ==, "");
+    g_autoptr(GVariant) expected = g_variant_ref_sink(g_variant_new_strv(expected_actions, -1));
+    g_assert_true(g_variant_equal(actions, expected));
     gboolean flag;
     guchar urgency;
     g_assert_true(g_variant_lookup(first, "transient", "b", &flag));
@@ -229,6 +234,7 @@ static void test_snapshot(void)
 
 typedef struct {
     GMainLoop *loop;
+    const char *expected_key;
     guint id[10], reason[10], count, expected;
 } Signals;
 
@@ -250,7 +256,7 @@ static void signal_cb(GDBusConnection *connection, const char *sender, const cha
     } else if (!strcmp(signal, "ActionInvoked")) {
         const char *action;
         g_variant_get(parameters, "(u&s)", &signals->id[i], &action);
-        g_assert_cmpstr(action, ==, "default");
+        g_assert_cmpstr(action, ==, signals->expected_key ? signals->expected_key : "default");
         signals->reason[i] = 0;
     } else {
         g_assert_cmpstr(signal, ==, "NotificationClosed");
@@ -316,9 +322,13 @@ static void test_signals_and_expiry(void)
     revision = island_native_revision(native);
     expect_signal(&signals, 4, expires, 1); /* Timer emits without a snapshot read. */
     g_assert_cmpuint(island_native_revision(native), >, revision);
-    guint short_lived = notify(client, 0, "", "", "", FALSE, NULL, 30);
+    guint short_lived = notify(client, 0, "", "", "", TRUE, NULL, 150);
+    guint64 short_revision = island_native_arrival_revision(native, short_lived);
+    g_assert_true(island_native_actions_live(native, short_lived, short_revision));
     island_native_hold(native, short_lived); /* Explicit timeout cannot be renewed. */
-    g_usleep(50 * 1000); /* No main-context iteration; revision must prune itself. */
+    g_usleep(200 * 1000); /* No main-context iteration; revision must prune itself. */
+    g_assert_false(island_native_actions_live(native, short_lived, short_revision));
+    g_assert_cmpuint(island_native_arrival_revision(native, short_lived), ==, short_revision);
     revision = island_native_revision(native);
     expect_signal(&signals, 5, short_lived, 1);
     g_autoptr(GVariant) snapshot = island_native_snapshot(native);
@@ -343,6 +353,224 @@ static void test_signals_and_expiry(void)
     island_native_free(native);
 }
 
+static guint64 expect_actions(GVariant *rows, const char *const *expected)
+{
+    g_assert_cmpuint(g_variant_n_children(rows), ==, 1);
+    g_autoptr(GVariant) row = g_variant_get_child_value(rows, 0);
+    g_autoptr(GVariant) actions = g_variant_lookup_value(row, "actions", G_VARIANT_TYPE_STRING_ARRAY);
+    g_autoptr(GVariant) wanted = g_variant_ref_sink(g_variant_new_strv(expected, -1));
+    g_assert_nonnull(actions);
+    g_assert_true(g_variant_equal(actions, wanted));
+    guint64 revision = 0;
+    g_assert_true(g_variant_lookup(row, "arrival_revision", "t", &revision));
+    g_assert_cmpuint(revision, >, 0);
+    return revision;
+}
+
+static void test_action_pairs_and_privacy(void)
+{
+    g_autoptr(GDBusConnection) client = client_new();
+    IslandNative *native = island_native_new();
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    island_native_enable_arrivals(native);
+    g_autofree char *long_key = g_strnfill(129, 'a');
+    g_autofree char *long_label = g_strnfill(257, 'b');
+    const char *const input[] = {
+        "dup", "Ambiguous", "", "Empty key", "blank", "", "ctl", "A\nB",
+        long_key, "Long key", "long-label", long_label, "dup2", "Unpaired duplicate",
+        "a", "Tiếng Việt", "b", "B", "c", "C", "d", "D", "e", "E", "f", "F",
+        "g", "G", "h", "H", "i", "Over limit", "default", "",
+        "dup", "", "dup2", NULL,
+    };
+    const char *const valid[] = {
+        "a", "Tiếng Việt", "b", "B", "c", "C", "d", "D", "e", "E", "f", "F",
+        "g", "G", "h", "H", "default", "", NULL,
+    };
+    const char *const private[] = { "default", "", NULL };
+    guint id = notify_actions(client, 0, "", "", "", input, NULL, 0);
+    g_autoptr(GVariant) snapshot = island_native_snapshot(native);
+    g_autoptr(GVariant) arrivals = island_native_take_arrivals(native);
+    guint64 revision = expect_actions(snapshot, valid);
+    g_assert_cmpuint(expect_actions(arrivals, valid), ==, revision);
+    g_assert_false(island_native_invoke_key(native, id, revision, "dup", NULL));
+    g_assert_false(island_native_invoke_key(native, id, revision, "dup2", NULL));
+    g_assert_false(island_native_invoke_key(native, id, revision, "i", NULL));
+
+    const char *const updated[] = { "a", "Nhạy cảm", "default", "Nhãn riêng", NULL };
+    g_assert_cmpuint(notify_actions(client, id, "", "", "", updated, NULL, 0), ==, id);
+    guint64 updated_revision = island_native_arrival_revision(native, id);
+    g_assert_cmpuint(updated_revision, >, revision);
+    island_native_configure(native, TRUE, 0);
+    g_clear_pointer(&snapshot, g_variant_unref);
+    snapshot = island_native_snapshot(native);
+    guint64 hidden_revision = expect_actions(snapshot, private);
+    g_assert_cmpuint(hidden_revision, >, updated_revision);
+    g_assert_false(island_native_invoke_key(native, id, updated_revision, "default", NULL));
+    g_assert_false(island_native_invoke_key(native, id, hidden_revision, "a", NULL));
+    g_clear_pointer(&arrivals, g_variant_unref);
+    arrivals = island_native_take_arrivals(native);
+    g_assert_cmpuint(g_variant_n_children(arrivals), ==, 0);
+
+    g_assert_cmpuint(notify_actions(client, id, "", "", "", updated, NULL, 0), ==, id);
+    island_native_configure(native, FALSE, 0);
+    g_clear_pointer(&snapshot, g_variant_unref);
+    snapshot = island_native_snapshot(native);
+    g_clear_pointer(&arrivals, g_variant_unref);
+    arrivals = island_native_take_arrivals(native);
+    g_assert_cmpuint(expect_actions(snapshot, private), ==, expect_actions(arrivals, private));
+
+    const char *const ambiguous[] = { "default", "Open", "default", "", NULL };
+    g_assert_cmpuint(notify_actions(client, id, "", "", "", ambiguous, NULL, 0), ==, id);
+    g_assert_false(island_native_invoke(native, id, NULL));
+    const char *oversized[514] = { "default", "" };
+    for (guint i = 2; i < G_N_ELEMENTS(oversized) - 1; i++)
+        oversized[i] = "x";
+    g_assert_cmpuint(notify_actions(client, id, "", "", "", oversized, NULL, 0), ==, id);
+    g_assert_false(island_native_actions_live(native, id, island_native_arrival_revision(native, id)));
+    g_assert_false(island_native_invoke(native, id, NULL));
+    island_native_free(native);
+}
+
+static void test_invoke_key(void)
+{
+    g_autoptr(GDBusConnection) client = client_new();
+    g_autoptr(GDBusConnection) other = client_new();
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    Signals signals = { .loop = loop, .expected_key = "extra" };
+    Signals observer = { .loop = loop, .expected_key = "extra" };
+    IslandNative *native = island_native_new();
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    island_native_enable_arrivals(native);
+    island_native_configure(native, FALSE, 1);
+    guint subscription = g_dbus_connection_signal_subscribe(client, NULL, NAME, NULL,
+        PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, signal_cb, &signals, NULL);
+    guint observation = g_dbus_connection_signal_subscribe(other, NULL, NAME, NULL,
+        PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, signal_cb, &observer, NULL);
+
+    guint id = notify(client, 0, "", "", "", TRUE, hints(TRUE), 0);
+    guint64 revision = island_native_arrival_revision(native, id);
+    const char *const updated[] = { "extra", "Only the label changed", "default", "Default label", NULL };
+    g_assert_cmpuint(notify_actions(client, id, "", "", "", updated, hints(TRUE), -1), ==, id);
+    island_native_sync_queue(native, &id, 1);
+    guint64 current = island_native_arrival_revision(native, id);
+    g_assert_cmpuint(current, >, revision);
+    g_assert_true(island_native_actions_live(native, id, current));
+    g_assert_false(island_native_actions_live(native, id, revision));
+    g_assert_false(island_native_actions_live(native, id, 0));
+    g_assert_false(island_native_invoke_key(native, id, 0, "extra", NULL));
+    g_assert_false(island_native_invoke_key(native, id, revision, "extra", NULL));
+    g_assert_false(island_native_invoke_key(native, id, current, "Only the label changed", NULL));
+    g_assert_false(island_native_invoke_key(native, id, current, NULL, NULL));
+    g_assert_true(island_native_invoke_key(native, id, current, "extra", "synthetic-focus"));
+    expect_signal(&signals, 0, id, 5);
+    expect_signal(&signals, 1, id, 0);
+    g_assert_cmpuint(island_native_arrival_revision(native, id), ==, current);
+
+    guint ordinary = notify(client, 0, "", "", "", TRUE, NULL, 0);
+    guint64 ordinary_revision = island_native_arrival_revision(native, ordinary);
+    g_assert_true(island_native_invoke_key(native, ordinary, ordinary_revision, "extra", "\xff"));
+    expect_signal(&signals, 2, ordinary, 0);
+    expect_signal(&signals, 3, ordinary, 2);
+    g_assert_false(island_native_invoke_key(native, ordinary, ordinary_revision, "extra", NULL));
+
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) caps = call(other, "GetCapabilities", NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(caps);
+    g_assert_cmpuint(observer.count, ==, 0);
+    g_dbus_connection_signal_unsubscribe(client, subscription);
+    g_dbus_connection_signal_unsubscribe(other, observation);
+    guint64 before_disconnect = island_native_revision(native);
+    g_assert_true(g_dbus_connection_close_sync(client, NULL, &error));
+    g_assert_no_error(error);
+    const char *sender = g_dbus_connection_get_unique_name(client);
+    g_autoptr(GVariant) absent = bus_call(other, "GetNameOwner", g_variant_new("(s)", sender), &error);
+    g_assert_null(absent);
+    g_assert_error(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+    g_clear_error(&error);
+    /* The daemon queued NameOwnerChanged on Native's connection before this reply. */
+    GDBusConnection *connection = island_native_connection(native);
+    g_autoptr(GVariant) barrier = bus_call(connection, "GetId", NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(barrier);
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    g_assert_false(island_native_actions_live(native, id, current));
+    g_assert_false(island_native_invoke_key(native, id, current, "extra", NULL));
+    g_assert_cmpuint(island_native_revision(native), >, before_disconnect);
+    g_autoptr(GVariant) snapshot = island_native_snapshot(native);
+    static const char *const empty[] = { NULL };
+    g_assert_cmpuint(expect_actions(snapshot, empty), ==, current);
+    g_autoptr(GVariant) arrivals = island_native_take_arrivals(native);
+    g_assert_cmpuint(g_variant_n_children(arrivals), ==, 2);
+    g_autoptr(GVariant) arrival = g_variant_get_child_value(arrivals, 1);
+    g_autoptr(GVariant) actions = g_variant_lookup_value(arrival, "actions", G_VARIANT_TYPE_STRING_ARRAY);
+    g_assert_nonnull(actions);
+    g_assert_cmpuint(g_variant_n_children(actions), ==, 0);
+    /* A stale banner/history hold must not make the dead sender's notice permanent. */
+    guint owner_test = notify(other, 0, "", "", "", TRUE, NULL, -1);
+    guint64 owner_revision = island_native_arrival_revision(native, owner_test);
+    const guint held[] = { id, owner_test };
+    island_native_sync_queue(native, held, G_N_ELEMENTS(held));
+    g_usleep(1100 * 1000);
+    g_assert_true(island_native_actions_live(native, owner_test, owner_revision));
+    g_clear_pointer(&snapshot, g_variant_unref);
+    snapshot = island_native_snapshot(native);
+    g_assert_cmpuint(g_variant_n_children(snapshot), ==, 1);
+    g_assert_cmpuint(island_native_arrival_revision(native, id), ==, 0);
+
+    g_autoptr(GVariant) released = bus_call(connection, "ReleaseName", g_variant_new("(s)", NAME), &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(released);
+    while (g_main_context_iteration(NULL, FALSE)) {}
+    g_assert_false(island_native_owned(native));
+    g_assert_false(island_native_actions_live(native, owner_test, owner_revision));
+    g_assert_false(island_native_invoke_key(native, owner_test, owner_revision, "extra", NULL));
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    g_assert_false(island_native_actions_live(native, owner_test, owner_revision));
+    g_assert_false(island_native_invoke_key(native, owner_test, owner_revision, "extra", NULL));
+    island_native_free(native);
+}
+
+static void test_actionless_queue_after_disconnect(void)
+{
+    g_autoptr(GDBusConnection) client = client_new();
+    g_autoptr(GDBusConnection) observer = client_new();
+    IslandNative *native = island_native_new();
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    island_native_configure(native, FALSE, 1);
+
+    static const char *const empty[] = { NULL };
+    guint id = notify_actions(client, 0, "", "", "", empty, NULL, -1);
+    guint64 revision = island_native_arrival_revision(native, id);
+    island_native_sync_queue(native, &id, 1);
+
+    g_autoptr(GError) error = NULL;
+    g_assert_true(g_dbus_connection_close_sync(client, NULL, &error));
+    g_assert_no_error(error);
+    g_autoptr(GVariant) absent = bus_call(observer, "GetNameOwner",
+        g_variant_new("(s)", g_dbus_connection_get_unique_name(client)), &error);
+    g_assert_null(absent);
+    g_assert_error(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+    g_clear_error(&error);
+    /* Wait for Native's connection to receive the queued NameOwnerChanged. */
+    g_autoptr(GVariant) barrier = bus_call(island_native_connection(native), "GetId", NULL, &error);
+    g_assert_no_error(error);
+    g_assert_nonnull(barrier);
+    while (g_main_context_iteration(NULL, FALSE)) {}
+
+    g_usleep(1100 * 1000);
+    g_autoptr(GVariant) snapshot = island_native_snapshot(native);
+    g_assert_cmpuint(expect_actions(snapshot, empty), ==, revision);
+
+    island_native_sync_queue(native, NULL, 0);
+    g_assert_cmpuint(island_native_arrival_revision(native, id), ==, revision);
+    g_usleep(1100 * 1000);
+    g_clear_pointer(&snapshot, g_variant_unref);
+    snapshot = island_native_snapshot(native);
+    g_assert_cmpuint(g_variant_n_children(snapshot), ==, 0);
+    island_native_free(native);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -351,6 +579,9 @@ int main(int argc, char **argv)
     g_test_add_func("/native/ownership", test_ownership);
     g_test_add_func("/native/snapshot", test_snapshot);
     g_test_add_func("/native/signals-and-expiry", test_signals_and_expiry);
+    g_test_add_func("/native/action-pairs-and-privacy", test_action_pairs_and_privacy);
+    g_test_add_func("/native/invoke-key", test_invoke_key);
+    g_test_add_func("/native/actionless-queue-after-disconnect", test_actionless_queue_after_disconnect);
     int result = g_test_run();
     g_test_dbus_down(bus);
     g_clear_object(&bus);
