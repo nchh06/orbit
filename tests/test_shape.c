@@ -812,7 +812,7 @@ static void check_button_highlight(void)
     s.page = PAGE_NOTIFICATIONS;
     s.height = 256;
     CHECK(island_view_button_at(&s, s.x + 50, s.y + 100, NULL));
-    CHECK(!island_view_button_at(&s, s.x + 50, s.y + 100 + 47, NULL));
+    CHECK(island_view_button_at(&s, s.x + 50, s.y + 100 + 47, NULL)); /* Details even when read. */
     CHECK(island_view_button_at(&s, s.x + 50, s.y + 100 + 2 * 47, NULL));
     CHECK(island_view_button_at(&s, s.x + s.width - 43, s.y + 100 + 47, NULL));
     CHECK(island_view_button_at(&s, s.x + 40, header, NULL)); /* Back to Home. */
@@ -2594,6 +2594,78 @@ static void check_notification_center(void)
     cairo_surface_destroy(icon);
 }
 
+static void check_notification_actions(void)
+{
+    IslandNoticeRow rows[ISLAND_NOTICE_ROWS] = {
+        {.app = "Orbit Test", .title = "Build finished", .body = "Synthetic result", .action_count = 8,
+         .actions = {"Xem bản tổng hợp kết quả thông báo rất dài · 成功 · 🚀",
+                     "Archive", "Reply", "Later", "Mark read", "Share", "Flag", "Choose B"}},
+        {.app = "Orbit Test", .title = "No target", .body = "Nothing to open"},
+        {.app = "Orbit Test"},
+    };
+    for (guint w = 0; w < 2; ++w) {
+        IslandScene s = {
+            .x = 11, .y = 9, .width = w ? 440 : 680, .height = 256, .radius = 24,
+            .expansion = 1, .page_progress = 1, .page = PAGE_NOTIFICATIONS,
+            .expanded_clock = "16:48", .notification_center = TRUE,
+            .notices = rows, .notice_count = G_N_ELEMENTS(rows),
+        };
+        const double right = s.x + s.width - 28;
+        const double row = s.y + 105;
+        const double inline_x = right - (w ? 172 : 282);
+        cairo_rectangle_t b;
+        CHECK(island_view_notice_hit(&s, s.x + 90, row) == NOTICE_BODY);
+        CHECK(island_view_notice_hit(&s, inline_x, row) == NOTICE_ACTION);
+        CHECK(island_view_button_at(&s, inline_x, row, &b) && b.width == 104 && b.height == 30);
+        CHECK(island_view_notice_hit(&s, right - 60, row) == NOTICE_MORE);
+        CHECK(island_view_notice_hit(&s, right - 33, row) == 0); /* Gap before delete. */
+        CHECK(island_view_notice_hit(&s, right - 15, row) == NOTICE_DELETE);
+        CHECK(!island_view_notice_focusable(&s, NOTICE_ACTION + 2));
+        CHECK(!island_view_notice_focusable(&s, NOTICE_ACTION + 2 * ISLAND_NOTICE_ACTIONS));
+        CHECK(island_view_notice_focus_step(&s, 1) == NOTICE_BODY);
+        cairo_surface_t *list = render_scene(&s);
+
+        s.notice_mode = ISLAND_NOTICE_MORE;
+        CHECK(!island_view_notice_focusable(&s, NOTICE_DELETE));
+        CHECK(!island_view_notice_focusable(&s, NOTICE_CLEAR));
+        CHECK(island_view_notice_hit(&s, s.x + 48, s.y + 56) == NOTICE_BACK);
+        s.notice_focus = NOTICE_BACK;
+        const double column = (s.width - 56 - 6) / 2;
+        for (int i = 0; i < ISLAND_NOTICE_ACTIONS; ++i) {
+            CHECK(island_view_notice_focus_step(&s, 1) == NOTICE_ACTION + i);
+            s.notice_focus = NOTICE_ACTION + i;
+            const double x = s.x + 28 + (i % 2) * (column + 6) + column / 2;
+            const double y = s.y + 111 + (i / 2) * 39;
+            CHECK(island_view_notice_hit(&s, x, y) == s.notice_focus);
+            CHECK(island_view_button_at(&s, x, y, &b) && b.width == column && b.height == 33);
+        }
+        CHECK(island_view_notice_focus_step(&s, 1) == NOTICE_BACK);
+        CHECK(island_view_notice_focus_step(&s, -1) == NOTICE_ACTION + 6);
+        cairo_surface_t *focused = render_scene(&s);
+        s.notice_focus = 0;
+        cairo_surface_t *overflow = render_scene(&s);
+        CHECK(region_changes(list, overflow, s.x, s.y, s.x + s.width, s.y + 40) == 0);
+        CHECK(region_changes(focused, overflow, s.x, s.y + 210, s.x + s.width, s.y + 245) > 100);
+        CHECK(region_changes(focused, overflow, s.x, s.y, s.x + s.width, s.y + 210) == 0);
+        if (!w)
+            write_notice_preview(s, "notice-actions-overflow.png");
+
+        s.notice_mode = ISLAND_NOTICE_DETAILS;
+        s.notice_slot = 1;
+        CHECK(island_view_notice_focus_step(&s, 1) == NOTICE_BACK);
+        CHECK(!island_view_notice_focusable(&s, NOTICE_ACTION));
+        CHECK(island_view_notice_hit(&s, right - 15, row) == 0);
+        cairo_surface_t *details = render_scene(&s);
+        CHECK(region_changes(overflow, details, s.x, s.y, s.x + s.width, s.y + 40) == 0);
+        CHECK(region_changes(overflow, details, s.x, s.y + 94, s.x + s.width, s.y + 240) > 500);
+        cairo_surface_destroy(details);
+        cairo_surface_destroy(overflow);
+        cairo_surface_destroy(focused);
+        cairo_surface_destroy(list);
+    }
+    puts("Notification center: inline/overflow hits, eight keyboard stops, focus ring and clock passed");
+}
+
 int main(void)
 {
     check_custom_colors();
@@ -2619,6 +2691,7 @@ int main(void)
     check_quick_tools();
     check_home_shortcuts();
     check_notification_center();
+    check_notification_actions();
     check_cover_alignment();
     check_cover_crossfade();
     check_cover_options();

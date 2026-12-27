@@ -65,6 +65,14 @@ typedef struct {
     double damping;
 } Interaction;
 
+typedef struct {
+    int hit, offset;
+    guint id;
+    guint64 revision;
+    IslandNoticeMode mode;
+    double x, y;
+} NoticePress;
+
 static const Interaction default_interaction = {
     .hover_delay_ms = 140, .hover_growth = 6, .volume_step = 5,
     .volume_feedback_ms = 1600, .brightness_step = 5, .damping = .79,
@@ -129,6 +137,10 @@ typedef struct {
     IslandNoticeRow notice_rows[ISLAND_NOTICE_ROWS];
     guint notice_ids[ISLAND_NOTICE_ROWS];
     guint64 notice_revisions[ISLAND_NOTICE_ROWS], banner_revision;
+    guint notice_detail_id;
+    guint64 notice_detail_revision;
+    gboolean notice_key_held;
+    NoticePress notice_press;
     guint banner_id;
     gint64 banner_until, banner_sample;
     int banner_seconds;
@@ -1763,6 +1775,28 @@ static gboolean banner_expired(Preview *p, gint64 now)
     return now >= p->banner_until;
 }
 
+static int notice_hit_slot(int hit)
+{
+    if (hit >= NOTICE_BODY && hit < NOTICE_BODY + ISLAND_NOTICE_ROWS)
+        return hit - NOTICE_BODY;
+    if (hit >= NOTICE_DELETE && hit < NOTICE_DELETE + ISLAND_NOTICE_ROWS)
+        return hit - NOTICE_DELETE;
+    if (hit >= NOTICE_MORE && hit < NOTICE_MORE + ISLAND_NOTICE_ROWS)
+        return hit - NOTICE_MORE;
+    if (hit >= NOTICE_ACTION && hit < NOTICE_BACK)
+        return (hit - NOTICE_ACTION) / ISLAND_NOTICE_ACTIONS;
+    return -1;
+}
+
+static void reset_center_detail(Preview *p)
+{
+    p->notice_detail_id = 0;
+    p->scene.notice_mode = ISLAND_NOTICE_LIST;
+    p->scene.notice_slot = 0;
+    p->scene.notice_focus = 0;
+    p->notice_press.hit = 0;
+}
+
 static void sync_center(Preview *p)
 {
     IslandScene *s = &p->scene;
@@ -1778,11 +1812,15 @@ static void sync_center(Preview *p)
     const gboolean visible = s->page == PAGE_NOTIFICATIONS ||
         (p->page_started && s->previous_page == PAGE_NOTIFICATIONS);
     s->notices = visible ? p->notice_rows : NULL;
+    const int focused_slot = notice_hit_slot(s->notice_focus);
+    int detail_slot = -1;
     for (int i = 0; i < ISLAND_NOTICE_ROWS; ++i) {
         IslandNoticeRow *row = &p->notice_rows[i];
         const IslandMessage *m = visible ? island_notifications_at(p->notifications,
             s->notice_offset + i, &row->time, &row->unread) : NULL;
         if (!m || p->notice_ids[i] != m->id || p->notice_revisions[i] != m->revision) {
+            if (focused_slot == i)
+                s->notice_focus = 0;
             g_clear_pointer(&row->icon, cairo_surface_destroy);
             p->notice_ids[i] = m ? m->id : 0;
             p->notice_revisions[i] = m ? m->revision : 0;
@@ -1790,14 +1828,36 @@ static void sync_center(Preview *p)
                 row->icon = application_icon(p->area, m->desktop, m->icon);
         }
         if (m) {
-            row->app = m->app ? m->app : "Thông báo";
+            row->app = m->app;
             row->title = m->title;
             row->body = m->body;
             row->action = m->action;
+            row->pending = island_notifications_pending(p->notifications, m->id);
+            row->action_count = island_notifications_actions(p->notifications, m->id, m->revision,
+                                                              row->actions, ISLAND_NOTICE_ACTIONS);
+            if (p->notice_detail_id == m->id && p->notice_detail_revision == m->revision)
+                detail_slot = i;
         } else {
             *row = (IslandNoticeRow){0};
         }
     }
+    if (p->notice_detail_id) {
+        if (detail_slot < 0) {
+            reset_center_detail(p);
+        } else {
+            const IslandNoticeRow *row = &p->notice_rows[detail_slot];
+            s->notice_slot = detail_slot;
+            if (row->pending)
+                s->notice_mode = ISLAND_NOTICE_PENDING;
+            else if (s->notice_mode == ISLAND_NOTICE_PENDING)
+                s->notice_mode = island_notifications_focused(p->notifications,
+                    p->notice_detail_id, p->notice_detail_revision) ? ISLAND_NOTICE_FOCUSED : ISLAND_NOTICE_UNCONFIRMED;
+            else if (s->notice_mode == ISLAND_NOTICE_MORE && !row->action_count)
+                s->notice_mode = ISLAND_NOTICE_UNAVAILABLE;
+        }
+    }
+    if (s->notice_focus && !island_view_notice_focusable(s, s->notice_focus))
+        s->notice_focus = 0;
     if (visible) {
         update_button(p);
         gtk_widget_queue_draw(p->area);
@@ -2026,6 +2086,7 @@ static void set_expanded(Preview *p, gboolean expanded)
         leave_calendar(p);
         p->scene.time_open = FALSE;
         close_sources(p);
+        reset_center_detail(p);
         p->scene.page = PAGE_HOME;
         p->page_started = 0;
         p->scene.page_transition = FALSE;
@@ -2240,8 +2301,11 @@ static gboolean scroll_volume(GtkEventControllerScroll *controller, double dx,
         return FALSE;
 
     if (p->scene.page == PAGE_NOTIFICATIONS) {
-        p->scene.notice_offset += dy > 0 ? 1 : -1;
-        sync_center(p);
+        p->notice_press.hit = 0;
+        if (p->scene.notice_mode == ISLAND_NOTICE_LIST) {
+            p->scene.notice_offset += dy > 0 ? 1 : -1;
+            sync_center(p);
+        }
         return TRUE;
     }
     if (p->scene.page == PAGE_SHELF) {
@@ -2341,6 +2405,8 @@ static void show_page(Preview *p, IslandPage page)
 {
     if (page == PAGE_QUICK && !p->scene.quick)
         return;
+    if (page != p->scene.page)
+        reset_center_detail(p);
     if (p->scene.page == PAGE_QUICK && page != PAGE_QUICK)
         island_tools_close(&p->tools);
     if (page == PAGE_QUICK && p->scene.page != PAGE_QUICK)
@@ -2871,6 +2937,68 @@ static gboolean swipe_event(GtkEventControllerLegacy *controller, GdkEvent *even
     return TRUE;
 }
 
+static void center_back(Preview *p, gboolean keyboard)
+{
+    const int slot = p->scene.notice_slot;
+    const gboolean more = p->scene.notice_mode == ISLAND_NOTICE_MORE;
+    reset_center_detail(p);
+    if (keyboard)
+        p->scene.notice_focus = (more ? NOTICE_MORE : NOTICE_BODY) + slot;
+    sync_center(p);
+}
+
+static void center_dispatch(Preview *p, int hit, gboolean keyboard)
+{
+    if (!keyboard)
+        p->scene.notice_focus = 0;
+    if (hit == NOTICE_BELL) {
+        show_page(p, PAGE_NOTIFICATIONS);
+        return;
+    }
+    if (hit == NOTICE_BACK) {
+        center_back(p, keyboard);
+        return;
+    }
+    const int i = notice_hit_slot(hit);
+    if (hit == NOTICE_CLEAR) {
+        island_notifications_remove(p->notifications, 0);
+    } else if (hit == NOTICE_PREV || hit == NOTICE_NEXT) {
+        p->scene.notice_offset += hit == NOTICE_PREV ? -ISLAND_NOTICE_ROWS : ISLAND_NOTICE_ROWS;
+    } else if (i >= 0 && p->notice_ids[i]) {
+        const guint id = p->notice_ids[i];
+        const guint64 revision = p->notice_revisions[i];
+        const IslandNoticeRow *row = &p->notice_rows[i];
+        IslandNoticeMode mode;
+        if (hit == NOTICE_DELETE + i) {
+            island_notifications_remove(p->notifications, id);
+            sync_center(p);
+            return;
+        }
+        if (hit == NOTICE_MORE + i) {
+            mode = ISLAND_NOTICE_MORE;
+        } else {
+            const int index = hit == NOTICE_BODY + i ? -1 :
+                              (hit - NOTICE_ACTION) % ISLAND_NOTICE_ACTIONS;
+            const gboolean has_action = index >= 0 || row->action;
+            if (!island_notifications_pending(p->notifications, id) &&
+                island_notifications_activate(p->notifications, id, revision, index)) {
+                /* Dispatch is not proof that the sender opened the content. */
+                reset_center_detail(p);
+                sync_center(p);
+                set_expanded(p, FALSE);
+                return;
+            }
+            mode = island_notifications_pending(p->notifications, id) ? ISLAND_NOTICE_PENDING :
+                   has_action ? ISLAND_NOTICE_UNAVAILABLE : ISLAND_NOTICE_DETAILS;
+        }
+        p->notice_detail_id = id;
+        p->notice_detail_revision = revision;
+        p->scene.notice_mode = mode;
+        p->scene.notice_focus = keyboard ? NOTICE_BACK : 0;
+    }
+    sync_center(p);
+}
+
 static gboolean center_click(Preview *p, const IslandScene *scene, double x, double y)
 {
     if (!scene->notification_center || !p->expanded || scene->expansion < .85)
@@ -2878,25 +3006,63 @@ static gboolean center_click(Preview *p, const IslandScene *scene, double x, dou
     const int hit = island_view_notice_hit(scene, x, y);
     if (!hit)
         return FALSE;
-    if (hit == 1) {
-        show_page(p, PAGE_NOTIFICATIONS);
+    center_dispatch(p, hit, FALSE);
+    return TRUE;
+}
+
+static gboolean center_activation_key(guint key)
+{
+    return key == GDK_KEY_Return || key == GDK_KEY_KP_Enter || key == GDK_KEY_space;
+}
+
+static void key_released(GtkEventControllerKey *controller, guint keyval, guint keycode,
+                         GdkModifierType state, Preview *p)
+{
+    (void)keycode;
+    (void)state;
+    if (center_activation_key(keyval) &&
+        gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)) == GTK_WIDGET(p->window))
+        p->notice_key_held = FALSE;
+}
+
+static void center_focus_left(GtkEventControllerFocus *controller, Preview *p)
+{
+    if (gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)) == GTK_WIDGET(p->window)) {
+        p->notice_key_held = FALSE;
+        p->scene.notice_focus = 0;
+        gtk_widget_queue_draw(p->area);
+    }
+}
+
+static gboolean center_key(Preview *p, guint key, GdkModifierType modifiers, gboolean held)
+{
+    IslandScene *s = &p->scene;
+    if (!s->notification_center || !p->expanded || s->page != PAGE_NOTIFICATIONS ||
+        s->expansion < .85 || s->page_transition ||
+        (modifiers && modifiers != GDK_SHIFT_MASK))
+        return FALSE;
+    if (!modifiers && key == GDK_KEY_Escape && s->notice_mode != ISLAND_NOTICE_LIST) {
+        center_back(p, TRUE);
         return TRUE;
     }
-    if (hit == 2)
-        island_notifications_remove(p->notifications, 0);
-    else if (hit == 3 || hit == 4)
-        p->scene.notice_offset += hit == 3 ? -ISLAND_NOTICE_ROWS : ISLAND_NOTICE_ROWS;
-    else if (hit >= 20 && hit < 20 + ISLAND_NOTICE_ROWS) {
-        const guint id = p->notice_ids[hit - 20];
-        if (id)
-            island_notifications_remove(p->notifications, id);
-    } else if (hit >= 10 && hit < 10 + ISLAND_NOTICE_ROWS) {
-        const int i = hit - 10;
-        if (island_notifications_open(p->notifications, p->notice_ids[i]))
-            set_expanded(p, FALSE);
+    int step = 0;
+    if (key == GDK_KEY_Tab || key == GDK_KEY_ISO_Left_Tab)
+        step = modifiers == GDK_SHIFT_MASK || key == GDK_KEY_ISO_Left_Tab ? -1 : 1;
+    else if (!modifiers && (key == GDK_KEY_Right || key == GDK_KEY_Down))
+        step = 1;
+    else if (!modifiers && (key == GDK_KEY_Left || key == GDK_KEY_Up))
+        step = -1;
+    if (step) {
+        s->notice_focus = island_view_notice_focus_step(s, step);
+        gtk_widget_queue_draw(p->area);
+        return TRUE;
     }
-    sync_center(p);
-    return TRUE;
+    if (!modifiers && center_activation_key(key) && s->notice_focus) {
+        if (!held && island_view_notice_focusable(s, s->notice_focus))
+            center_dispatch(p, s->notice_focus, TRUE);
+        return TRUE;
+    }
+    return FALSE;
 }
 
 static void shelf_click(Preview *p, double x, double y)
@@ -3145,13 +3311,31 @@ static void drag_begin(GtkGestureDrag *gesture, double x, double y, Preview *p)
 {
     if (gesture && !activate_canvas(p, GTK_EVENT_CONTROLLER(gesture)))
         return;
-    dispatch_press(x / zoom(p), y / zoom(p), p);
+    x /= zoom(p);
+    y /= zoom(p);
+    p->notice_press.hit = 0;
+    if (gesture && p->expanded && p->scene.expansion >= .85 && page_input_ready(p) &&
+        p->scene.page == PAGE_NOTIFICATIONS) {
+        const int hit = island_view_notice_hit(&p->scene, x, y);
+        if (hit) {
+            /* Commit on release, not on the start of a drag or a scroll. */
+            const int slot = notice_hit_slot(hit);
+            p->notice_press = (NoticePress){.hit = hit, .x = x, .y = y,
+                .offset = p->scene.notice_offset, .mode = p->scene.notice_mode,
+                .id = slot >= 0 ? p->notice_ids[slot] : p->notice_detail_id,
+                .revision = slot >= 0 ? p->notice_revisions[slot] : p->notice_detail_revision};
+            return;
+        }
+    }
+    dispatch_press(x, y, p);
     update_button(p);
 }
 
 static void drag_update(GtkGestureDrag *gesture, double dx, double dy, Preview *p)
 {
     (void)gesture;
+    if (hypot(dx, dy) > 8)
+        p->notice_press.hit = 0;
     drag_at(p, dx / zoom(p), dy / zoom(p), FALSE);
 }
 
@@ -3171,6 +3355,17 @@ static void finish_drag(Preview *p)
 static void drag_end(GtkGestureDrag *gesture, double dx, double dy, Preview *p)
 {
     (void)gesture;
+    const NoticePress press = p->notice_press;
+    p->notice_press.hit = 0;
+    if (press.hit && p->expanded && p->scene.expansion >= .85 && page_input_ready(p) &&
+        p->scene.page == PAGE_NOTIFICATIONS && !p->swiping && hypot(dx, dy) <= 8 &&
+        press.offset == p->scene.notice_offset && press.mode == p->scene.notice_mode) {
+        const int slot = notice_hit_slot(press.hit);
+        if ((slot < 0 ? p->notice_detail_id : p->notice_ids[slot]) == press.id &&
+            (slot < 0 ? p->notice_detail_revision : p->notice_revisions[slot]) == press.revision &&
+            island_view_notice_hit(&p->scene, press.x + dx / zoom(p), press.y + dy / zoom(p)) == press.hit)
+            dispatch_press(press.x + dx / zoom(p), press.y + dy / zoom(p), p);
+    }
     drag_at(p, dx / zoom(p), dy / zoom(p), TRUE);
     finish_drag(p);
 }
@@ -3179,6 +3374,7 @@ static void drag_cancel(GtkGesture *gesture, GdkEventSequence *sequence, Preview
 {
     (void)gesture;
     (void)sequence;
+    p->notice_press.hit = 0;
     finish_drag(p);
 }
 
@@ -3188,10 +3384,18 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint keyval,
     if (controller && gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)) != GTK_WIDGET(p->window))
         return FALSE;
     (void)keycode;
+    const GdkModifierType modifiers = state & gtk_accelerator_get_default_mod_mask();
     if ((keyval == GDK_KEY_v || keyval == GDK_KEY_V) &&
-        (state & gtk_accelerator_get_default_mod_mask()) == GDK_CONTROL_MASK)
+        modifiers == GDK_CONTROL_MASK)
         return shelf_import(p, TRUE);
-    if (p->smoke || keyval != GDK_KEY_Escape)
+    if (p->smoke)
+        return FALSE;
+    const gboolean held = p->notice_key_held;
+    if (controller && center_activation_key(keyval))
+        p->notice_key_held = TRUE;
+    if (center_key(p, keyval, modifiers, held))
+        return TRUE;
+    if (keyval != GDK_KEY_Escape)
         return FALSE;
     if (p->scene.time_open) {
         p->scene.time_open = FALSE;
@@ -3304,7 +3508,11 @@ static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonit
     GtkEventController *key = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(key, GTK_PHASE_CAPTURE);
     g_signal_connect(key, "key-pressed", G_CALLBACK(key_pressed), p);
+    g_signal_connect(key, "key-released", G_CALLBACK(key_released), p);
     gtk_widget_add_controller(GTK_WIDGET(window), key);
+    GtkEventController *keyboard_focus = gtk_event_controller_focus_new();
+    g_signal_connect(keyboard_focus, "leave", G_CALLBACK(center_focus_left), p);
+    gtk_widget_add_controller(GTK_WIDGET(window), keyboard_focus);
     g_signal_connect_after(window, "realize", G_CALLBACK(realized), p);
     g_signal_connect(window, "map", G_CALLBACK(mapped), p);
     g_signal_connect(window, "close-request", G_CALLBACK(close_window), p);

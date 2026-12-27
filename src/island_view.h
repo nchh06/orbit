@@ -11,13 +11,31 @@
 
 typedef enum { PAGE_HOME, PAGE_CALENDAR, PAGE_SHELF, PAGE_NOTIFICATIONS, PAGE_QUICK } IslandPage;
 
+enum { ISLAND_NOTICE_ROWS = 3, ISLAND_NOTICE_ACTIONS = 8 };
+
 typedef struct {
     const char *app, *title, *body, *time;
+    const char *actions[ISLAND_NOTICE_ACTIONS]; /* In backend order; never infer from body. */
     cairo_surface_t *icon;
-    gboolean action, unread;
+    guint action_count;
+    gboolean action, unread, pending;
 } IslandNoticeRow;
 
-enum { ISLAND_NOTICE_ROWS = 3 };
+typedef enum {
+    ISLAND_NOTICE_LIST,
+    ISLAND_NOTICE_MORE,
+    ISLAND_NOTICE_DETAILS,
+    ISLAND_NOTICE_PENDING,
+    ISLAND_NOTICE_FOCUSED,
+    ISLAND_NOTICE_UNCONFIRMED,
+    ISLAND_NOTICE_UNAVAILABLE
+} IslandNoticeMode;
+
+enum {
+    NOTICE_BELL = 1, NOTICE_CLEAR, NOTICE_PREV, NOTICE_NEXT,
+    NOTICE_BODY = 10, NOTICE_DELETE = 20, NOTICE_MORE = 30,
+    NOTICE_ACTION = 40, NOTICE_BACK = NOTICE_ACTION + ISLAND_NOTICE_ROWS * ISLAND_NOTICE_ACTIONS
+};
 
 #define ISLAND_SOURCE_ROWS 3
 
@@ -103,6 +121,8 @@ typedef struct {
     gboolean notification_center;
     const IslandNoticeRow *notices; /* Only the visible rows; NULL title and body hide content. */
     int notice_count, notice_offset, notice_unread; /* Total, first visible index, total unread. */
+    IslandNoticeMode notice_mode;
+    int notice_slot, notice_focus; /* Detail slot and focused hit code (0 means none). */
     const IslandQuick *quick; /* NULL hides the Quick Tools shortcut. */
 } IslandScene;
 
@@ -129,9 +149,11 @@ int island_view_source_hit(const IslandScene *s, double x, double y);
 /* Surface coordinates: -1 ignore, 0 open, 1 close, 2–5 modes, 6 toggle,
  * 7 reset, 8 minus one minute, 9 plus one minute. */
 int island_view_time_hit(const IslandScene *s, double x, double y);
-/* Surface coordinates: 0 ignore, 1 bell, 2 clear, 3 previous, 4 next,
- * 10+i open, 20+i delete, where i is the visible slot (0–2). */
+/* Surface coordinates; 0 means no control. Secondary codes are NOTICE_ACTION + i*8 + index. */
 int island_view_notice_hit(const IslandScene *s, double x, double y);
+/* Step through the same visible controls in reading order, wrapping at the ends. */
+int island_view_notice_focus_step(const IslandScene *s, int direction);
+gboolean island_view_notice_focusable(const IslandScene *s, int hit);
 gboolean island_view_banner_close_hit(const IslandScene *s, double x, double y);
 /* Expanded Home buttons at surface coordinates. */
 gboolean island_view_shelf_hit(const IslandScene *s, double x, double y);

@@ -2,6 +2,13 @@
 #define island_audio_adjust_volume test_audio_adjust_volume
 #define gtk_file_launcher_launch test_launch_file
 #define gtk_file_launcher_open_containing_folder test_launch_folder
+#define island_notifications_at test_notice_at
+#define island_notifications_count test_notice_count
+#define island_notifications_unread test_notice_unread
+#define island_notifications_actions test_notice_actions
+#define island_notifications_activate test_notice_activate
+#define island_notifications_pending test_notice_pending
+#define island_notifications_focused test_notice_focused
 #define main island_entry
 #include "main.c"
 #undef main
@@ -9,7 +16,89 @@
 #undef gtk_file_launcher_open_containing_folder
 #undef island_audio_adjust_volume
 #undef island_audio_snapshot
+#undef island_notifications_at
+#undef island_notifications_count
+#undef island_notifications_unread
+#undef island_notifications_actions
+#undef island_notifications_activate
+#undef island_notifications_pending
+#undef island_notifications_focused
+#undef ISLAND_NOTIFICATIONS_H
+#include "island_notifications.h"
 #include <glib/gstdio.h>
+
+typedef struct {
+    IslandMessage message;
+    const char *labels[ISLAND_NOTICE_ACTIONS];
+    guint actions, clicks, id;
+    guint64 revision;
+    int index;
+    gboolean dispatched, queue_on_click, pending, focused;
+} TestNotice;
+
+static TestNotice *notice_fixture;
+
+static gboolean fake_notice(const IslandNotifications *n)
+{
+    return notice_fixture && (const void *)n == notice_fixture;
+}
+
+const IslandMessage *test_notice_at(const IslandNotifications *n, guint index,
+                                   const char **time, gboolean *unread)
+{
+    if (!fake_notice(n))
+        return island_notifications_at(n, index, time, unread);
+    if (time)
+        *time = index ? NULL : "16:48";
+    if (unread)
+        *unread = !index;
+    return index ? NULL : &notice_fixture->message;
+}
+
+guint test_notice_count(const IslandNotifications *n)
+{
+    return fake_notice(n) ? 1 : island_notifications_count(n);
+}
+
+guint test_notice_unread(const IslandNotifications *n)
+{
+    return fake_notice(n) ? 1 : island_notifications_unread(n);
+}
+
+guint test_notice_actions(IslandNotifications *n, guint id, guint64 revision,
+                          const char **labels, guint capacity)
+{
+    if (!fake_notice(n))
+        return island_notifications_actions(n, id, revision, labels, capacity);
+    g_assert_cmpuint(id, ==, notice_fixture->message.id);
+    g_assert_cmpuint(revision, ==, notice_fixture->message.revision);
+    const guint count = MIN(capacity, notice_fixture->actions);
+    for (guint i = 0; i < count; ++i)
+        labels[i] = notice_fixture->labels[i];
+    return count;
+}
+
+gboolean test_notice_activate(IslandNotifications *n, guint id, guint64 revision, int index)
+{
+    if (!fake_notice(n))
+        return island_notifications_activate(n, id, revision, index);
+    notice_fixture->clicks++;
+    notice_fixture->id = id;
+    notice_fixture->revision = revision;
+    notice_fixture->index = index;
+    notice_fixture->pending = notice_fixture->queue_on_click;
+    return notice_fixture->dispatched;
+}
+
+gboolean test_notice_pending(const IslandNotifications *n, guint id)
+{
+    return fake_notice(n) ? notice_fixture->pending : island_notifications_pending(n, id);
+}
+
+gboolean test_notice_focused(const IslandNotifications *n, guint id, guint64 revision)
+{
+    return fake_notice(n) ? notice_fixture->focused : island_notifications_focused(n, id, revision);
+}
 
 struct IslandAudio {
     IslandAudioSnapshot snapshot;
@@ -513,7 +602,10 @@ static void click_notice(Preview *p, int wanted)
         for (int x = 10; x < p->scene.width; x += 3) {
             const double px = p->scene.x + x, py = p->scene.y + y;
             if (island_view_notice_hit(&p->scene, px, py) == wanted) {
-                drag_begin(NULL, px, py, p);
+                cairo_rectangle_t b;
+                g_assert_true(island_view_button_at(&p->scene, px, py, &b));
+                drag_begin(NULL, (p->scene.x + b.x + b.width / 2) * zoom(p),
+                           (p->scene.y + b.y + b.height / 2) * zoom(p), p);
                 return;
             }
         }
@@ -623,6 +715,103 @@ static void test_notification_center(void)
     click_page_navigation(&p, PAGE_HOME);
     set_expanded(&p, FALSE);
     clear_preview(&p);
+}
+
+static void test_notification_actions(void)
+{
+    const int scales[] = {85, 100, 120};
+    for (guint scale = 0; scale < G_N_ELEMENTS(scales); ++scale) {
+        TestNotice mock = {
+            .message = {.id = 42, .revision = 27, .app = "Synthetic App",
+                        .title = "Item B", .body = "Test notification"},
+            .actions = 8,
+            .labels = {"Choose A", "Review", "Pin", "Mark read", "Reply", "Later", "Flag", "Choose B"},
+        };
+        Preview p;
+        init_preview(&p, MOTION_OFF);
+        p.ui_scale = scales[scale];
+        notice_fixture = &mock;
+        p.notifications = (IslandNotifications *)&mock;
+        p.scene.notification_center = TRUE;
+        set_expanded(&p, TRUE);
+        apply_geometry(&p, p.target);
+        click_notice(&p, NOTICE_BELL);
+        apply_geometry(&p, p.target);
+        g_assert_cmpuint(p.notice_rows[0].action_count, ==, 8);
+
+        /* Body does not pick the first button when there is no default action. */
+        g_assert_true(key_pressed(NULL, GDK_KEY_Tab, 0, 0, &p));
+        g_assert_cmpint(p.scene.notice_focus, ==, NOTICE_BODY);
+        g_assert_true(key_pressed(NULL, GDK_KEY_Return, 0, 0, &p));
+        g_assert_cmpuint(mock.clicks, ==, 1);
+        g_assert_cmpint(mock.index, ==, -1);
+        g_assert_true(p.expanded);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_DETAILS);
+        g_assert_true(center_key(&p, GDK_KEY_Return, 0, TRUE)); /* Held Enter must not return to list. */
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_DETAILS);
+        g_assert_true(key_pressed(NULL, GDK_KEY_Escape, 0, 0, &p));
+        g_assert_cmpint(p.scene.notice_focus, ==, NOTICE_BODY);
+
+        mock.queue_on_click = TRUE;
+        click_notice(&p, NOTICE_BODY);
+        g_assert_cmpuint(mock.clicks, ==, 2);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_PENDING);
+        g_assert_true(p.expanded);
+        click_notice(&p, NOTICE_BACK);
+        g_assert_false(island_view_notice_focusable(&p.scene, NOTICE_ACTION));
+        click_notice(&p, NOTICE_BODY);
+        g_assert_cmpuint(mock.clicks, ==, 2);
+        mock.pending = FALSE;
+        mock.focused = TRUE;
+        sync_center(&p);
+        g_assert_true(p.expanded);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_FOCUSED);
+        click_notice(&p, NOTICE_BACK);
+
+        mock.queue_on_click = FALSE;
+        mock.focused = FALSE;
+        click_notice(&p, NOTICE_MORE);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_MORE);
+        click_notice(&p, NOTICE_ACTION + 7);
+        g_assert_cmpuint(mock.clicks, ==, 3);
+        g_assert_cmpint(mock.index, ==, 7);
+        g_assert_true(p.expanded);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_UNAVAILABLE);
+        click_notice(&p, NOTICE_BACK);
+
+        click_notice(&p, NOTICE_MORE);
+        g_assert_true(key_pressed(NULL, GDK_KEY_ISO_Left_Tab, 0, GDK_SHIFT_MASK, &p));
+        g_assert_cmpint(p.scene.notice_focus, ==, NOTICE_ACTION + 7);
+        ++mock.message.revision;
+        sync_center(&p);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_LIST);
+        g_assert_cmpint(p.scene.notice_focus, ==, 0);
+        g_assert_false(key_pressed(NULL, GDK_KEY_space, 0, 0, &p));
+        g_assert_cmpuint(mock.clicks, ==, 3);
+
+        /* Release cannot activate the replacement now under a pressed button. */
+        const double x = p.scene.x + p.scene.width - 286, y = p.scene.y + 104;
+        g_assert_cmpint(island_view_notice_hit(&p.scene, x, y), ==, NOTICE_ACTION);
+        p.notice_press = (NoticePress){.hit = NOTICE_ACTION, .x = x, .y = y,
+                                      .id = mock.message.id, .revision = mock.message.revision};
+        ++mock.message.revision;
+        sync_center(&p);
+        drag_end(NULL, 0, 0, &p);
+        g_assert_cmpuint(mock.clicks, ==, 3);
+
+        mock.dispatched = TRUE;
+        click_notice(&p, NOTICE_MORE);
+        g_assert_true(key_pressed(NULL, GDK_KEY_ISO_Left_Tab, 0, GDK_SHIFT_MASK, &p));
+        g_assert_true(key_pressed(NULL, GDK_KEY_space, 0, 0, &p));
+        g_assert_cmpuint(mock.clicks, ==, 4);
+        g_assert_cmpuint(mock.id, ==, 42);
+        g_assert_cmpuint(mock.revision, ==, mock.message.revision);
+        g_assert_cmpint(mock.index, ==, 7);
+        g_assert_false(p.expanded);
+        p.notifications = NULL;
+        notice_fixture = NULL;
+        clear_preview(&p);
+    }
 }
 
 static void test_calendar_height(void)
@@ -2973,6 +3162,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/app-notifications", test_app_notifications);
     g_test_add_func("/interaction/extended-osd", test_extended_osd);
     g_test_add_func("/interaction/notification-center", test_notification_center);
+    g_test_add_func("/interaction/notification-actions", test_notification_actions);
     g_test_add_func("/interaction/quick-shortcut", test_quick_shortcut);
     g_test_add_func("/interaction/expanded-clock", test_expanded_clock);
     g_test_add_func("/interaction/calendar-events", test_calendar_events);

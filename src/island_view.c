@@ -1800,7 +1800,8 @@ enum {
     NOTICE_CLEAR_Y = 56, NOTICE_CLEAR_WIDTH = 65, NOTICE_CLEAR_HALF = 13,
     NOTICE_ROW_TOP = 86, NOTICE_ROW_HEIGHT = 44, NOTICE_ROW_STEP = 47,
     NOTICE_FOOT_Y = 238, NOTICE_FOOT_HALF = 11, NOTICE_PAGE_BUTTON = 32,
-    NOTICE_DELETE_WIDTH = 30
+    NOTICE_DELETE_WIDTH = 30, NOTICE_GAP = 6, NOTICE_MORE_WIDTH = 54,
+    NOTICE_CONTROL_CAPACITY = 1 + ISLAND_NOTICE_ROWS * 5 + 2
 };
 
 typedef struct {
@@ -1835,6 +1836,125 @@ static double notice_row_alpha(const IslandScene *s, double top)
     return ease(top + NOTICE_ROW_HEIGHT, top + NOTICE_ROW_HEIGHT + 10, s->height);
 }
 
+typedef struct {
+    int hit;
+    cairo_rectangle_t bounds;
+} NoticeControl;
+
+static gboolean notice_vi(void)
+{
+    const char *language = g_get_language_names()[0];
+    return g_str_equal(language, "vi") || g_str_has_prefix(language, "vi_") ||
+           g_str_has_prefix(language, "vi.") || g_str_has_prefix(language, "vi@");
+}
+
+static int notice_inline(const IslandNoticeRow *row, NoticeList g)
+{
+    const double span = g.right - g.left;
+    return row->pending ? 0 : MIN((int)row->action_count, span >= 560 ? 2 : span >= 378 ? 1 : 0);
+}
+
+static double notice_more_x(NoticeList g)
+{
+    return g.right - NOTICE_DELETE_WIDTH - NOTICE_GAP - NOTICE_MORE_WIDTH;
+}
+
+static double notice_inline_x(NoticeList g, int count)
+{
+    return notice_more_x(g) - count * (104 + NOTICE_GAP);
+}
+
+static int notice_action_hit(int slot, int index)
+{
+    return NOTICE_ACTION + slot * ISLAND_NOTICE_ACTIONS + index;
+}
+
+static cairo_rectangle_t notice_grid(NoticeList g, int index)
+{
+    const double width = (g.right - g.left - NOTICE_GAP) / 2;
+    return (cairo_rectangle_t){g.left + (index % 2) * (width + NOTICE_GAP),
+                               94 + (index / 2) * 39, width, 33};
+}
+
+static gboolean notice_subpage(const IslandScene *s, NoticeList g)
+{
+    return s->notice_mode != ISLAND_NOTICE_LIST && s->notice_slot >= 0 && s->notice_slot < g.shown;
+}
+
+/* Controls, focus traversal and cursor bounds all follow the same geometry. */
+static int notice_controls(const IslandScene *s, NoticeList g, NoticeControl *controls)
+{
+    const double alpha = notice_page_alpha(s) * notch_page_progress(s);
+    if (!s->notification_center || s->app_name || s->page != PAGE_NOTIFICATIONS || alpha < .12)
+        return 0;
+    int n = 0;
+#define CONTROL(code, x, y, w, h) \
+    (controls[n++] = (NoticeControl){(code), {(x), (y), (w), (h)}})
+    if (notice_subpage(s, g)) {
+        CONTROL(NOTICE_BACK, g.left, 43, 70, 26);
+        const IslandNoticeRow *row = &s->notices[s->notice_slot];
+        if (s->notice_mode == ISLAND_NOTICE_MORE && !row->pending)
+            for (guint i = 0; i < MIN(row->action_count, ISLAND_NOTICE_ACTIONS); ++i) {
+                const cairo_rectangle_t b = notice_grid(g, i);
+                if (s->height >= b.y + b.height)
+                    CONTROL(notice_action_hit(s->notice_slot, i), b.x, b.y, b.width, b.height);
+            }
+        return n;
+    }
+    for (int i = 0; i < g.shown; ++i) {
+        const IslandNoticeRow *row = &s->notices[i];
+        const double top = NOTICE_ROW_TOP + i * NOTICE_ROW_STEP;
+        if (alpha * notice_row_alpha(s, top) < .12)
+            continue;
+        const int inline_count = notice_inline(row, g);
+        const gboolean more = row->action_count && !row->pending;
+        CONTROL(NOTICE_BODY + i, g.left, top, (more ? notice_inline_x(g, inline_count) - NOTICE_GAP
+                : g.right - NOTICE_DELETE_WIDTH) - g.left, NOTICE_ROW_HEIGHT);
+        if (more) {
+            for (int j = 0; j < inline_count; ++j)
+                CONTROL(notice_action_hit(i, j), notice_inline_x(g, inline_count) + j * (104 + NOTICE_GAP),
+                        top + 7, 104, NOTICE_ROW_HEIGHT - 14);
+            CONTROL(NOTICE_MORE + i, notice_more_x(g), top + 7, NOTICE_MORE_WIDTH, NOTICE_ROW_HEIGHT - 14);
+        }
+        CONTROL(NOTICE_DELETE + i, g.right - NOTICE_DELETE_WIDTH, top, NOTICE_DELETE_WIDTH, NOTICE_ROW_HEIGHT);
+    }
+    if (s->height >= NOTICE_FOOT_Y + NOTICE_FOOT_HALF) {
+        if (g.previous)
+            CONTROL(NOTICE_PREV, g.left, NOTICE_FOOT_Y - NOTICE_FOOT_HALF,
+                    NOTICE_PAGE_BUTTON, 2 * NOTICE_FOOT_HALF);
+        if (g.next)
+            CONTROL(NOTICE_NEXT, g.right - NOTICE_PAGE_BUTTON, NOTICE_FOOT_Y - NOTICE_FOOT_HALF,
+                    NOTICE_PAGE_BUTTON, 2 * NOTICE_FOOT_HALF);
+    }
+    if (g.count)
+        CONTROL(NOTICE_CLEAR, g.right - NOTICE_CLEAR_WIDTH, NOTICE_CLEAR_Y - NOTICE_CLEAR_HALF,
+                NOTICE_CLEAR_WIDTH, 2 * NOTICE_CLEAR_HALF);
+#undef CONTROL
+    return n;
+}
+
+int island_view_notice_focus_step(const IslandScene *s, int direction)
+{
+    NoticeControl c[NOTICE_CONTROL_CAPACITY];
+    const int n = notice_controls(s, notice_list(s), c);
+    if (!n)
+        return 0;
+    for (int i = 0; i < n; ++i)
+        if (c[i].hit == s->notice_focus)
+            return c[(i + n + (direction < 0 ? -1 : 1)) % n].hit;
+    return c[direction < 0 ? n - 1 : 0].hit;
+}
+
+gboolean island_view_notice_focusable(const IslandScene *s, int hit)
+{
+    NoticeControl c[NOTICE_CONTROL_CAPACITY];
+    const int n = notice_controls(s, notice_list(s), c);
+    for (int i = 0; i < n; ++i)
+        if (c[i].hit == hit)
+            return TRUE;
+    return FALSE;
+}
+
 int island_view_notice_hit(const IslandScene *s, double x, double y)
 {
     if (!s->notification_center || s->app_name || !island_view_contains(s, x, y))
@@ -1843,26 +1963,13 @@ int island_view_notice_hit(const IslandScene *s, double x, double y)
         return home_slot_hit(s, HEADER_BELL, x, y) ? 1 : 0;
     x -= s->x;
     y -= s->y;
-    const double alpha = notice_page_alpha(s) * notch_page_progress(s);
-    if (s->page != PAGE_NOTIFICATIONS || alpha < .12)
-        return 0;
-    const NoticeList list = notice_list(s);
     x -= island_view_page_offset(s);
-    if (x < list.left || x > list.right)
-        return 0;
-    if (list.count && x >= list.right - NOTICE_CLEAR_WIDTH &&
-        fabs(y - NOTICE_CLEAR_Y) <= NOTICE_CLEAR_HALF)
-        return 2;
-    if (s->height >= NOTICE_FOOT_Y + NOTICE_FOOT_HALF && fabs(y - NOTICE_FOOT_Y) <= NOTICE_FOOT_HALF) {
-        if (list.previous && x <= list.left + NOTICE_PAGE_BUTTON)
-            return 3;
-        if (list.next && x >= list.right - NOTICE_PAGE_BUTTON)
-            return 4;
-    }
-    for (int i = 0; i < list.shown; ++i) {
-        const double top = NOTICE_ROW_TOP + i * NOTICE_ROW_STEP;
-        if (y >= top && y < top + NOTICE_ROW_HEIGHT && alpha * notice_row_alpha(s, top) >= .12)
-            return (x >= list.right - NOTICE_DELETE_WIDTH ? 20 : 10) + i;
+    NoticeControl c[NOTICE_CONTROL_CAPACITY];
+    const int n = notice_controls(s, notice_list(s), c);
+    for (int i = 0; i < n; ++i) {
+        const cairo_rectangle_t b = c[i].bounds;
+        if (x >= b.x && x < b.x + b.width && y >= b.y && y < b.y + b.height)
+            return c[i].hit;
     }
     return 0;
 }
@@ -1875,9 +1982,29 @@ static void notice_key(cairo_t *cr, double x, double y, double width, double hei
     cairo_fill(cr);
 }
 
+static void notice_label(PangoLayout *layout, cairo_t *cr, const char *label, cairo_rectangle_t b,
+                         unsigned color, double alpha)
+{
+    const gboolean custom = plain_layout(layout, cr, label ? label : "", b.width - 16, 11,
+                                         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, NULL);
+    pango_layout_set_single_paragraph_mode(layout, FALSE);
+    pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+    pango_layout_set_height(layout, -2);
+    int height;
+    pango_layout_get_pixel_size(layout, NULL, &height);
+    cairo_save(cr);
+    cairo_rectangle(cr, b.x + 5, b.y + 1, b.width - 10, b.height - 2);
+    cairo_clip(cr);
+    ink(cr, color, alpha);
+    show_text_at(layout, cr, b.x + 8, b.y + (b.height - height) / 2, b.width - 16, custom);
+    cairo_restore(cr);
+    pango_layout_set_height(layout, -1);
+}
+
 static void notice_row(PangoLayout *layout, cairo_t *cr, const IslandNoticeRow *row,
                        NoticeList g, double top, unsigned accent, double alpha)
 {
+    const gboolean vi = notice_vi();
     const double cy = top + NOTICE_ROW_HEIGHT / 2;
     ink(cr, row->unread ? accent : 0xffffff, (row->unread ? .11 : .055) * alpha);
     rounded(cr, g.left, top, g.right - g.left, NOTICE_ROW_HEIGHT, 9);
@@ -1896,11 +2023,14 @@ static void notice_row(PangoLayout *layout, cairo_t *cr, const IslandNoticeRow *
     }
 
     const double content = g.left + 47;
-    const double content_end = g.right - (row->action ? 79 : 37);
+    const gboolean more = row->action_count && !row->pending;
+    const int inline_count = notice_inline(row, g);
+    const double actions_x = notice_inline_x(g, inline_count);
+    const double content_end = more ? actions_x - 10 : g.right - (row->action ? 79 : 37);
     const double span = content_end - content;
     const gboolean timed = row->time && *row->time;
     const double time_width = timed ? fmin(96, span * .36) : 0;
-    text(layout, cr, row->app && *row->app ? row->app : "Ứng dụng", content, top + 8,
+    text(layout, cr, row->app && *row->app ? row->app : (vi ? "Ứng dụng" : "App"), content, top + 8,
          span - (timed ? time_width + 6 : 0), 10, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT,
          row->unread ? accent : 0xc2ccc6, alpha);
     if (timed)
@@ -1912,14 +2042,23 @@ static void notice_row(PangoLayout *layout, cairo_t *cr, const IslandNoticeRow *
         text(layout, cr, row->title, content, top + (has_body ? 22 : 27), span, 12,
              PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
     if (has_body || (!row->title && !row->body))
-        text(layout, cr, has_body ? row->body : "Nội dung đã ẩn", content,
+        text(layout, cr, has_body ? row->body : (vi ? "Nội dung đã ẩn" : "Content hidden"), content,
              top + (has_title ? 35 : 27), span, 11, PANGO_WEIGHT_NORMAL, PANGO_ALIGN_LEFT,
              0xc3cdc8, alpha);
 
-    if (row->action) {
+    if (more) {
+        for (int i = 0; i < inline_count; ++i) {
+            const cairo_rectangle_t b = {actions_x + i * (104 + NOTICE_GAP), top + 7, 104, 30};
+            notice_key(cr, b.x, b.y, b.width, b.height, accent, .14 * alpha);
+            notice_label(layout, cr, row->actions[i], b, 0xf4efe6, alpha);
+        }
+        notice_key(cr, notice_more_x(g), top + 7, NOTICE_MORE_WIDTH, 30, 0xffffff, .09 * alpha);
+        text(layout, cr, vi ? "Thêm" : "More", notice_more_x(g), cy, NOTICE_MORE_WIDTH,
+             11, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, 0xf4efe6, alpha);
+    } else if (row->action && !row->pending) {
         const double x = g.right - 72;
         notice_key(cr, x, cy - 10, 36, 20, accent, .13 * alpha);
-        text(layout, cr, "Mở", x, cy, 36, 11, PANGO_WEIGHT_SEMIBOLD,
+        text(layout, cr, vi ? "Mở" : "Open", x, cy, 36, 11, PANGO_WEIGHT_SEMIBOLD,
              PANGO_ALIGN_CENTER, accent, alpha);
     }
     const double cross = g.right - NOTICE_DELETE_WIDTH / 2;
@@ -1936,25 +2075,113 @@ static void notice_row(PangoLayout *layout, cairo_t *cr, const IslandNoticeRow *
     cairo_restore(cr);
 }
 
+static void notice_focus_ring(cairo_t *cr, const IslandScene *s, NoticeList g, double alpha)
+{
+    if (!s->notice_focus || s->page_transition)
+        return;
+    NoticeControl c[NOTICE_CONTROL_CAPACITY];
+    const int n = notice_controls(s, g, c);
+    for (int i = 0; i < n; ++i) {
+        if (c[i].hit != s->notice_focus)
+            continue;
+        const cairo_rectangle_t b = c[i].bounds;
+        ink(cr, 0xf4efe6, .95 * alpha);
+        rounded(cr, b.x + 1, b.y + 1, b.width - 2, b.height - 2, 7);
+        cairo_set_line_width(cr, 1.5);
+        cairo_stroke(cr);
+        return;
+    }
+}
+
+static void notice_detail(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
+                          NoticeList g, unsigned accent, double alpha)
+{
+    const IslandNoticeRow *row = &s->notices[s->notice_slot];
+    const gboolean more = s->notice_mode == ISLAND_NOTICE_MORE;
+    const gboolean vi = notice_vi();
+    const double span = g.right - g.left;
+    notice_key(cr, g.left, 43, 70, 26, 0xffffff, .095 * alpha);
+    text(layout, cr, vi ? "Quay lại" : "Back", g.left, 56, 70, 11, PANGO_WEIGHT_SEMIBOLD,
+         PANGO_ALIGN_CENTER, 0xf4efe6, alpha);
+    text(layout, cr, more ? (vi ? "Hành động" : "Actions") : (vi ? "Chi tiết" : "Details"),
+         g.left + 84, 55, span - 84, 18, PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
+    text(layout, cr, row->app ? row->app : (vi ? "Thông báo" : "Notification"),
+         g.left + 84, 75, span - 84, 10, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xafbcb6, alpha);
+    if (more) {
+        for (guint i = 0; i < MIN(row->action_count, ISLAND_NOTICE_ACTIONS); ++i) {
+            const cairo_rectangle_t b = notice_grid(g, i);
+            if (s->height < b.y + b.height)
+                break;
+            notice_key(cr, b.x, b.y, b.width, b.height, accent, .14 * alpha);
+            notice_label(layout, cr, row->actions[i], b, 0xf4efe6, alpha);
+        }
+        return;
+    }
+
+    const double h = MIN(s->height - 100, 138);
+    if (h < 60)
+        return;
+    notice_key(cr, g.left, 91, span, h, 0xffffff, .055 * alpha);
+    const char *status = vi ? "Thông báo này không có nội dung cụ thể để mở."
+                            : "This notification has no specific content to open.";
+    if (s->notice_mode == ISLAND_NOTICE_PENDING)
+        status = vi ? "Đang tìm ứng dụng…" : "Looking for the app…";
+    else if (s->notice_mode == ISLAND_NOTICE_FOCUSED)
+        status = vi ? "Đã chuyển đến cửa sổ ứng dụng." : "Switched to the app window.";
+    else if (s->notice_mode == ISLAND_NOTICE_UNCONFIRMED)
+        status = vi ? "Không xác nhận được việc chuyển sang cửa sổ ứng dụng."
+                    : "Could not confirm a switch to the app window.";
+    else if (s->notice_mode == ISLAND_NOTICE_UNAVAILABLE)
+        status = vi ? "Không gửi được yêu cầu. Hãy mở ứng dụng để tiếp tục."
+                    : "Could not send the request. Open the app to continue.";
+    const double x = g.left + 13, width = span - 26;
+    text(layout, cr, status, x, 108, width, 11, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, accent, alpha);
+    text(layout, cr, row->title ? row->title : (!row->body ? (vi ? "Nội dung đã ẩn" : "Content hidden") : ""),
+         x, 132, width, 14, PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
+    if (row->body && *row->body && h >= 80) {
+        const double y = 145;
+        const gboolean custom = plain_layout(layout, cr, row->body, width, 11, PANGO_WEIGHT_NORMAL,
+                                             PANGO_ALIGN_LEFT, NULL);
+        pango_layout_set_single_paragraph_mode(layout, FALSE);
+        pango_layout_set_wrap(layout, PANGO_WRAP_WORD_CHAR);
+        pango_layout_set_height(layout, (int)((91 + h - y - 7) * PANGO_SCALE));
+        cairo_save(cr);
+        cairo_rectangle(cr, x, y, width, 91 + h - y - 7);
+        cairo_clip(cr);
+        ink(cr, 0xc3cdc8, alpha);
+        show_text_at(layout, cr, x, y, width, custom);
+        cairo_restore(cr);
+        pango_layout_set_height(layout, -1);
+    }
+}
+
 static void notice_page(PangoLayout *layout, cairo_t *cr, const IslandScene *s, unsigned accent)
 {
     const double alpha = notice_page_alpha(s);
     if (alpha <= 0)
         return;
     const NoticeList g = notice_list(s);
+    if (notice_subpage(s, g)) {
+        notice_detail(layout, cr, s, g, accent, alpha);
+        notice_focus_ring(cr, s, g, alpha);
+        return;
+    }
     const double span = g.right - g.left;
     const double heading_y = NOTICE_CLEAR_Y - 1;
+    const gboolean vi = notice_vi();
     char count[80], range[48];
-    text(layout, cr, "Thông báo", g.left, heading_y, span - (g.count ? 90 : 0), 18,
+    text(layout, cr, vi ? "Thông báo" : "Notifications", g.left, heading_y, span - (g.count ? 90 : 0), 18,
          PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
     if (g.count) {
-        g_snprintf(count, sizeof count, "%d thông báo  ·  %d chưa đọc", g.count,
+        const char *format = vi ? "%d thông báo  ·  %d chưa đọc" :
+                             g.count == 1 ? "%d notification  ·  %d unread" : "%d notifications  ·  %d unread";
+        g_snprintf(count, sizeof count, format, g.count,
                    CLAMP(s->notice_unread, 0, g.count));
         text(layout, cr, count, g.left, 73, span - 84, 10, PANGO_WEIGHT_MEDIUM,
              PANGO_ALIGN_LEFT, 0xafbcb6, alpha);
         notice_key(cr, g.right - NOTICE_CLEAR_WIDTH, NOTICE_CLEAR_Y - NOTICE_CLEAR_HALF,
                    NOTICE_CLEAR_WIDTH, 2 * NOTICE_CLEAR_HALF, 0xffffff, .095 * alpha);
-        text(layout, cr, "Xóa hết", g.right - NOTICE_CLEAR_WIDTH, NOTICE_CLEAR_Y,
+        text(layout, cr, vi ? "Xóa hết" : "Clear all", g.right - NOTICE_CLEAR_WIDTH, NOTICE_CLEAR_Y,
              NOTICE_CLEAR_WIDTH, 11, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, 0xf4efe6, alpha);
     } else {
         const double detail = alpha * ease(155, 185, s->height);
@@ -1962,9 +2189,10 @@ static void notice_page(PangoLayout *layout, cairo_t *cr, const IslandScene *s, 
         app_banner_icon(cr, NULL, s->width / 2 - 19, 126, 38, accent);
         cairo_pop_group_to_source(cr);
         cairo_paint_with_alpha(cr, detail);
-        text(layout, cr, "Chưa có thông báo", g.left, 164, span, 13, PANGO_WEIGHT_SEMIBOLD,
+        text(layout, cr, vi ? "Chưa có thông báo" : "No notifications yet", g.left, 164, span, 13, PANGO_WEIGHT_SEMIBOLD,
              PANGO_ALIGN_CENTER, 0xf4efe6, detail);
-        text(layout, cr, "Thông báo mới sẽ xuất hiện ở đây.", g.left, 184, span, 11,
+        text(layout, cr, vi ? "Thông báo mới sẽ xuất hiện ở đây." : "New notifications will appear here.",
+             g.left, 184, span, 11,
              PANGO_WEIGHT_NORMAL, PANGO_ALIGN_CENTER, 0xafbcb6, detail);
     }
     for (int i = 0; i < g.shown; ++i) {
@@ -1994,6 +2222,7 @@ static void notice_page(PangoLayout *layout, cairo_t *cr, const IslandScene *s, 
             cairo_restore(cr);
         }
     }
+    notice_focus_ring(cr, s, g, alpha);
 }
 
 enum { SOURCE_BUTTON_WIDTH = 30, SOURCE_BUTTON_GAP = 5, SOURCE_BUTTON_HALF = 14 };
@@ -4159,27 +4388,19 @@ static gboolean home_slot_bounds(const IslandScene *s, HeaderSlot slot, cairo_re
 
 static gboolean notice_button_at(const IslandScene *s, int hit, cairo_rectangle_t *out)
 {
-    if (hit == 1)
+    if (hit == NOTICE_BELL)
         return home_slot_bounds(s, HEADER_BELL, out);
     const NoticeList g = notice_list(s);
     const double offset = island_view_page_offset(s);
-    const double left = g.left + offset, right = g.right + offset;
-    if (hit == 2)
-        return button_center(out, right - NOTICE_CLEAR_WIDTH / 2.0, NOTICE_CLEAR_Y,
-                             NOTICE_CLEAR_WIDTH, 2 * NOTICE_CLEAR_HALF);
-    if (hit == 3 || hit == 4)
-        return button_bounds(out, hit == 3 ? left : right - NOTICE_PAGE_BUTTON,
-                             NOTICE_FOOT_Y - NOTICE_FOOT_HALF, NOTICE_PAGE_BUTTON,
-                             2 * NOTICE_FOOT_HALF);
-    if (hit >= 20 && hit < 20 + g.shown)
-        return button_center(out, right - NOTICE_DELETE_WIDTH / 2.0,
-                             NOTICE_ROW_TOP + (hit - 20) * NOTICE_ROW_STEP + NOTICE_ROW_HEIGHT / 2,
-                             24, 24);
-    if (hit >= 10 && hit < 10 + g.shown) {
-        const int i = hit - 10;
-        if (s->notices[i].action || s->notices[i].unread)
-            return button_bounds(out, left, NOTICE_ROW_TOP + i * NOTICE_ROW_STEP,
-                                 right - left - NOTICE_DELETE_WIDTH, NOTICE_ROW_HEIGHT);
+    NoticeControl c[NOTICE_CONTROL_CAPACITY];
+    const int n = notice_controls(s, g, c);
+    for (int i = 0; i < n; ++i) {
+        if (c[i].hit != hit)
+            continue;
+        const cairo_rectangle_t b = c[i].bounds;
+        if (hit >= NOTICE_DELETE && hit < NOTICE_DELETE + ISLAND_NOTICE_ROWS)
+            return button_center(out, b.x + b.width / 2 + offset, b.y + b.height / 2, 24, 24);
+        return button_bounds(out, b.x + offset, b.y, b.width, b.height);
     }
     return FALSE;
 }
