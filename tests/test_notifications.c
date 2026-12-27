@@ -288,8 +288,10 @@ static void test_fallback(MockNotifications *mock, const char *launch_log)
     expect_silence(n, mock);
     mock->visible_count++;
     expect_banner(n, 1);
-    island_notifications_open(n, message_id(1));
+    g_assert_false(island_notifications_open(n, message_id(1)));
+    g_assert_true(island_notifications_pending(n, message_id(1)));
     expect_launches(launch_log, 2); /* Active center row without an action. */
+    g_assert_false(island_notifications_pending(n, message_id(1)));
     mock->no_default = FALSE;
     mock->visible_count++;
     const IslandMessage *banner = expect_banner(n, 2);
@@ -389,6 +391,7 @@ static guint native_id(NativeReply *call)
 typedef struct {
     guint count, id;
     char *key;
+    const char *view;
 } NativeAction;
 
 static void native_action(GDBusConnection *connection, const char *sender,
@@ -404,20 +407,44 @@ static void native_action(GDBusConnection *connection, const char *sender,
     action->count++;
     g_free(action->key);
     g_variant_get(parameters, "(us)", &action->id, &action->key);
+    if (action->view && g_str_equal(action->key, "default"))
+        g_assert_true(g_file_set_contents(action->view, "B", 1, NULL));
+}
+
+static guint native_notify_actions(GDBusConnection *client, const char *app, guint replaces,
+                                   const char *const *actions, gboolean desktop,
+                                   gboolean transient, gint timeout)
+{
+    NativeReply call = {0};
+    g_dbus_connection_call(client, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify",
+        g_variant_new("(susss@as@a{sv}i)", app, replaces, "", "Title", "Body",
+            g_variant_new_strv(actions, actions ? -1 : 0),
+            g_variant_new_parsed(desktop ?
+                "{'transient': <%b>, 'desktop-entry': <'org.orbit.Test'>}" :
+                "{'transient': <%b>}", transient), timeout),
+        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, native_reply, &call);
+    native_wait(&call, 1);
+    return native_id(&call);
 }
 
 static guint native_notify_fixture(GDBusConnection *client, gboolean action,
                                    gboolean transient, gint timeout)
 {
-    NativeReply call = {0};
-    g_dbus_connection_call(client, NOTIFICATIONS, NOTIFICATIONS_PATH, NOTIFICATIONS, "Notify",
-        g_variant_new("(susss@as@a{sv}i)", "Mock App", 0u, "", "Title", "Body",
-            g_variant_new_strv((const char *[]){"default", "Open"}, action ? 2 : 0),
-            g_variant_new_parsed("{'transient': <%b>, 'desktop-entry': <'org.orbit.Test'>}",
-                                 transient), timeout),
-        G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, native_reply, &call);
-    native_wait(&call, 1);
-    return native_id(&call);
+    return native_notify_actions(client, "Mock App", 0,
+        action ? (const char *[]){"default", "Open", NULL} : NULL, TRUE, transient, timeout);
+}
+
+static void expect_native_action(const NativeAction *action, guint count, guint id, const char *key)
+{
+    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
+    while (action->count < count && g_get_monotonic_time() < end) {
+        dispatch();
+        if (action->count < count)
+            g_usleep(1000);
+    }
+    g_assert_cmpuint(action->count, ==, count);
+    g_assert_cmpuint(action->id, ==, id);
+    g_assert_cmpstr(action->key, ==, key);
 }
 
 static void test_native_history_action(GDBusConnection *client, const char *launch_log)
@@ -452,15 +479,7 @@ static void test_native_history_action(GDBusConnection *client, const char *laun
     g_assert_true(expect_history(n, 0, retained, TRUE)->action);
     g_assert_cmpuint(action.count, ==, 0);
     g_assert_true(island_notifications_open(n, retained));
-    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
-    while (!action.count && g_get_monotonic_time() < end) {
-        dispatch();
-        if (!action.count)
-            g_usleep(1000);
-    }
-    g_assert_cmpuint(action.count, ==, 1);
-    g_assert_cmpuint(action.id, ==, retained);
-    g_assert_cmpstr(action.key, ==, "default");
+    expect_native_action(&action, 1, retained, "default");
     g_assert_null(poll_notifications(n));
     g_assert_false(expect_history(n, 0, retained, FALSE)->action);
     g_assert_false(island_notifications_open(n, retained)); /* Consumed action. */
@@ -509,6 +528,93 @@ static void test_native_history_action(GDBusConnection *client, const char *laun
     island_notifications_free(n);
 }
 
+static void test_default_navigation(IslandNotifications *n, GDBusConnection *client,
+                                    const char *dir, const char *focus_log,
+                                    const char *launch_log)
+{
+    g_test_message("Native default takes the sender from A to B without competing app focus");
+    g_autofree char *view = g_build_filename(dir, "sender-view", NULL);
+    g_autofree char *queries = g_build_filename(dir, "focus-queries", NULL);
+    g_assert_true(g_file_set_contents(queries, "", 0, NULL));
+    g_setenv("ORBIT_TEST_SENDER_VIEW", view, TRUE);
+    g_setenv("ORBIT_TEST_FOCUS_QUERIES", queries, TRUE);
+
+    NativeAction action = { .view = view };
+    guint subscription = g_dbus_connection_signal_subscribe(client, NULL, NOTIFICATIONS,
+        "ActionInvoked", NOTIFICATIONS_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        native_action, &action, NULL);
+    for (guint history = 0; history < 2; history++) {
+        g_test_message("Click the %s", history ? "history body" : "banner body");
+        g_assert_true(g_file_set_contents(view, "A", 1, NULL));
+        const guint id = native_notify_fixture(client, TRUE, FALSE, 0);
+        const IslandMessage *banner = poll_notifications(n);
+        g_assert_nonnull(banner);
+        g_assert_cmpuint(banner->id, ==, id);
+        guint64 revision = banner->revision;
+        if (history) {
+            island_notifications_dismiss(n, id, FALSE);
+            g_assert_null(poll_notifications(n));
+            revision = expect_history(n, 0, id, TRUE)->revision;
+        }
+        if (history)
+            g_assert_true(island_notifications_activate(n, id, revision, -1));
+        else
+            island_notifications_dismiss(n, id, TRUE);
+        g_assert_false(island_notifications_pending(n, id));
+        expect_native_action(&action, history + 1, id, "default");
+
+        /* Let a competing sender lookup and clients query run before any second click
+         * could cancel them. The production timeouts are 500 ms and 1 s. */
+        const gint64 end = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+        while (g_get_monotonic_time() < end) {
+            dispatch();
+            g_usleep(1000);
+        }
+        g_assert_cmpuint(action.count, ==, history + 1);
+        g_autofree char *contents = NULL;
+        g_assert_true(g_file_get_contents(queries, &contents, NULL, NULL));
+        g_assert_cmpstr(contents, ==, "");
+        expect_launches(focus_log, 0);
+        expect_launches(launch_log, 0);
+        g_clear_pointer(&contents, g_free);
+        g_assert_true(g_file_get_contents(view, &contents, NULL, NULL));
+        g_assert_cmpstr(contents, ==, "B");
+        g_assert_null(poll_notifications(n));
+    }
+
+    g_dbus_connection_signal_unsubscribe(client, subscription);
+    g_free(action.key);
+    g_unsetenv("ORBIT_TEST_SENDER_VIEW");
+    g_unsetenv("ORBIT_TEST_FOCUS_QUERIES");
+    g_assert_cmpint(g_remove(view), ==, 0);
+    g_assert_cmpint(g_remove(queries), ==, 0);
+}
+
+static void wait_for_focus_check(IslandNotifications *n, guint id, const char *log, guint count)
+{
+    g_assert_true(island_notifications_pending(n, id));
+    expect_launches(log, count);
+    const gint64 end = g_get_monotonic_time() + WAIT_LIMIT;
+    while (island_notifications_pending(n, id) && g_get_monotonic_time() < end) {
+        dispatch();
+        g_usleep(1000);
+    }
+    g_assert_false(island_notifications_pending(n, id));
+}
+
+static void expect_focus(IslandNotifications *n, guint id, const char *log, guint count,
+                         gboolean focused)
+{
+    g_assert_false(island_notifications_open(n, id));
+    g_assert_true(island_notifications_pending(n, id));
+    g_assert_false(island_notifications_open(n, id)); /* Double click while waiting. */
+    wait_for_focus_check(n, id, log, count);
+    const IslandMessage *row = island_notifications_at(n, 0, NULL, NULL);
+    g_assert_nonnull(row);
+    g_assert_cmpuint(row->id, ==, id);
+    g_assert_cmpint(island_notifications_focused(n, id, row->revision), ==, focused);
+}
+
 static void test_history_focus(GDBusConnection *client, const char *dir, const char *launch_log)
 {
     g_autofree char *helper = g_build_filename(dir, "hyprctl", NULL);
@@ -523,33 +629,99 @@ static void test_history_focus(GDBusConnection *client, const char *dir, const c
         FALSE, ISLAND_NATIVE_FREE_ONLY);
     island_notifications_enable_center(n);
     island_notifications_enable_fallback(n);
+    test_default_navigation(n, client, dir, log, launch_log);
 
     g_test_message("Native center: resolve the bus sender without a desktop hint");
-    NativeReply call = {0};
-    native_notify(client, "Unrelated display name", 0, FALSE, 0, &call);
-    native_wait(&call, 1);
-    guint id = native_id(&call);
-    poll_notifications(n);
-    g_assert_true(island_notifications_open(n, id));
-    expect_launches(log, 1);
+    guint id = native_notify_actions(client, "Unrelated display name", 0, NULL, FALSE, FALSE, 0);
+    const IslandMessage *banner = poll_notifications(n);
+    g_assert_nonnull(banner);
+    g_assert_false(island_notifications_activate(n, id, banner->revision, 0));
+    g_assert_false(island_notifications_pending(n, id)); /* A missing secondary never falls back. */
+    expect_focus(n, id, log, 1, TRUE);
     g_test_message("Native center: expired action focuses an existing window without replay");
     id = native_notify_fixture(client, TRUE, FALSE, 10);
     g_usleep(50000);
     poll_notifications(n);
     g_assert_false(expect_history(n, 0, id, TRUE)->action);
-    g_assert_true(island_notifications_open(n, id));
-    expect_launches(log, 2);
+    expect_focus(n, id, log, 2, TRUE);
     g_test_message("Native center: focus an actionless notification instead of launching twice");
     id = native_notify_fixture(client, FALSE, FALSE, 0);
     poll_notifications(n);
-    g_assert_true(island_notifications_open(n, id));
-    expect_launches(log, 3);
+    expect_focus(n, id, log, 3, TRUE);
     expect_launches(launch_log, 0);
-    g_assert_true(island_notifications_open(n, id));
+    g_assert_false(island_notifications_open(n, id));
+    g_assert_true(island_notifications_pending(n, id));
     island_notifications_remove(n, id);
+    g_assert_false(island_notifications_pending(n, id));
+
+    g_test_message("Native center: an accepted dispatch is not focus if activewindow differs");
+    g_autofree char *probes = g_build_filename(dir, "focus-probes", NULL);
+    g_assert_true(g_file_set_contents(probes, "", 0, NULL));
+    g_assert_true(g_setenv("ORBIT_TEST_FOCUS_QUERIES", probes, TRUE));
+    g_assert_true(g_setenv("ORBIT_TEST_OTHER_ACTIVE_WINDOW", "1", TRUE));
+    id = native_notify_fixture(client, FALSE, FALSE, 0);
+    g_assert_nonnull(poll_notifications(n));
+    expect_focus(n, id, log, 4, FALSE);
+    /* Keep pumping past the fallback timeout to catch a retry or app launch. */
+    const gint64 end = g_get_monotonic_time() + 1100 * G_TIME_SPAN_MILLISECOND;
+    while (g_get_monotonic_time() < end) {
+        dispatch();
+        g_assert_false(island_notifications_pending(n, id));
+        g_usleep(1000);
+    }
+    g_autofree char *probe_log = NULL;
+    g_assert_true(g_file_get_contents(probes, &probe_log, NULL, NULL));
+    g_assert_cmpstr(probe_log, ==, "?v");
+    expect_launches(log, 4);
+    expect_launches(launch_log, 0);
+    g_unsetenv("ORBIT_TEST_OTHER_ACTIVE_WINDOW");
+    g_unsetenv("ORBIT_TEST_FOCUS_QUERIES");
+    g_assert_cmpint(g_remove(probes), ==, 0);
     island_notifications_free(n);
-    dispatch();
-    expect_launches(log, 3);
+
+    g_test_message("Native center: disabling app fallback still permits a live default");
+    n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n); /* Same policy as --no-app-fallback. */
+    NativeAction action = {0};
+    guint subscription = g_dbus_connection_signal_subscribe(client, NULL, NOTIFICATIONS,
+        "ActionInvoked", NOTIFICATIONS_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        native_action, &action, NULL);
+    id = native_notify_fixture(client, FALSE, FALSE, 0);
+    g_assert_nonnull(poll_notifications(n));
+    g_assert_false(island_notifications_open(n, id));
+    g_assert_false(island_notifications_pending(n, id));
+    id = native_notify_fixture(client, TRUE, FALSE, 0);
+    g_assert_nonnull(poll_notifications(n));
+    g_assert_true(island_notifications_open(n, id));
+    g_assert_false(island_notifications_pending(n, id));
+    expect_native_action(&action, 1, id, "default");
+    expect_launches(log, 4);
+    expect_launches(launch_log, 0);
+    g_dbus_connection_signal_unsubscribe(client, subscription);
+    g_free(action.key);
+    island_notifications_free(n);
+
+    g_test_message("Native banner: app fallback can verify focus with the center disabled");
+    n = island_notifications_native(NULL, NULL, FALSE, 4, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
+    g_assert_nonnull(n);
+    island_notifications_enable_fallback(n);
+    id = native_notify_fixture(client, FALSE, FALSE, 0);
+    banner = poll_notifications(n);
+    g_assert_nonnull(banner);
+    g_assert_cmpuint(banner->id, ==, id);
+    g_assert_false(banner->action);
+    const guint64 revision = banner->revision;
+    g_assert_cmpuint(island_notifications_count(n), ==, 0);
+    island_notifications_dismiss(n, id, TRUE);
+    wait_for_focus_check(n, id, log, 5);
+    g_assert_true(island_notifications_focused(n, id, revision));
+    expect_launches(log, 5);
+    expect_launches(launch_log, 0);
+    g_assert_null(poll_notifications(n));
+    g_assert_cmpuint(island_notifications_count(n), ==, 0);
+    island_notifications_free(n);
+
     g_unsetenv("HYPRLAND_INSTANCE_SIGNATURE");
     g_unsetenv("ORBIT_TEST_FOCUS_LOG");
     g_assert_cmpint(g_remove(helper), ==, 0);
@@ -718,6 +890,84 @@ static const IslandMessage *wait_native_banner(IslandNotifications *n, guint id)
     g_assert_nonnull(message);
     g_assert_cmpuint(message->id, ==, id);
     return message;
+}
+
+static void test_native_secondary_actions(GDBusConnection *client)
+{
+    g_test_message("Native secondary actions keep their sender labels and dispatch the selected key");
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE,
+        ISLAND_NATIVE_FREE_ONLY);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n);
+    NativeAction action = {0};
+    guint subscription = g_dbus_connection_signal_subscribe(client, NULL, NOTIFICATIONS,
+        "ActionInvoked", NOTIFICATIONS_PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE,
+        native_action, &action, NULL);
+    const char *original[] = { "remember", "Nhắc lại", "default", "Open", "reply", "Trả lời", NULL };
+    const char *replacement[] = { "archive", "Lưu trữ", "snooze", "Để sau", NULL };
+    const char *labels[8] = {0};
+    const guint id = native_notify_actions(client, "Original", 0, original, TRUE, FALSE, -1);
+    guint64 old = wait_native_banner(n, id)->revision;
+    g_assert_cmpuint(island_notifications_actions(n, id, old, labels, G_N_ELEMENTS(labels)), ==, 2);
+    g_assert_cmpstr(labels[0], ==, "Nhắc lại");
+    g_assert_cmpstr(labels[1], ==, "Trả lời");
+
+    g_assert_cmpuint(native_notify_actions(client, "Replacement", id, replacement, TRUE, FALSE, -1), ==, id);
+    g_assert_cmpuint(island_notifications_actions(n, id, old, labels, G_N_ELEMENTS(labels)), ==, 0);
+    g_assert_false(island_notifications_activate(n, id, old, 1));
+    g_assert_false(island_notifications_activate(n, id, old, -1));
+    const guint64 revision = wait_native_banner(n, id)->revision;
+    g_assert_cmpuint(revision, !=, old);
+    g_assert_cmpuint(island_notifications_actions(n, id, old, labels, G_N_ELEMENTS(labels)), ==, 0);
+    g_assert_false(island_notifications_activate(n, id, old, 1));
+    g_assert_cmpuint(island_notifications_actions(n, id, revision, labels, G_N_ELEMENTS(labels)), ==, 2);
+    g_assert_cmpstr(labels[0], ==, "Lưu trữ");
+    g_assert_cmpstr(labels[1], ==, "Để sau");
+    g_assert_false(island_notifications_activate(n, id, revision, 8));
+    g_assert_false(island_notifications_activate(n, id, revision, 2));
+    island_notifications_expire(n, id); /* Hide the default-timeout banner, not its actions. */
+    g_usleep(1100 * 1000);
+    g_assert_null(poll_notifications(n));
+    g_assert_cmpuint(expect_history(n, 0, id, TRUE)->revision, ==, revision);
+    g_assert_false(island_notifications_activate(n, id, revision, -1)); /* No implicit first button. */
+    g_assert_false(island_notifications_pending(n, id));
+    g_assert_cmpuint(island_notifications_actions(n, id, revision, labels, G_N_ELEMENTS(labels)), ==, 2);
+    g_assert_cmpstr(labels[1], ==, "Để sau");
+    g_assert_true(island_notifications_activate(n, id, revision, 1));
+    g_assert_false(island_notifications_pending(n, id));
+    g_assert_false(island_notifications_activate(n, id, revision, 1)); /* Consumed non-resident action. */
+    expect_native_action(&action, 1, id, "snooze");
+    g_assert_null(poll_notifications(n));
+    g_assert_cmpuint(island_notifications_actions(n, id, revision, labels, G_N_ELEMENTS(labels)), ==, 0);
+
+    const guint expired = native_notify_actions(client, "Short", 0, replacement, TRUE, FALSE, 10);
+    g_usleep(50 * 1000);
+    g_assert_null(poll_notifications(n));
+    const guint64 expired_revision = expect_history(n, 0, expired, TRUE)->revision;
+    g_assert_cmpuint(island_notifications_actions(n, expired, expired_revision, labels,
+                                                 G_N_ELEMENTS(labels)), ==, 0);
+    g_assert_false(island_notifications_activate(n, expired, expired_revision, 0));
+    g_assert_false(island_notifications_pending(n, expired));
+    dispatch();
+    g_assert_cmpuint(action.count, ==, 1);
+    island_notifications_free(n);
+
+    n = island_notifications_native(NULL, NULL, TRUE, 1, TRUE, FALSE, ISLAND_NATIVE_FREE_ONLY);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n);
+    const guint hidden = native_notify_actions(client, "Private", 0, original, TRUE, FALSE, -1);
+    const IslandMessage *banner = wait_native_banner(n, hidden);
+    g_assert_null(banner->title);
+    g_assert_null(banner->body);
+    const guint64 hidden_revision = banner->revision;
+    g_assert_cmpuint(island_notifications_actions(n, hidden, hidden_revision, labels,
+                                                 G_N_ELEMENTS(labels)), ==, 0);
+    g_assert_false(island_notifications_activate(n, hidden, hidden_revision, 0));
+    g_assert_true(island_notifications_activate(n, hidden, hidden_revision, -1));
+    expect_native_action(&action, 2, hidden, "default");
+    g_dbus_connection_signal_unsubscribe(client, subscription);
+    g_free(action.key);
+    island_notifications_free(n);
 }
 
 static void test_hidden_replacement(GDBusConnection *client)
@@ -990,6 +1240,7 @@ static void test_notifications(void)
     test_native_initial_hard_pause(service);
     test_native_burst(service);
     test_native_short_and_private(service);
+    test_native_secondary_actions(service);
     test_native_suppress_banners(service, sound_log);
     g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, &error);
     g_assert_no_error(error);
@@ -1111,6 +1362,11 @@ static void test_notifications(void)
     g_assert_null(entry->body);
     g_assert_null(banner->title);
     g_assert_null(banner->body);
+    const char *labels[8];
+    g_assert_cmpuint(island_notifications_actions(notifications, entry->id, entry->revision,
+                                                 labels, G_N_ELEMENTS(labels)), ==, 0);
+    g_assert_false(island_notifications_activate(notifications, entry->id, entry->revision, 0));
+    g_assert_cmpuint(mock.invoke_calls, ==, 2);
     island_notifications_free(notifications);
 
     mock.visible_count = 1;
@@ -1151,7 +1407,24 @@ int main(int argc, char **argv)
 {
     g_autofree char *helper = g_path_get_basename(argv[0]);
     if (g_str_equal(helper, "hyprctl")) {
-        if (argc == 3 && !strcmp(argv[1], "-j") && !strcmp(argv[2], "clients")) {
+        const gboolean query = argc == 3 && !strcmp(argv[1], "-j");
+        const gboolean clients = query && !strcmp(argv[2], "clients");
+        const gboolean active = query && !strcmp(argv[2], "activewindow");
+        if (clients || active) {
+            const char *queries = g_getenv("ORBIT_TEST_FOCUS_QUERIES");
+            if (queries) {
+                FILE *file = g_fopen(queries, "a");
+                if (!file)
+                    return 1;
+                fputc(clients ? '?' : 'v', file);
+                if (fclose(file))
+                    return 1;
+            }
+            if (active) {
+                printf("{\"address\":\"%s\"}\n",
+                       g_getenv("ORBIT_TEST_OTHER_ACTIVE_WINDOW") ? "0xdef" : "0xabc");
+                return 0;
+            }
             printf("[{\"address\":\"0xabc\",\"pid\":%d,\"class\":\"Synthetic\","
                    "\"mapped\":true,\"hidden\":false,\"workspace\":{\"id\":7}}]", (int)getppid());
             return 0;
@@ -1161,6 +1434,11 @@ int main(int argc, char **argv)
             return 1;
         const gboolean ok = argc == 3 && !strcmp(argv[1], "dispatch") &&
             !strcmp(argv[2], "hl.dsp.focus({window=\"address:0xabc\"})");
+        const char *view = g_getenv("ORBIT_TEST_SENDER_VIEW");
+        if (ok && view && !g_file_set_contents(view, "A", 1, NULL)) {
+            fclose(file);
+            return 1;
+        }
         fputc(ok ? '+' : 'x', file);
         return fclose(file) != 0;
     }

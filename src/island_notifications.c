@@ -3,6 +3,7 @@
 #include "island_focus.h"
 #include <gio/gdesktopappinfo.h>
 #include <gio/gio.h>
+#include <json-glib/json-glib.h>
 #include <string.h>
 
 #define NOTIFICATIONS "org.freedesktop.Notifications"
@@ -14,11 +15,14 @@ typedef struct {
     char time[6];
     gboolean unread, active;
     GVariant *identity;
+    GVariant *buttons;
+    gboolean consumed;
 } HistoryEntry;
 
 typedef struct {
     IslandMessage *message;
     GVariant *identity;
+    GVariant *buttons;
     guint64 revision;
 } NativeArrival;
 
@@ -37,7 +41,7 @@ struct IslandNotifications {
     char *owner, *allow, *block;
     gboolean hide, fetching, discard, center, fallback;
     gboolean mirror_boundary, fetch_suppressed, snapshot_suppressed;
-    gboolean mirror_ready, mirror_unsupported;
+    gboolean mirror_ready, mirror_unsupported, mirror_can_invoke, mirror_probed;
     GHashTable *mirror_hidden;
     GVariant *snapshot, *active, *presented;
     FallbackClick *click;
@@ -45,6 +49,8 @@ struct IslandNotifications {
     guint64 pending_revision, captured_revision;
     gint64 next_poll;
     guint presented_id;
+    guint focused_id;
+    guint64 focused_revision;
 };
 
 struct FallbackClick {
@@ -52,10 +58,12 @@ struct FallbackClick {
     GVariant *identity;
     GCancellable *cancel;
     char *owner;
-    gboolean expired;
+    gboolean expired, from_history;
     guint id;
+    guint64 revision;
     guint32 pid;
     char *hyprctl;
+    char *address;
     GSubprocess *query;
     guint timeout;
 };
@@ -74,6 +82,7 @@ static void history_free(gpointer data)
     HistoryEntry *entry = data;
     message_clear(&entry->message);
     g_clear_pointer(&entry->identity, g_variant_unref);
+    g_clear_pointer(&entry->buttons, g_variant_unref);
     g_free(entry);
 }
 
@@ -82,6 +91,7 @@ static void arrival_free(gpointer data)
     NativeArrival *arrival = data;
     island_inbox_message_free(arrival->message);
     g_clear_pointer(&arrival->identity, g_variant_unref);
+    g_clear_pointer(&arrival->buttons, g_variant_unref);
     g_free(arrival);
 }
 
@@ -209,7 +219,7 @@ static GVariant *active_find(GVariant *active, guint id)
 }
 
 static void history_store(IslandNotifications *n, const IslandMessage *message,
-                          GVariant *identity, gboolean active, GDateTime *now)
+                          GVariant *identity, GVariant *buttons, gboolean active, GDateTime *now)
 {
     GList *link = history_find(n, message->id);
     HistoryEntry *entry = link ? link->data : NULL;
@@ -232,6 +242,9 @@ static void history_store(IslandNotifications *n, const IslandMessage *message,
     }
     message_clear(&entry->message);
     g_clear_pointer(&entry->identity, g_variant_unref);
+    g_clear_pointer(&entry->buttons, g_variant_unref);
+    entry->buttons = active && buttons ? g_variant_ref(buttons) : NULL;
+    entry->consumed = FALSE;
     entry->identity = identity ? g_variant_ref(identity) : NULL;
     entry->active = active;
     entry->message = (IslandMessage) {
@@ -248,7 +261,11 @@ static void history_capture(IslandNotifications *n)
     g_autoptr(GDateTime) now = g_date_time_new_now_local();
     for (guint i = 0; (message = island_inbox_at(n->inbox, i)); i++) {
         g_autoptr(GVariant) identity = n->fallback ? active_find(n->active, message->id) : NULL;
-        history_store(n, message, identity, TRUE, now);
+        /* Mirror supplies no generation. Invalidate pending pointer presses
+         * whenever the set of presented messages changes. */
+        IslandMessage row = *message;
+        row.revision = n->pending_revision;
+        history_store(n, &row, identity, NULL, TRUE, now);
     }
     n->captured_revision = n->pending_revision;
 }
@@ -267,6 +284,31 @@ static void native_pending_remove(IslandNotifications *n, guint id)
             return;
         }
     }
+}
+
+/* Native validates and bounds the pairs at ingress. Keep opaque keys separate
+ * from presentation labels. Mirror does not advertise this contract. */
+static GVariant *secondary_buttons(GVariant *dict)
+{
+    g_autoptr(GVariant) actions = g_variant_lookup_value(dict, "actions", G_VARIANT_TYPE_STRING_ARRAY);
+    if (!actions)
+        return NULL;
+    GVariantBuilder buttons;
+    g_variant_builder_init(&buttons, G_VARIANT_TYPE("a(ss)"));
+    for (gsize i = 0; i + 1 < g_variant_n_children(actions); i += 2) {
+        const char *key, *label;
+        g_variant_get_child(actions, i, "&s", &key);
+        if (g_str_equal(key, "default"))
+            continue;
+        g_variant_get_child(actions, i + 1, "&s", &label);
+        g_variant_builder_add(&buttons, "(ss)", key, label);
+    }
+    g_autoptr(GVariant) result = g_variant_ref_sink(g_variant_builder_end(&buttons));
+    if (!g_variant_n_children(result))
+        return NULL;
+    /* Stabilize strings borrowed from child tuples for the parent's lifetime. */
+    g_variant_get_data(result);
+    return g_steal_pointer(&result);
 }
 
 static void native_stage_history(IslandNotifications *n)
@@ -296,6 +338,8 @@ static void native_stage_history(IslandNotifications *n)
         NativeArrival *arrival = g_new0(NativeArrival, 1);
         arrival->message = message;
         arrival->revision = revision;
+        if (!n->hide && !message->transient)
+            arrival->buttons = secondary_buttons(item);
         if (n->fallback && !message->transient)
             arrival->identity = g_variant_ref_sink(active_metadata(item, TRUE));
         if (n->arrivals.length == ISLAND_NATIVE_CAPACITY)
@@ -313,7 +357,7 @@ static void native_capture_history(IslandNotifications *n)
     while ((arrival = g_queue_pop_head(&n->arrivals))) {
         gboolean active = island_native_arrival_revision(n->native, arrival->message->id) ==
                           arrival->revision;
-        history_store(n, arrival->message, arrival->identity, active, now);
+        history_store(n, arrival->message, arrival->identity, arrival->buttons, active, now);
         arrival_free(arrival);
     }
 }
@@ -355,10 +399,13 @@ static void update_inbox(IslandNotifications *n)
             g_clear_pointer(&entry->identity, g_variant_unref);
         if (entry->active) {
             entry->active = current != NULL;
-            if (entry->message.action) {
+            if (entry->message.action || entry->buttons) {
                 g_autoptr(GVariant) previous = active_find(n->active, entry->message.id);
                 /* Do not invoke a replacement through an older history entry. */
-                entry->message.action = same_identity(previous, current);
+                if (!same_identity(previous, current)) {
+                    entry->message.action = FALSE;
+                    g_clear_pointer(&entry->buttons, g_variant_unref);
+                }
             }
         }
     }
@@ -524,6 +571,38 @@ static gboolean replaced_row(IslandNotifications *n, guint id)
     return current && current != entry->message.revision;
 }
 
+gboolean island_notifications_pending(const IslandNotifications *n, guint id)
+{
+    return n && n->click && n->click->id == id;
+}
+
+gboolean island_notifications_focused(const IslandNotifications *n, guint id, guint64 revision)
+{
+    return n && id && n->focused_id == id && n->focused_revision == revision;
+}
+
+static guint visible_buttons(IslandNotifications *n, const HistoryEntry *entry)
+{
+    if (!entry->active || !entry->buttons || n->hide || n->dnd || !n->native ||
+        !island_native_actions_live(n->native, entry->message.id, entry->message.revision))
+        return 0;
+    return g_variant_n_children(entry->buttons);
+}
+
+guint island_notifications_actions(IslandNotifications *n, guint id, guint64 revision,
+                                   const char **labels, guint capacity)
+{
+    GList *link = n && labels ? history_find(n, id) : NULL;
+    const HistoryEntry *entry = link ? link->data : NULL;
+    if (!entry || entry->message.revision != revision)
+        return 0;
+    guint count = visible_buttons(n, entry);
+    count = MIN(count, capacity);
+    for (guint i = 0; i < count; i++)
+        g_variant_get_child(entry->buttons, i, "(&s&s)", NULL, &labels[i]);
+    return count;
+}
+
 static gboolean banner_hidden(const IslandNotifications *n, const IslandMessage *message)
 {
     if (n->banners_suppressed)
@@ -555,13 +634,13 @@ static void native_sync_queue(IslandNotifications *n)
     for (GList *link = n->arrivals.head; link; link = link->next) {
         const NativeArrival *arrival = link->data;
         message = arrival->message;
-        if (message->default_timeout && message->action && !message->transient &&
+        if (message->default_timeout && (message->action || arrival->buttons) && !message->transient &&
             island_native_arrival_revision(n->native, message->id) == arrival->revision)
             ids[count++] = message->id;
     }
     for (GList *link = n->history.head; link; link = link->next) {
         const HistoryEntry *entry = link->data;
-        if (entry->active && entry->message.action)
+        if (entry->active && (entry->message.action || entry->buttons))
             ids[count++] = entry->message.id;
     }
     island_native_sync_queue(n->native, ids, count);
@@ -601,7 +680,7 @@ void island_notifications_remove(IslandNotifications *n, guint id)
         native_sync_queue(n);
 }
 
-static gboolean invoke_default(IslandNotifications *n, guint id)
+static gboolean invoke_action(IslandNotifications *n, guint id, guint64 revision, const char *key)
 {
     if (n->native) {
         g_autoptr(GVariant) snapshot = island_native_snapshot(n->native);
@@ -611,11 +690,13 @@ static gboolean invoke_default(IslandNotifications *n, guint id)
             g_autoptr(GVariant) current = g_variant_ref_sink(active_metadata(latest, FALSE));
             if (same_identity(previous, current)) {
                 g_autofree char *token = n->activation_provider ? n->activation_provider() : NULL;
-                return island_native_invoke(n->native, id, token);
+                return island_native_invoke_key(n->native, id, revision, key, token);
             }
         }
         return FALSE;
     }
+    if (!g_str_equal(key, "default") || !n->mirror_can_invoke)
+        return FALSE;
     g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
     if (!n->mirror_ready || !owner || g_strcmp0(owner, n->owner))
         return FALSE;
@@ -688,6 +769,7 @@ static void fallback_free(FallbackClick *click)
     g_clear_handle_id(&click->timeout, g_source_remove);
     g_clear_object(&click->query);
     g_free(click->hyprctl);
+    g_free(click->address);
     g_free(click);
     g_rc_box_release_full(n, destroy);
 }
@@ -701,32 +783,86 @@ static gboolean focus_timeout(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-static void clients_received(GObject *source, GAsyncResult *result, gpointer data)
+static gboolean focus_still_current(FallbackClick *click)
+{
+    IslandNotifications *n = click->n;
+    if (n->click != click || !island_native_owned(n->native))
+        return FALSE;
+    if (click->from_history) {
+        GList *link = history_find(n, click->id);
+        const HistoryEntry *entry = link ? link->data : NULL;
+        if (!entry || entry->message.revision != click->revision)
+            return FALSE;
+    }
+    g_autoptr(GVariant) latest = island_native_snapshot(n->native);
+    return fallback_matches(click, latest);
+}
+
+static void focus_checked(GObject *source, GAsyncResult *result, gpointer data)
 {
     FallbackClick *click = data;
     IslandNotifications *n = click->n;
     g_autofree char *json = NULL;
     if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &json, NULL, NULL) &&
-        g_subprocess_get_successful(click->query) && n->click == click &&
-        island_native_owned(n->native) && history_find(n, click->id)) {
-        g_autoptr(GVariant) latest = island_native_snapshot(n->native);
-        if (fallback_matches(click, latest)) {
-            const char *desktop;
-            gboolean action;
-            g_variant_get(click->identity, "(b&s&s&s)", &action, NULL, &desktop, NULL);
-            g_autoptr(GDesktopAppInfo) app = *desktop ? g_desktop_app_info_new(desktop) : NULL;
-            const char *wm = app ? g_desktop_app_info_get_startup_wm_class(app) : NULL;
-            g_autofree char *address = island_focus_target(json, desktop, wm, click->pid);
-            if (address && *address) {
-                g_autofree char *selector =
-                    g_strdup_printf("hl.dsp.focus({window=\"address:%s\"})", address);
-                g_autoptr(GSubprocess) command = g_subprocess_new(
-                    G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
-                    NULL, click->hyprctl, "dispatch", selector, NULL);
-            } else if (address && !action && app) {
-                /* Never launch a duplicate for ambiguous windows or replay a lost action. */
-                launch_desktop(click->identity);
+        g_subprocess_get_successful(G_SUBPROCESS(source)) && focus_still_current(click)) {
+        g_autoptr(JsonParser) parser = json_parser_new();
+        if (json && json_parser_load_from_data(parser, json, -1, NULL)) {
+            JsonNode *root = json_parser_get_root(parser);
+            JsonNode *address = root && JSON_NODE_HOLDS_OBJECT(root) ?
+                json_object_get_member(json_node_get_object(root), "address") : NULL;
+            if (address && json_node_get_value_type(address) == G_TYPE_STRING &&
+                !g_strcmp0(json_node_get_string(address), click->address)) {
+                n->focused_id = click->id;
+                n->focused_revision = click->revision;
             }
+        }
+    }
+    fallback_free(click);
+}
+
+static void focus_dispatched(GObject *source, GAsyncResult *result, gpointer data)
+{
+    FallbackClick *click = data;
+    if (g_subprocess_wait_check_finish(G_SUBPROCESS(source), result, NULL) &&
+        focus_still_current(click)) {
+        g_clear_object(&click->query);
+        click->query = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
+            G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL, click->hyprctl, "-j", "activewindow", NULL);
+        if (click->query) {
+            g_subprocess_communicate_utf8_async(click->query, NULL, click->cancel, focus_checked, click);
+            return;
+        }
+    }
+    fallback_free(click);
+}
+
+static void clients_received(GObject *source, GAsyncResult *result, gpointer data)
+{
+    FallbackClick *click = data;
+    g_autofree char *json = NULL;
+    if (g_subprocess_communicate_utf8_finish(G_SUBPROCESS(source), result, &json, NULL, NULL) &&
+        g_subprocess_get_successful(G_SUBPROCESS(source)) && focus_still_current(click)) {
+        const char *desktop;
+        gboolean action;
+        g_variant_get(click->identity, "(b&s&s&s)", &action, NULL, &desktop, NULL);
+        g_autoptr(GDesktopAppInfo) app = *desktop ? g_desktop_app_info_new(desktop) : NULL;
+        const char *wm = app ? g_desktop_app_info_get_startup_wm_class(app) : NULL;
+        g_autofree char *address = island_focus_target(json, desktop, wm, click->pid);
+        if (address && *address) {
+            g_autofree char *selector =
+                g_strdup_printf("hl.dsp.focus({window=\"address:%s\"})", address);
+            g_clear_object(&click->query);
+            click->query = g_subprocess_new(
+                G_SUBPROCESS_FLAGS_STDOUT_SILENCE | G_SUBPROCESS_FLAGS_STDERR_SILENCE,
+                NULL, click->hyprctl, "dispatch", selector, NULL);
+            if (click->query) {
+                click->address = g_steal_pointer(&address);
+                g_subprocess_wait_check_async(click->query, click->cancel, focus_dispatched, click);
+                return;
+            }
+        } else if (address && !action && app) {
+            /* Never launch a duplicate for ambiguous windows or replay a lost action. */
+            launch_desktop(click->identity);
         }
     }
     fallback_free(click);
@@ -739,7 +875,7 @@ static void sender_resolved(GObject *source, GAsyncResult *result, gpointer data
         G_DBUS_CONNECTION(source), result, NULL);
     if (reply)
         g_variant_get(reply, "(u)", &click->pid);
-    if (click->n->click == click)
+    if (focus_still_current(click))
         click->query = g_subprocess_new(G_SUBPROCESS_FLAGS_STDOUT_PIPE |
             G_SUBPROCESS_FLAGS_STDERR_SILENCE, NULL, click->hyprctl, "-j", "clients", NULL);
     if (!click->query) {
@@ -750,24 +886,28 @@ static void sender_resolved(GObject *source, GAsyncResult *result, gpointer data
     g_subprocess_communicate_utf8_async(click->query, NULL, click->cancel, clients_received, click);
 }
 
-static gboolean focus_history_window(IslandNotifications *n, const HistoryEntry *entry)
+static gboolean focus_window(IslandNotifications *n, guint id, guint64 revision,
+                             GVariant *identity, gboolean from_history)
 {
-    if (!n->native || !entry->identity || n->dnd || !g_getenv("HYPRLAND_INSTANCE_SIGNATURE"))
+    if (!n->native || !identity || n->dnd || !g_getenv("HYPRLAND_INSTANCE_SIGNATURE"))
+        return FALSE;
+    const guint64 live = island_native_arrival_revision(n->native, id);
+    if (live != revision && (live || !from_history))
         return FALSE;
     const char *sender;
-    g_variant_get_child(entry->identity, 3, "&s", &sender);
+    g_variant_get_child(identity, 3, "&s", &sender);
     if (!g_dbus_is_unique_name(sender))
         return FALSE;
     g_autofree char *helper = g_find_program_in_path("hyprctl");
     if (!helper)
         return FALSE;
-    /* A non-resident default action can close the notice synchronously. */
-    const guint id = entry->message.id;
     FallbackClick *click = g_new0(FallbackClick, 1);
     click->n = g_rc_box_acquire(n);
     click->id = id;
-    click->expired = !island_native_arrival_revision(n->native, id);
-    click->identity = g_variant_ref(entry->identity);
+    click->revision = revision;
+    click->from_history = from_history;
+    click->expired = !live;
+    click->identity = g_variant_ref(identity);
     click->cancel = g_cancellable_new();
     click->hyprctl = g_steal_pointer(&helper);
     n->click = click;
@@ -831,25 +971,48 @@ static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, 
         G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, click->cancel, fallback_received, click);
 }
 
-gboolean island_notifications_open(IslandNotifications *n, guint id)
+gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64 revision, int index)
 {
     GList *link = n ? history_find(n, id) : NULL;
-    if (!link || replaced_row(n, id))
+    if (!link || n->dnd || replaced_row(n, id) || (n->native && !island_native_owned(n->native)))
         return FALSE;
     HistoryEntry *entry = link->data;
+    if (entry->message.revision != revision || entry->consumed ||
+        (index == -1 && island_notifications_pending(n, id)))
+        return FALSE;
+    const gboolean button = index >= 0 && (guint)index < visible_buttons(n, entry);
+    if (!button && index != -1)
+        return FALSE;
+    n->focused_id = 0;
     entry->unread = FALSE;
     cancel_fallback(n, 0);
     gboolean dispatched = FALSE;
-    if (entry->active && entry->message.action)
-        dispatched = invoke_default(n, id);
-    if (n->fallback && focus_history_window(n, entry))
-        dispatched = TRUE;
-    else if (n->fallback && !dispatched)
-        fallback_open(n, id, entry->identity, !entry->active);
+    /* Once a click selects an action, success or failure ends this route.
+     * Only a body click without a default can use the application fallback. */
+    if (button || (entry->active && entry->message.action)) {
+        const char *key = "default";
+        if (button)
+            g_variant_get_child(entry->buttons, index, "(&s&s)", &key, NULL);
+        dispatched = invoke_action(n, id, revision, key);
+        if (dispatched && n->native && !island_native_arrival_revision(n->native, id))
+            entry->consumed = TRUE;
+    } else if (n->fallback && entry->identity) {
+        if (!focus_window(n, id, revision, entry->identity, TRUE))
+            fallback_open(n, id, entry->identity, !entry->active);
+    }
     island_inbox_remove(n->inbox, id);
     if (n->native)
         native_sync_queue(n);
     return dispatched;
+}
+
+gboolean island_notifications_open(IslandNotifications *n, guint id)
+{
+    GList *link = n ? history_find(n, id) : NULL;
+    if (!link)
+        return FALSE;
+    const HistoryEntry *entry = link->data;
+    return island_notifications_activate(n, id, entry->message.revision, -1);
 }
 
 static void received(GObject *object, GAsyncResult *result, gpointer data)
@@ -884,6 +1047,32 @@ static void received(GObject *object, GAsyncResult *result, gpointer data)
     g_rc_box_release_full(n, destroy);
 }
 
+typedef struct {
+    IslandNotifications *n;
+    char *owner;
+} MirrorProbe;
+
+static void mirror_methods(GObject *source, GAsyncResult *result, gpointer data)
+{
+    MirrorProbe *probe = data;
+    IslandNotifications *n = probe->n;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), result, NULL);
+    if (reply && g_variant_get_size(reply) <= 65536 &&
+        !g_cancellable_is_cancelled(n->cancel) && !g_strcmp0(probe->owner, n->owner)) {
+        const char *xml;
+        g_variant_get(reply, "(&s)", &xml);
+        g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, NULL);
+        GDBusInterfaceInfo *api = node ? g_dbus_node_info_lookup_interface(node, NOTIFICATIONS) : NULL;
+        GDBusMethodInfo *method = api ? g_dbus_interface_info_lookup_method(api, "InvokeAction") : NULL;
+        GDBusArgInfo **args = method ? method->in_args : NULL;
+        n->mirror_can_invoke = args && args[0] && args[1] && !args[2] &&
+            g_str_equal(args[0]->signature, "u") && g_str_equal(args[1]->signature, "s");
+    }
+    g_free(probe->owner);
+    g_free(probe);
+    g_rc_box_release_full(n, destroy);
+}
+
 static void poll_mirror(IslandNotifications *n, gint64 now)
 {
     g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
@@ -902,11 +1091,21 @@ static void poll_mirror(IslandNotifications *n, gint64 now)
             entry->active = entry->message.action = FALSE;
             g_clear_pointer(&entry->identity, g_variant_unref);
         }
-        n->mirror_ready = n->mirror_unsupported = FALSE;
+        n->mirror_ready = n->mirror_unsupported = n->mirror_can_invoke = FALSE;
+        n->mirror_probed = FALSE;
         n->next_poll = 0;
     }
     if (!n->owner || n->mirror_unsupported)
         return;
+    if (!n->mirror_probed) {
+        n->mirror_probed = TRUE;
+        MirrorProbe *probe = g_new(MirrorProbe, 1);
+        probe->n = g_rc_box_acquire(n);
+        probe->owner = g_strdup(n->owner);
+        g_dbus_connection_call(g_dbus_proxy_get_connection(n->proxy), probe->owner, OBJECT_PATH,
+            "org.freedesktop.DBus.Introspectable", "Introspect", NULL, G_VARIANT_TYPE("(s)"),
+            G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, n->cancel, mirror_methods, probe);
+    }
     update_inbox(n);
     /* The extension exposes the active list only. Do not fetch daemon history. */
     if (!n->fetching && now >= n->next_poll) {
@@ -1032,18 +1231,26 @@ static void finish_banner(IslandNotifications *n, guint id, gboolean invoke, gbo
             return;
     }
     if (invoke) {
+        GList *row = history_find(n, id);
+        if (row && (!n->native || ((HistoryEntry *)row->data)->message.revision == head->revision)) {
+            island_notifications_open(n, id);
+            return;
+        }
         island_notifications_read(n, id);
+        cancel_fallback(n, 0);
+        n->focused_id = 0;
         if (head->action)
-            invoke_default(n, id);
-        else if (n->fallback && n->presented_id == id)
+            invoke_action(n, id, head->revision, "default");
+        else if (n->fallback && n->presented_id == id &&
+                 !focus_window(n, id, head->revision, n->presented, FALSE))
             fallback_open(n, id, n->presented, FALSE);
     }
     if (n->native && !invoke && (!expired || head->default_timeout)) {
         /* Hover and the banner × hide the banner, not the history action.
          * Only removing a center row explicitly dismisses that notice. */
-        GList *link = head->action ? history_find(n, id) : NULL;
+        GList *link = history_find(n, id);
         const HistoryEntry *entry = link ? link->data : NULL;
-        if (!entry || !entry->active || !entry->message.action)
+        if (!entry || !entry->active || (!entry->message.action && !entry->buttons))
             island_native_close(n->native, id, expired ? 1 : 2);
     }
     island_inbox_remove(n->inbox, id);

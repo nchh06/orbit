@@ -26,7 +26,14 @@ guint island_notifications_count(const IslandNotifications *n);
 void island_notifications_read(IslandNotifications *n, guint id);
 /* ID 0 clears history and all queued banners. */
 void island_notifications_remove(IslandNotifications *n, guint id);
-/* TRUE for a dispatched default action or a pending Native window lookup. */
+/* Native secondary labels, borrowed until the next mutation. The UI passes
+ * the displayed revision back; -1 means the body, never the first button. */
+guint island_notifications_actions(IslandNotifications *n, guint id, guint64 revision,
+                                   const char **labels, guint capacity);
+gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64 revision, int index);
+gboolean island_notifications_pending(const IslandNotifications *n, guint id);
+gboolean island_notifications_focused(const IslandNotifications *n, guint id, guint64 revision);
+/* TRUE only for a dispatched action, not for a pending window lookup. */
 gboolean island_notifications_open(IslandNotifications *n, guint id);
 /* Consume banners without presenting them or playing sound; history remains enabled. */
 void island_notifications_suppress_banners(IslandNotifications *n, gboolean suppress);
