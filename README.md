@@ -36,7 +36,11 @@ Orbit shares a per-display lock with the Noctalia plugin. If another instance is
 
 When you scroll through videos, Orbit keeps the media view for up to two seconds if the player disappears between clips. It waits 600 ms before treating an external pause as intentional. The controls in Orbit respond as soon as the player confirms your command. Use `--no-media-alerts` to hide playback messages without disabling the media view.
 
-On Hyprland, clicking a notification in the Native notification center asks the app to open it if the action is still available. Orbit also tries to bring a matching window to the front, even on another workspace. If several windows match, Orbit leaves the choice to the app. An expired notification can still lead to an existing window, but Orbit cannot restore an expired action. Use `--no-app-fallback` to rely on notification actions alone.
+Click a Native notification to send its default action back to the app. In the notification center, use a labeled button for a different action, or **More** to see the rest. Dismissing a banner can leave its actions available in the center; a sender can still replace or withdraw a notification or set an expiry that ends those actions. When notification content is hidden, Orbit also hides the extra action buttons.
+
+Orbit doesn't switch windows or launch another copy after sending an action. The app decides what to open. For a web notification, the browser and website must handle the click to open or select the intended tab.
+
+Without a live default action, Orbit can try to focus a uniquely matching window on Hyprland, even on another workspace. When appropriate it can open the installed app instead. Neither fallback opens the specific message or tab, and Orbit never opens links or paths inferred from the notification text. Use `--no-app-fallback` to disable both fallbacks. Mirror can send a default action only if the other daemon exposes `InvokeAction`; it doesn't show Native action buttons.
 
 ### Receive notifications in Orbit instead of Noctalia
 
