@@ -36,11 +36,15 @@ Orbit shares a per-display lock with the Noctalia plugin. If another instance is
 
 When you scroll through videos, Orbit keeps the media view for up to two seconds if the player disappears between clips. It waits 600 ms before treating an external pause as intentional. The controls in Orbit respond as soon as the player confirms your command. Use `--no-media-alerts` to hide playback messages without disabling the media view.
 
-Click a Native notification to send its default action back to the app. In the notification center, use a labeled button for a different action, or **More** to see the rest. Dismissing a banner can leave its actions available in the center; a sender can still replace or withdraw a notification or set an expiry that ends those actions. When notification content is hidden, Orbit also hides the extra action buttons.
+Click a Native notification to send its default action back to the app. In the notification center, use a labeled button for a different action, or **More** to see the rest. When notification content is hidden, Orbit also hides the extra action buttons.
 
-Orbit doesn't switch windows or launch another copy after sending an action. The app decides what to open. For a web notification, the browser and website must handle the click to open or select the intended tab.
+With the notification center enabled, Orbit tells apps it can keep notifications after the banner disappears (the `persistence` capability). If an app lets Orbit choose the timeout, you can still click the notification in the center. Apps can set their own deadlines, withdraw or replace notifications, or mark them as temporary so they skip the center. The center keeps up to 32 entries in memory, not on disk. Restarting Orbit clears them. `--no-notification-center` turns off both history and this capability.
 
-Without a live default action, Orbit can try to focus a uniquely matching window on Hyprland, even on another workspace. When appropriate it can open the installed app instead. Neither fallback opens the specific message or tab, and Orbit never opens links or paths inferred from the notification text. Use `--no-app-fallback` to disable both fallbacks. Mirror can send a default action only if the other daemon exposes `InvokeAction`; it doesn't show Native action buttons.
+If clicks stop working shortly after a banner disappears, try quitting and reopening the sending app while Orbit is running, then test a **new** notification. Some apps check the notification service's capabilities only when they connect. Reconnecting cannot restore an expired action.
+
+Orbit doesn't switch windows or launch another copy after sending an action. The app decides what to open. For a web notification, the browser and website must handle the click to open or select the intended tab. Closing the last window can leave the app running in the background. If the app quits completely, opening a specific item requires a service that still knows the target and can reactivate the app.
+
+Without a live default action, Orbit can try to focus a uniquely matching window on Hyprland, even on another workspace. For notifications sent without a default action, Orbit can also ask the desktop to start the app if it finds a suitable installed app entry and no matching window. **App launch requested** means the request was sent, not that the app opened a specific message or tab. Orbit never infers links or paths from notification text. Use `--no-app-fallback` to disable both fallbacks. Mirror can send a default action only if the other daemon exposes `InvokeAction`; it doesn't show Native action buttons.
 
 ### Receive notifications in Orbit instead of Noctalia
 
@@ -134,11 +138,16 @@ Run from the repository root. `test-binaries` only compiles the tests. Use the w
 
 ```sh
 ./build/test-events
+./build/test-native
+./build/test-notifications
+./build/test-activation
 python3 -B tests/test_agenda.py
 bash tests/audio-isolated.sh
 bash tests/isolated-wayland.sh regression
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native
 ```
+
+The three notification tests start private D-Bus sessions. `test-activation` uses a fake app and a simulated portal relay, not a browser or your desktop portal. To check that actions still work after 5 seconds, 30 seconds and 5 minutes, run `ORBIT_TEST_PERSISTENCE_SECONDS=300 ./build/test-notifications -p /notifications/persistence-300s`. The normal run skips that case.
 
 The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus-run-session`. Audio tests use PipeWire, PipeWire Pulse, WirePlumber and `pactl` with a silent virtual sink. Wayland tests require virtual KWin and an accessible DRM render node. The Native test uses Python with PyGObject, `pw-cli` and a private PipeWire server. It checks startup with local DND, duplicate launches, reconnection and shutdown without a shell plugin.
 
