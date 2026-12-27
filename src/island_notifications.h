@@ -33,6 +33,8 @@ guint island_notifications_actions(IslandNotifications *n, guint id, guint64 rev
 gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64 revision, int index);
 gboolean island_notifications_pending(const IslandNotifications *n, guint id);
 gboolean island_notifications_focused(const IslandNotifications *n, guint id, guint64 revision);
+/* GIO accepted a request; neither a window nor specific content is confirmed. */
+gboolean island_notifications_launch_requested(const IslandNotifications *n, guint id, guint64 revision);
 /* TRUE only for a dispatched action, not for a pending window lookup. */
 gboolean island_notifications_open(IslandNotifications *n, guint id);
 /* Consume banners without presenting them or playing sound; history remains enabled. */

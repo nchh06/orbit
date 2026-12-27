@@ -32,8 +32,11 @@ gboolean island_native_invoke(IslandNative *native, guint id, const char *token)
 /* Restart an active default-timeout notice's deadline; zero stays persistent. */
 void island_native_hold(IslandNative *native, guint id);
 void island_native_configure(IslandNative *native, gboolean hide, int seconds);
-/* Separate bounded history arrivals from active banner deadlines. */
+/* Enable bounded center arrivals and advertise the FDO persistence capability. */
 void island_native_enable_arrivals(IslandNative *native);
 GVariant *island_native_take_arrivals(IslandNative *native);
 guint64 island_native_arrival_revision(IslandNative *native, guint id);
+/* Suspend default deadlines for queued banners and retained center notices,
+ * even without actions. Callers must not retain transient notices in the
+ * center. Explicit timeouts and revoked actions cannot be held. */
 void island_native_sync_queue(IslandNative *native, const guint *ids, guint count);

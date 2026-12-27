@@ -88,6 +88,19 @@ static guint notify(GDBusConnection *client, guint replaces, const char *icon, c
                           action ? actions : no_default, options, timeout);
 }
 
+static void expect_capabilities(GDBusConnection *client, gboolean persistence)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) caps = call(client, "GetCapabilities", NULL, &error);
+    g_assert_no_error(error);
+    g_auto(GStrv) capabilities = NULL;
+    g_variant_get(caps, "(^as)", &capabilities);
+    const char *const *list = (const char *const *)capabilities;
+    g_assert_true(g_strv_contains(list, "actions"));
+    g_assert_true(g_strv_contains(list, "body"));
+    g_assert_cmpint(g_strv_contains(list, "persistence"), ==, persistence);
+}
+
 static void test_ownership(void)
 {
     g_autoptr(GDBusConnection) client = client_new();
@@ -126,12 +139,9 @@ static void test_ownership(void)
     g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
     g_assert_true(island_native_owned(native));
     g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
-    g_autoptr(GVariant) caps = call(client, "GetCapabilities", NULL, &error);
-    g_assert_no_error(error);
-    g_auto(GStrv) capabilities = NULL;
-    g_variant_get(caps, "(^as)", &capabilities);
-    g_assert_true(g_strv_contains((const char *const *)capabilities, "actions"));
-    g_assert_true(g_strv_contains((const char *const *)capabilities, "body"));
+    expect_capabilities(client, FALSE);
+    island_native_enable_arrivals(native);
+    expect_capabilities(client, TRUE);
     g_autoptr(GVariant) info = call(client, "GetServerInformation", NULL, &error);
     g_assert_no_error(error);
     const char *name, *vendor, *version, *spec;
@@ -209,7 +219,8 @@ static void test_snapshot(void)
     g_assert_false(island_native_invoke(native, foreign, NULL));
 
     revision = island_native_revision(native);
-    island_native_configure(native, TRUE, 0);
+    island_native_enable_arrivals(native);
+    island_native_configure(native, TRUE, 1);
     g_assert_cmpuint(island_native_revision(native), >, revision);
     notify(client, original, "/mock/icon", "Must not retain", "Must not retain", FALSE, NULL, -1);
     island_native_configure(native, FALSE, 0);
@@ -222,6 +233,7 @@ static void test_snapshot(void)
         g_assert_true(g_variant_lookup(item, "default_timeout", "b", &flag));
         g_assert_cmpint(flag, ==, i == 0);
     }
+    island_native_sync_queue(native, &original, 1);
     for (guint i = 0; i < 63; i++)
         notify(client, 0, "", "", "", FALSE, NULL, 0);
     g_autoptr(GVariant) full = island_native_snapshot(native);
@@ -229,6 +241,7 @@ static void test_snapshot(void)
     g_autoptr(GVariant) oldest = g_variant_get_child_value(full, 0);
     g_assert_true(g_variant_lookup(oldest, "id", "u", &id));
     g_assert_cmpuint(id, ==, foreign);
+    g_assert_cmpuint(island_native_arrival_revision(native, original), ==, 0);
     island_native_free(native);
 }
 
@@ -537,12 +550,14 @@ static void test_actionless_queue_after_disconnect(void)
     g_autoptr(GDBusConnection) observer = client_new();
     IslandNative *native = island_native_new();
     g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    island_native_enable_arrivals(native);
     island_native_configure(native, FALSE, 1);
 
     static const char *const empty[] = { NULL };
     guint id = notify_actions(client, 0, "", "", "", empty, NULL, -1);
-    guint64 revision = island_native_arrival_revision(native, id);
     island_native_sync_queue(native, &id, 1);
+    g_assert_cmpuint(notify_actions(client, id, "", "Replacement", "", empty, NULL, -1), ==, id);
+    guint64 revision = island_native_arrival_revision(native, id);
 
     g_autoptr(GError) error = NULL;
     g_assert_true(g_dbus_connection_close_sync(client, NULL, &error));
@@ -571,6 +586,39 @@ static void test_actionless_queue_after_disconnect(void)
     island_native_free(native);
 }
 
+static void test_queue_deadlines(void)
+{
+    g_autoptr(GDBusConnection) client = client_new();
+    g_autoptr(GMainLoop) loop = g_main_loop_new(NULL, FALSE);
+    Signals signals = { .loop = loop };
+    IslandNative *native = island_native_new();
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    island_native_enable_arrivals(native);
+    island_native_configure(native, FALSE, 1);
+    guint subscription = g_dbus_connection_signal_subscribe(client, NULL, NAME, NULL,
+        PATH, NULL, G_DBUS_SIGNAL_FLAGS_NONE, signal_cb, &signals, NULL);
+
+    static const char *const empty[] = { NULL };
+    guint timed = notify_actions(client, 0, "", "", "", empty, NULL, -1);
+    guint indefinite = notify_actions(client, 0, "", "", "", empty, NULL, -1);
+    const guint held[] = { timed, indefinite };
+    island_native_sync_queue(native, held, G_N_ELEMENTS(held));
+
+    g_assert_cmpuint(notify_actions(client, timed, "", "", "", empty, NULL, 200), ==, timed);
+    g_assert_cmpuint(notify_actions(client, indefinite, "", "", "", empty, NULL, 0), ==, indefinite);
+    island_native_sync_queue(native, held, G_N_ELEMENTS(held));
+    expect_signal(&signals, 0, timed, 1);
+
+    island_native_sync_queue(native, NULL, 0);
+    guint unqueued = notify_actions(client, 0, "", "", "", empty, NULL, -1);
+    expect_signal(&signals, 1, unqueued, 1);
+    g_autoptr(GVariant) snapshot = island_native_snapshot(native);
+    g_assert_cmpuint(expect_actions(snapshot, empty), ==,
+                     island_native_arrival_revision(native, indefinite));
+    g_dbus_connection_signal_unsubscribe(client, subscription);
+    island_native_free(native);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -582,6 +630,7 @@ int main(int argc, char **argv)
     g_test_add_func("/native/action-pairs-and-privacy", test_action_pairs_and_privacy);
     g_test_add_func("/native/invoke-key", test_invoke_key);
     g_test_add_func("/native/actionless-queue-after-disconnect", test_actionless_queue_after_disconnect);
+    g_test_add_func("/native/queue-deadlines", test_queue_deadlines);
     int result = g_test_run();
     g_test_dbus_down(bus);
     g_clear_object(&bus);

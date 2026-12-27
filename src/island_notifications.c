@@ -49,8 +49,9 @@ struct IslandNotifications {
     guint64 pending_revision, captured_revision;
     gint64 next_poll;
     guint presented_id;
-    guint focused_id;
-    guint64 focused_revision;
+    guint result_id;
+    guint64 result_revision;
+    gboolean launch_requested;
 };
 
 struct FallbackClick {
@@ -578,7 +579,12 @@ gboolean island_notifications_pending(const IslandNotifications *n, guint id)
 
 gboolean island_notifications_focused(const IslandNotifications *n, guint id, guint64 revision)
 {
-    return n && id && n->focused_id == id && n->focused_revision == revision;
+    return n && id && !n->launch_requested && n->result_id == id && n->result_revision == revision;
+}
+
+gboolean island_notifications_launch_requested(const IslandNotifications *n, guint id, guint64 revision)
+{
+    return n && id && n->launch_requested && n->result_id == id && n->result_revision == revision;
 }
 
 static guint visible_buttons(IslandNotifications *n, const HistoryEntry *entry)
@@ -623,8 +629,9 @@ static const IslandMessage *banner_head(const IslandNotifications *n)
 
 static void native_sync_queue(IslandNotifications *n)
 {
-    /* Banners and actionable history rows share the default lifetime.
-     * The server ignores holds for explicit application deadlines. */
+    /* Persistence covers the notification, not just its buttons. Hold only
+     * the exact revision still in the queue or retained by the center.
+     * Native ignores holds for explicit application deadlines. */
     guint count = 0, ids[2 * ISLAND_NATIVE_CAPACITY + HISTORY_CAPACITY];
     const IslandMessage *message;
     for (guint i = 0; (message = island_inbox_at(n->inbox, i)); i++)
@@ -634,13 +641,14 @@ static void native_sync_queue(IslandNotifications *n)
     for (GList *link = n->arrivals.head; link; link = link->next) {
         const NativeArrival *arrival = link->data;
         message = arrival->message;
-        if (message->default_timeout && (message->action || arrival->buttons) && !message->transient &&
+        if (message->default_timeout && !message->transient &&
             island_native_arrival_revision(n->native, message->id) == arrival->revision)
             ids[count++] = message->id;
     }
     for (GList *link = n->history.head; link; link = link->next) {
         const HistoryEntry *entry = link->data;
-        if (entry->active && (entry->message.action || entry->buttons))
+        if (entry->active && island_native_arrival_revision(n->native, entry->message.id) ==
+                             entry->message.revision)
             ids[count++] = entry->message.id;
     }
     island_native_sync_queue(n->native, ids, count);
@@ -743,10 +751,10 @@ static gboolean safe_exec(const char *exec)
            g_str_equal(p, "%u") || g_str_equal(p, "%U");
 }
 
-static void launch_desktop(GVariant *identity)
+static void launch_desktop(FallbackClick *click)
 {
     const char *id;
-    g_variant_get_child(identity, 2, "&s", &id);
+    g_variant_get_child(click->identity, 2, "&s", &id);
     g_autoptr(GDesktopAppInfo) app = g_desktop_app_info_new(id);
     if (!app || g_strcmp0(g_app_info_get_id(G_APP_INFO(app)), id) ||
         g_desktop_app_info_get_is_hidden(app) || !g_app_info_should_show(G_APP_INFO(app)))
@@ -755,7 +763,13 @@ static void launch_desktop(GVariant *identity)
     g_autofree char *exec = g_desktop_app_info_get_string(app, "Exec");
     if ((terminal && !g_str_equal(terminal, "false")) || !safe_exec(exec))
         return;
-    g_app_info_launch(G_APP_INFO(app), NULL, NULL, NULL);
+    /* GIO handles D-Bus activation for eligible desktop entries. Only the
+     * original sender (including a portal) knows a notification target. */
+    if (g_app_info_launch(G_APP_INFO(app), NULL, NULL, NULL)) {
+        click->n->result_id = click->id;
+        click->n->result_revision = click->revision;
+        click->n->launch_requested = TRUE;
+    }
 }
 
 static void fallback_free(FallbackClick *click)
@@ -812,8 +826,9 @@ static void focus_checked(GObject *source, GAsyncResult *result, gpointer data)
                 json_object_get_member(json_node_get_object(root), "address") : NULL;
             if (address && json_node_get_value_type(address) == G_TYPE_STRING &&
                 !g_strcmp0(json_node_get_string(address), click->address)) {
-                n->focused_id = click->id;
-                n->focused_revision = click->revision;
+                n->result_id = click->id;
+                n->result_revision = click->revision;
+                n->launch_requested = FALSE;
             }
         }
     }
@@ -862,7 +877,7 @@ static void clients_received(GObject *source, GAsyncResult *result, gpointer dat
             }
         } else if (address && !action && app) {
             /* Never launch a duplicate for ambiguous windows or replay a lost action. */
-            launch_desktop(click->identity);
+            launch_desktop(click);
         }
     }
     fallback_free(click);
@@ -928,12 +943,13 @@ static void fallback_received(GObject *object, GAsyncResult *result, gpointer da
         g_autoptr(GVariant) latest = g_variant_get_child_value(reply, 0);
         if (!g_strcmp0(owner, click->owner) && fallback_matches(click, latest) &&
             (!n->snapshot || fallback_matches(click, n->snapshot)))
-            launch_desktop(click->identity);
+            launch_desktop(click);
     }
     fallback_free(click);
 }
 
-static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, gboolean expired)
+static void fallback_open(IslandNotifications *n, guint id, guint64 revision,
+                          GVariant *identity, gboolean expired)
 {
     if (!identity)
         return;
@@ -943,17 +959,17 @@ static void fallback_open(IslandNotifications *n, guint id, GVariant *identity, 
     /* A lost action is not permission to launch a new app window. */
     if (!*desktop || action)
         return;
+    FallbackClick probe = { .n = n, .id = id, .revision = revision,
+                            .identity = identity, .expired = expired };
     if (n->native) {
-        FallbackClick probe = { .id = id, .identity = identity, .expired = expired };
         g_autoptr(GVariant) latest = island_native_snapshot(n->native);
         if (!n->dnd && fallback_matches(&probe, latest))
-            launch_desktop(identity);
+            launch_desktop(&probe);
         return;
     }
     g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
     if (!n->mirror_ready || !owner || g_strcmp0(owner, n->owner))
         return;
-    FallbackClick probe = { .id = id, .identity = identity, .expired = expired };
     g_autoptr(GVariant) current = active_find(n->active, id);
     if ((expired ? current != NULL : !same_identity(current, identity)) ||
         (n->snapshot && !fallback_matches(&probe, n->snapshot)))
@@ -983,7 +999,7 @@ gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64
     const gboolean button = index >= 0 && (guint)index < visible_buttons(n, entry);
     if (!button && index != -1)
         return FALSE;
-    n->focused_id = 0;
+    n->result_id = 0;
     entry->unread = FALSE;
     cancel_fallback(n, 0);
     gboolean dispatched = FALSE;
@@ -998,7 +1014,7 @@ gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64
             entry->consumed = TRUE;
     } else if (n->fallback && entry->identity) {
         if (!focus_window(n, id, revision, entry->identity, TRUE))
-            fallback_open(n, id, entry->identity, !entry->active);
+            fallback_open(n, id, revision, entry->identity, !entry->active);
     }
     island_inbox_remove(n->inbox, id);
     if (n->native)
@@ -1238,19 +1254,19 @@ static void finish_banner(IslandNotifications *n, guint id, gboolean invoke, gbo
         }
         island_notifications_read(n, id);
         cancel_fallback(n, 0);
-        n->focused_id = 0;
+        n->result_id = 0;
         if (head->action)
             invoke_action(n, id, head->revision, "default");
         else if (n->fallback && n->presented_id == id &&
                  !focus_window(n, id, head->revision, n->presented, FALSE))
-            fallback_open(n, id, n->presented, FALSE);
+            fallback_open(n, id, head->revision, n->presented, FALSE);
     }
     if (n->native && !invoke && (!expired || head->default_timeout)) {
-        /* Hover and the banner × hide the banner, not the history action.
+        /* Hover and the banner × hide the banner, not the notification.
          * Only removing a center row explicitly dismisses that notice. */
         GList *link = history_find(n, id);
         const HistoryEntry *entry = link ? link->data : NULL;
-        if (!entry || !entry->active || (!entry->message.action && !entry->buttons))
+        if (!entry || !entry->active || entry->message.revision != head->revision)
             island_native_close(n->native, id, expired ? 1 : 2);
     }
     island_inbox_remove(n->inbox, id);

@@ -372,7 +372,9 @@ static void method_call(GDBusConnection *connection, const char *sender, const c
         g_dbus_method_invocation_return_error_literal(invocation, G_DBUS_ERROR,
             G_DBUS_ERROR_ACCESS_DENIED, "Notification service has not acquired its name");
     } else if (!strcmp(method, "GetCapabilities")) {
-        static const char *const capabilities[] = { "actions", "body", NULL };
+        const char *const capabilities[] = {
+            "actions", "body", native->track_arrivals ? "persistence" : NULL, NULL
+        };
         g_dbus_method_invocation_return_value(invocation, g_variant_new("(^as)", capabilities));
     } else if (!strcmp(method, "GetServerInformation")) {
         g_dbus_method_invocation_return_value(invocation,

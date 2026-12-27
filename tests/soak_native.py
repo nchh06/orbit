@@ -244,6 +244,9 @@ class Notifications:
         self.owner = owner
         server = self.call(owner, NOTIFY_PATH, NOTIFY, "GetServerInformation", output="(ssss)")
         require(server[0] == "Orbit", f"unexpected Native server information: {server!r}")
+        (capabilities,) = self.call(owner, NOTIFY_PATH, NOTIFY, "GetCapabilities", output="(as)")
+        require({"actions", "body", "persistence"}.issubset(capabilities),
+                f"missing Native center capabilities: {capabilities!r}")
         self.subscription = self.connection.signal_subscribe(
             owner, NOTIFY, "NotificationClosed", NOTIFY_PATH, None,
             self.gio.DBusSignalFlags.NONE, self.on_closed)
