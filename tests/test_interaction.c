@@ -9,6 +9,7 @@
 #define island_notifications_activate test_notice_activate
 #define island_notifications_pending test_notice_pending
 #define island_notifications_focused test_notice_focused
+#define island_notifications_launch_requested test_notice_launch_requested
 #define main island_entry
 #include "main.c"
 #undef main
@@ -23,6 +24,7 @@
 #undef island_notifications_activate
 #undef island_notifications_pending
 #undef island_notifications_focused
+#undef island_notifications_launch_requested
 #undef ISLAND_NOTIFICATIONS_H
 #include "island_notifications.h"
 #include <glib/gstdio.h>
@@ -34,6 +36,7 @@ typedef struct {
     guint64 revision;
     int index;
     gboolean dispatched, queue_on_click, pending, focused;
+    gboolean launch_on_click, launch_requested;
 } TestNotice;
 
 static TestNotice *notice_fixture;
@@ -87,6 +90,7 @@ gboolean test_notice_activate(IslandNotifications *n, guint id, guint64 revision
     notice_fixture->revision = revision;
     notice_fixture->index = index;
     notice_fixture->pending = notice_fixture->queue_on_click;
+    notice_fixture->launch_requested = notice_fixture->launch_on_click;
     return notice_fixture->dispatched;
 }
 
@@ -98,6 +102,14 @@ gboolean test_notice_pending(const IslandNotifications *n, guint id)
 gboolean test_notice_focused(const IslandNotifications *n, guint id, guint64 revision)
 {
     return fake_notice(n) ? notice_fixture->focused : island_notifications_focused(n, id, revision);
+}
+
+gboolean test_notice_launch_requested(const IslandNotifications *n, guint id, guint64 revision)
+{
+    if (!fake_notice(n))
+        return island_notifications_launch_requested(n, id, revision);
+    return notice_fixture->launch_requested && id == notice_fixture->id &&
+           revision == notice_fixture->revision;
 }
 
 struct IslandAudio {
@@ -812,6 +824,46 @@ static void test_notification_actions(void)
         notice_fixture = NULL;
         clear_preview(&p);
     }
+}
+
+static void test_notification_launch_result(void)
+{
+    TestNotice mock = {
+        .message = {.id = 42, .revision = 27, .app = "Synthetic App", .title = "Item"},
+        .launch_on_click = TRUE,
+    };
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    notice_fixture = &mock;
+    p.notifications = (IslandNotifications *)&mock;
+    p.scene.notification_center = TRUE;
+    set_expanded(&p, TRUE);
+    apply_geometry(&p, p.target);
+    click_notice(&p, NOTICE_BELL);
+    apply_geometry(&p, p.target);
+
+    click_notice(&p, NOTICE_BODY);
+    g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_LAUNCH_REQUESTED);
+    g_assert_true(p.expanded);
+    click_notice(&p, NOTICE_BACK);
+
+    mock.launch_on_click = FALSE;
+    mock.queue_on_click = TRUE;
+    for (int launched = 0; launched < 2; ++launched) {
+        click_notice(&p, NOTICE_BODY);
+        g_assert_cmpint(p.scene.notice_mode, ==, ISLAND_NOTICE_PENDING);
+        mock.pending = FALSE;
+        mock.launch_requested = launched;
+        sync_center(&p);
+        g_assert_cmpint(p.scene.notice_mode, ==, launched ? ISLAND_NOTICE_LAUNCH_REQUESTED :
+                                                          ISLAND_NOTICE_UNCONFIRMED);
+        g_assert_true(p.expanded);
+        click_notice(&p, NOTICE_BACK);
+    }
+
+    p.notifications = NULL;
+    notice_fixture = NULL;
+    clear_preview(&p);
 }
 
 static void test_calendar_height(void)
@@ -3163,6 +3215,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/extended-osd", test_extended_osd);
     g_test_add_func("/interaction/notification-center", test_notification_center);
     g_test_add_func("/interaction/notification-actions", test_notification_actions);
+    g_test_add_func("/interaction/notification-launch-result", test_notification_launch_result);
     g_test_add_func("/interaction/quick-shortcut", test_quick_shortcut);
     g_test_add_func("/interaction/expanded-clock", test_expanded_clock);
     g_test_add_func("/interaction/calendar-events", test_calendar_events);

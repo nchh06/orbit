@@ -1849,10 +1849,16 @@ static void sync_center(Preview *p)
             s->notice_slot = detail_slot;
             if (row->pending)
                 s->notice_mode = ISLAND_NOTICE_PENDING;
-            else if (s->notice_mode == ISLAND_NOTICE_PENDING)
-                s->notice_mode = island_notifications_focused(p->notifications,
-                    p->notice_detail_id, p->notice_detail_revision) ? ISLAND_NOTICE_FOCUSED : ISLAND_NOTICE_UNCONFIRMED;
-            else if (s->notice_mode == ISLAND_NOTICE_MORE && !row->action_count)
+            else if (s->notice_mode == ISLAND_NOTICE_PENDING) {
+                if (island_notifications_focused(p->notifications, p->notice_detail_id,
+                                                 p->notice_detail_revision))
+                    s->notice_mode = ISLAND_NOTICE_FOCUSED;
+                else if (island_notifications_launch_requested(p->notifications, p->notice_detail_id,
+                                                               p->notice_detail_revision))
+                    s->notice_mode = ISLAND_NOTICE_LAUNCH_REQUESTED;
+                else
+                    s->notice_mode = ISLAND_NOTICE_UNCONFIRMED;
+            } else if (s->notice_mode == ISLAND_NOTICE_MORE && !row->action_count)
                 s->notice_mode = ISLAND_NOTICE_UNAVAILABLE;
         }
     }
@@ -2988,8 +2994,12 @@ static void center_dispatch(Preview *p, int hit, gboolean keyboard)
                 set_expanded(p, FALSE);
                 return;
             }
-            mode = island_notifications_pending(p->notifications, id) ? ISLAND_NOTICE_PENDING :
-                   has_action ? ISLAND_NOTICE_UNAVAILABLE : ISLAND_NOTICE_DETAILS;
+            if (island_notifications_pending(p->notifications, id))
+                mode = ISLAND_NOTICE_PENDING;
+            else if (island_notifications_launch_requested(p->notifications, id, revision))
+                mode = ISLAND_NOTICE_LAUNCH_REQUESTED;
+            else
+                mode = has_action ? ISLAND_NOTICE_UNAVAILABLE : ISLAND_NOTICE_DETAILS;
         }
         p->notice_detail_id = id;
         p->notice_detail_revision = revision;

@@ -2128,6 +2128,8 @@ static void notice_detail(PangoLayout *layout, cairo_t *cr, const IslandScene *s
         status = vi ? "Đang tìm ứng dụng…" : "Looking for the app…";
     else if (s->notice_mode == ISLAND_NOTICE_FOCUSED)
         status = vi ? "Đã chuyển đến cửa sổ ứng dụng." : "Switched to the app window.";
+    else if (s->notice_mode == ISLAND_NOTICE_LAUNCH_REQUESTED)
+        status = vi ? "Đã gửi yêu cầu mở ứng dụng." : "App launch requested.";
     else if (s->notice_mode == ISLAND_NOTICE_UNCONFIRMED)
         status = vi ? "Không xác nhận được việc chuyển sang cửa sổ ứng dụng."
                     : "Could not confirm a switch to the app window.";
