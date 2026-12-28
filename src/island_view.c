@@ -797,6 +797,8 @@ static const char *track_title(const IslandMediaSnapshot *media)
     return media->title && *media->title ? media->title : "Bài hát không tên";
 }
 
+static const char demo_track_title[] = "Midnight City";
+
 enum {
     PLAYER_CHIP_WIDTH = 98, PLAYER_CHIP_HALF = 11, PLAYER_CHIP_MIN_SPAN = 196,
     IDLE_SOURCE_WIDTH = 74, NOTCH_IDLE_SOURCE_Y = 83,
@@ -2570,9 +2572,9 @@ static const char *timer_status(const IslandScene *s)
     return time_modes[CLAMP(s->timer_mode, 0, 2)];
 }
 
-static const char *compact_timer_status(const IslandScene *s)
+static const char *display_timer_status(const IslandScene *s)
 {
-    if (s->display_kind != ORBIT_DISPLAY_TIMER || notice_vi())
+    if (notice_vi())
         return timer_status(s);
     if (s->timer_done)
         return "Finished";
@@ -2593,7 +2595,9 @@ static void draw_compact_timer(PangoLayout *layout, cairo_t *cr, const IslandSce
     time_clock_mark(cr, left + 7, cy - 4, 6, accent, alpha);
     timer_digits(layout, cr, s, left + 15, cy - 4, digit_width,
                  s->timer_seconds < 3600 ? 14 : 12, alpha);
-    text(layout, cr, compact_timer_status(s), left + 20 + digit_width, cy - 4,
+    const char *status = s->display_kind == ORBIT_DISPLAY_TIMER
+        ? display_timer_status(s) : timer_status(s);
+    text(layout, cr, status, left + 20 + digit_width, cy - 4,
          w - 20 - digit_width, 10, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_RIGHT, 0xc3ccc6, alpha);
     timer_progress_track(cr, s, left, cy + 7, w, accent, alpha);
 }
@@ -2767,6 +2771,26 @@ static gboolean compact_mode_marked(const IslandScene *s)
             s->display_mode == ORBIT_DISPLAY_MODE_PINNED);
 }
 
+static void fit_display_text(PangoLayout *layout, cairo_t *cr, double width, double size,
+                             PangoWeight weight, const char *family)
+{
+    /* Use the requested typography unless necessary to keep a fixed label
+     * or date legible in the compact capsule. */
+    pango_layout_set_width(layout, -1);
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
+    for (;;) {
+        int natural;
+        island_font_apply(layout, cr, family ? family : ISLAND_LABEL_FAMILY,
+                          family != NULL, size, weight);
+        pango_layout_get_pixel_size(layout, &natural, NULL);
+        if (natural <= width || size <= 7)
+            break;
+        size = fmax(7, floor(size * width / natural * 4) / 4 - .25);
+    }
+    pango_layout_set_width(layout, (int)(width * PANGO_SCALE));
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
+}
+
 static void notch_clock(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                         const char *date, double alpha)
 {
@@ -2774,6 +2798,8 @@ static void notch_clock(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
     const double width = fmax(1, floor(s->width) - 2 * inset);
     const gboolean customized = plain_layout(layout, cr, date, width, 14,
         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, ISLAND_NOTCH_CLOCK_FAMILY);
+    if (s->display_kind == ORBIT_DISPLAY_CLOCK)
+        fit_display_text(layout, cr, width, 14, PANGO_WEIGHT_SEMIBOLD, ISLAND_NOTCH_CLOCK_FAMILY);
     PangoRectangle logical;
     pango_layout_get_pixel_extents(layout, NULL, &logical);
     ink(cr, 0xf7f7f7, alpha);
@@ -2815,11 +2841,18 @@ static void compact_mode_mark(cairo_t *cr, const IslandScene *s, double x, doubl
     cairo_restore(cr);
 }
 
+static const char *display_media_title(const IslandScene *s)
+{
+    if (s->demo_media)
+        return demo_track_title;
+    return s->media.title && *s->media.title ? s->media.title :
+        (notice_vi() ? "Bài hát không tên" : "No track title");
+}
+
 static void compact_media_summary(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                                   double cy, double alpha)
 {
-    const char *title = s->media.title && *s->media.title ? s->media.title :
-        notice_vi() ? "Trình phát" : "Media";
+    g_autofree char *title = g_utf8_make_valid(display_media_title(s), -1);
     const double width = s->width - 54 - (compact_mode_marked(s) ? 63 : 50);
     text(layout, cr, title, 54, cy, width, 13,
          PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4f6f5, alpha);
@@ -2842,22 +2875,61 @@ static void compact_notifications(PangoLayout *layout, cairo_t *cr, const Island
          PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xc3ccc6, alpha);
 }
 
-static void compact_metric(PangoLayout *layout, cairo_t *cr, const char *name, int value,
+typedef struct {
+    const char *name;
+    int value;
+    gboolean temperature, cached;
+} DisplayMetric;
+
+static int display_metrics(const IslandScene *s, DisplayMetric *metrics)
+{
+    const DisplayMetric candidates[] = {
+        {"CPU", s->display_cpu, FALSE, FALSE},
+        {"RAM", s->display_ram, FALSE, FALSE},
+        {notice_vi() ? "Nhiệt CPU" : "CPU temp", s->display_temp, TRUE, FALSE},
+        {"GPU", s->display_gpu, FALSE, TRUE},
+    };
+    int count = 0;
+    for (guint i = 0; i < G_N_ELEMENTS(candidates); ++i)
+        if (candidates[i].value >= 0)
+            metrics[count++] = candidates[i];
+    return count;
+}
+
+static void display_metric_label(char *label, gsize size, DisplayMetric metric)
+{
+    if (metric.temperature)
+        g_snprintf(label, size, "%s %d°C", metric.name, metric.value);
+    else
+        g_snprintf(label, size, "%s %d%%", metric.name, MIN(metric.value, 100));
+}
+
+static void compact_metric(PangoLayout *layout, cairo_t *cr, DisplayMetric metric,
                            double x, double cy, double width, unsigned accent, double alpha)
 {
-    char label[20];
-    if (value < 0)
-        g_snprintf(label, sizeof label, "%s —", name);
-    else
-        g_snprintf(label, sizeof label, "%s %d%%", name, MIN(value, 100));
-    text(layout, cr, label, x, cy - 4, width, 11,
-         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4f6f5, alpha);
+    char label[48];
+    display_metric_label(label, sizeof label, metric);
+    plain_layout(layout, cr, label, width, 11, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, NULL);
+    fit_display_text(layout, cr, width, 11, PANGO_WEIGHT_SEMIBOLD, NULL);
+    PangoRectangle logical;
+    pango_layout_get_pixel_extents(layout, NULL, &logical);
+    ink(cr, 0xf4f6f5, alpha);
+    show_text_at(layout, cr, x, cy - (metric.temperature ? 0 : 4) -
+                 logical.y - logical.height / 2.0, width, TRUE);
+    if (metric.temperature)
+        return; /* A temperature is a reading, not a utilization percentage. */
+    if (metric.cached) {
+        text(layout, cr, notice_vi() ? "Gần nhất" : "Last reading",
+             x, cy + 7, width, 9, PANGO_WEIGHT_MEDIUM,
+             PANGO_ALIGN_LEFT, 0xc3ccc6, alpha);
+        return;
+    }
     ink(cr, 0xffffff, .16 * alpha);
     rounded(cr, x, cy + 5, width, 2, 1);
     cairo_fill(cr);
-    if (value > 0) {
+    if (metric.value > 0) {
         ink(cr, accent, .87 * alpha);
-        rounded(cr, x, cy + 5, width * MIN(value, 100) / 100, 2, 1);
+        rounded(cr, x, cy + 5, width * MIN(metric.value, 100) / 100, 2, 1);
         cairo_fill(cr);
     }
 }
@@ -2865,15 +2937,18 @@ static void compact_metric(PangoLayout *layout, cairo_t *cr, const char *name, i
 static void compact_performance(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                                  double cy, unsigned accent, double alpha)
 {
-    const double width = (s->width - 56) / 2;
-    if (s->display_cpu < 0 && s->display_ram < 0) {
-        text(layout, cr, notice_vi() ? "Đang lấy số liệu…" : "Reading usage…",
-             22, cy, s->width - 44, 12, PANGO_WEIGHT_MEDIUM,
+    DisplayMetric metrics[4];
+    const int count = display_metrics(s, metrics);
+    const double span = s->width - (compact_mode_marked(s) ? 49 : 44);
+    if (!count) {
+        text(layout, cr, notice_vi() ? "Chưa có số liệu" : "No metrics yet",
+             22, cy, span, 12, PANGO_WEIGHT_MEDIUM,
              PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
         return;
     }
-    compact_metric(layout, cr, "CPU", s->display_cpu, 22, cy, width, accent, alpha);
-    compact_metric(layout, cr, "RAM", s->display_ram, 34 + width, cy, width, accent, alpha);
+    const double width = fmax(1, (span - (count - 1) * 12) / count);
+    for (int i = 0; i < count; ++i)
+        compact_metric(layout, cr, metrics[i], 22 + i * (width + 12), cy, width, accent, alpha);
 }
 
 static double notch_cover_travel(const IslandScene *s)
@@ -3018,7 +3093,7 @@ static void notch_home(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
         const gboolean sources = player_chip_visible(s, span);
         const double title_span = sources ? span - PLAYER_CHIP_WIDTH - 8 : span;
         const char *artist = demo ? "M83" : m->artist;
-        text(layout, cr, demo ? "Midnight City" : track_title(m), start,
+        text(layout, cr, demo ? demo_track_title : track_title(m), start,
              71, title_span, 15, PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xffffff, title_alpha);
         if (artist && *artist)
             text(layout, cr, artist, start, 91, span, 13,
@@ -3101,6 +3176,214 @@ static void notch_home(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
     if (!s->auto_sliders && notch_media_brightness_below(s, &below))
         draw_brightness(layout, cr, s, below, accent, notch_idle_brightness_alpha(s));
     notch_calendar(layout, cr, s, accent);
+}
+
+enum { DISPLAY_ROW_Y = 222, DISPLAY_ROW_HEIGHT = 28 };
+
+static gboolean display_row_visible(const IslandScene *s)
+{
+    return s->display_available && s->page == PAGE_HOME && s->width >= 408 &&
+        s->height >= DISPLAY_ROW_Y + DISPLAY_ROW_HEIGHT && s->expansion >= .85 &&
+        !s->app_name && !s->sources_open && !s->time_open;
+}
+
+static cairo_rectangle_t display_button_bounds(const IslandScene *s, int index)
+{
+    /* Notifications and Performance get wider slots without shrinking the
+     * pin hit target or changing the existing media and slider geometry. */
+    static const int shares[] = {44, 49, 48, 47, 80, 82, 50};
+    const double unit = (s->width - 40) / 400;
+    double left = 20;
+    for (int i = 0; i < index; ++i)
+        left += shares[i] * unit;
+    return (cairo_rectangle_t){left + 1, DISPLAY_ROW_Y, shares[index] * unit - 2,
+                              DISPLAY_ROW_HEIGHT};
+}
+
+static gboolean display_button_enabled(const IslandScene *s, int index)
+{
+    return index == DISPLAY_PIN || (s->display_available & (1u << index));
+}
+
+int island_view_display_hit(const IslandScene *s, double x, double y)
+{
+    if (!display_row_visible(s) || notch_page_progress(s) < 1 ||
+        !island_view_contains(s, x, y))
+        return -1;
+    x -= s->x;
+    y -= s->y;
+    for (int i = ORBIT_DISPLAY_AUTO; i <= DISPLAY_PIN; ++i) {
+        const cairo_rectangle_t b = display_button_bounds(s, i);
+        if (display_button_enabled(s, i) && x >= b.x && x < b.x + b.width &&
+            y >= b.y && y < b.y + b.height)
+            return i;
+    }
+    return -1;
+}
+
+static void display_symbol(cairo_t *cr, int kind, double x, double y, double scale,
+                           unsigned color, double alpha)
+{
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_scale(cr, scale, scale);
+    ink(cr, color, alpha);
+    cairo_set_line_width(cr, 1.25);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    switch (kind) {
+    case ORBIT_DISPLAY_AUTO:
+        cairo_move_to(cr, -5, -2); cairo_line_to(cr, 4.5, -2);
+        cairo_move_to(cr, 2.2, -4.3); cairo_line_to(cr, 4.5, -2); cairo_line_to(cr, 2.2, .3);
+        cairo_move_to(cr, 5, 2.3); cairo_line_to(cr, -4.5, 2.3);
+        cairo_move_to(cr, -2.2, 0); cairo_line_to(cr, -4.5, 2.3); cairo_line_to(cr, -2.2, 4.6);
+        break;
+    case ORBIT_DISPLAY_CLOCK:
+        time_clock_mark(cr, 0, 0, 4.6, color, alpha);
+        break;
+    case ORBIT_DISPLAY_MEDIA:
+        cairo_move_to(cr, -.8, 2.6); cairo_line_to(cr, -.8, -4.2); cairo_line_to(cr, 3.8, -3.2);
+        cairo_stroke(cr);
+        dot(cr, -2.5, 2.8, 2);
+        break;
+    case ORBIT_DISPLAY_TIMER:
+        cairo_new_sub_path(cr); cairo_arc(cr, 0, .8, 4, 0, 2 * G_PI);
+        cairo_move_to(cr, -1.6, -5.2); cairo_line_to(cr, 1.6, -5.2);
+        cairo_move_to(cr, 0, -.9); cairo_line_to(cr, 0, .9); cairo_line_to(cr, 1.3, 1.6);
+        break;
+    case ORBIT_DISPLAY_NOTIFICATIONS:
+        cairo_scale(cr, .56, .56);
+        bell_mark(cr, color, alpha);
+        break;
+    case ORBIT_DISPLAY_PERFORMANCE:
+        cairo_move_to(cr, -4.3, 3.8); cairo_line_to(cr, -4.3, .2);
+        cairo_move_to(cr, 0, 3.8); cairo_line_to(cr, 0, -4);
+        cairo_move_to(cr, 4.3, 3.8); cairo_line_to(cr, 4.3, -1.6);
+        break;
+    case DISPLAY_PIN:
+        cairo_rotate(cr, G_PI / 5);
+        cairo_move_to(cr, -2.5, -4.6); cairo_line_to(cr, 2.5, -4.6);
+        cairo_line_to(cr, 1.6, -1.3); cairo_line_to(cr, 3.2, .8);
+        cairo_line_to(cr, -3.2, .8); cairo_line_to(cr, -1.6, -1.3);
+        cairo_close_path(cr);
+        cairo_move_to(cr, 0, .8); cairo_line_to(cr, 0, 5.2);
+        break;
+    }
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+static const char *display_preview_text(char *value, gsize size, const IslandScene *s, int *kind)
+{
+    const gboolean vi = notice_vi();
+    *kind = s->display_kind;
+    if (*kind == ORBIT_DISPLAY_AUTO) {
+        if (compact_timer_visible(s))
+            *kind = ORBIT_DISPLAY_TIMER;
+        else if (s->demo_media || (s->media.has_player && s->media.playing))
+            *kind = ORBIT_DISPLAY_MEDIA;
+        else
+            *kind = ORBIT_DISPLAY_CLOCK;
+    }
+    switch (*kind) {
+    case ORBIT_DISPLAY_MEDIA:
+        return display_media_title(s);
+    case ORBIT_DISPLAY_TIMER: {
+        const int seconds = MAX(s->timer_seconds, 0);
+        const char *status = display_timer_status(s);
+        if (seconds >= 3600)
+            g_snprintf(value, size, "%d:%02d:%02d  ·  %s", seconds / 3600, seconds / 60 % 60,
+                       seconds % 60, status);
+        else
+            g_snprintf(value, size, "%02d:%02d  ·  %s", seconds / 60, seconds % 60,
+                       status);
+        break;
+    }
+    case ORBIT_DISPLAY_NOTIFICATIONS:
+        g_snprintf(value, size, vi ? "%d chưa đọc" : "%d unread", MAX(0, s->notice_unread));
+        break;
+    case ORBIT_DISPLAY_PERFORMANCE: {
+        DisplayMetric metrics[4];
+        const int count = display_metrics(s, metrics);
+        if (!count)
+            g_strlcpy(value, vi ? "Chưa có số liệu" : "No metrics yet", size);
+        for (int i = 0; i < count; ++i) {
+            char label[48];
+            if (metrics[i].cached)
+                metrics[i].name = vi ? "GPU gần nhất" : "GPU last";
+            display_metric_label(label, sizeof label, metrics[i]);
+            if (i)
+                g_strlcat(value, "  ·  ", size);
+            g_strlcat(value, label, size);
+        }
+        break;
+    }
+    default:
+        *kind = ORBIT_DISPLAY_CLOCK;
+        return s->date_time ? s->date_time : "—";
+    }
+    return value;
+}
+
+static void display_row(PangoLayout *layout, cairo_t *cr, const IslandScene *s, unsigned accent)
+{
+    if (!display_row_visible(s))
+        return;
+    const gboolean vi = notice_vi();
+    const gboolean pinned = s->display_intent_mode == ORBIT_DISPLAY_MODE_PINNED;
+    const char *const labels[] = {
+        vi ? "Tự động" : "Auto", vi ? "Đồng hồ" : "Clock", vi ? "Nhạc" : "Media",
+        vi ? "Hẹn giờ" : "Timer", vi ? "Thông báo" : "Notifications",
+        vi ? "Hiệu năng" : "Performance", pinned ? (vi ? "Bỏ ghim" : "Unpin") : (vi ? "Ghim" : "Pin"),
+    };
+    const double preview_x = 110, preview_width = s->width - preview_x - 20;
+    ink(cr, 0xffffff, .14);
+    cairo_rectangle(cr, 20, 203.5, s->width - 40, 1);
+    cairo_fill(cr);
+    text(layout, cr, vi ? "Xem trước" : "Preview", 24, 213, 82, 10,
+         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xc3ccc6, 1);
+    ink(cr, 0xffffff, .085);
+    rounded(cr, preview_x, 206, preview_width, 14, 7);
+    cairo_fill(cr);
+    char value[320] = "";
+    int preview_kind;
+    const char *preview = display_preview_text(value, sizeof value, s, &preview_kind);
+    display_symbol(cr, preview_kind, preview_x + 11, 213, .85, accent, 1);
+    /* Let Pango ellipsize whole characters; external titles may contain
+     * malformed UTF-8 and are never copied into the fixed summary buffer. */
+    g_autofree char *valid = g_utf8_make_valid(preview, -1);
+    const double width = preview_width - 28;
+    plain_layout(layout, cr, valid, width, 10, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, NULL);
+    if (preview_kind != ORBIT_DISPLAY_MEDIA)
+        fit_display_text(layout, cr, width, 10, PANGO_WEIGHT_MEDIUM, NULL);
+    PangoRectangle logical;
+    pango_layout_get_pixel_extents(layout, NULL, &logical);
+    ink(cr, 0xf4f6f5, 1);
+    show_text_at(layout, cr, preview_x + 21, 213 - logical.y - logical.height / 2.0, width, TRUE);
+
+    const int selected = s->display_intent_mode == ORBIT_DISPLAY_MODE_AUTO
+        ? ORBIT_DISPLAY_AUTO : s->display_selected;
+    for (int i = ORBIT_DISPLAY_AUTO; i <= DISPLAY_PIN; ++i) {
+        const cairo_rectangle_t b = display_button_bounds(s, i);
+        const gboolean enabled = display_button_enabled(s, i);
+        const gboolean active = i == DISPLAY_PIN ? pinned : i == selected;
+        const unsigned color = active ? accent : 0xe4eae6;
+        const double alpha = enabled ? 1 : .49;
+        if (active || i == DISPLAY_PIN) {
+            ink(cr, active ? accent : 0xffffff, active ? .16 * alpha : .08);
+            rounded(cr, b.x, b.y, b.width, b.height, 8);
+            cairo_fill(cr);
+        }
+        display_symbol(cr, i, b.x + b.width / 2, b.y + 7.5, .94, color, alpha);
+        const double label_width = b.width - 4;
+        plain_layout(layout, cr, labels[i], label_width, 10, PANGO_WEIGHT_SEMIBOLD,
+                     PANGO_ALIGN_CENTER, NULL);
+        fit_display_text(layout, cr, label_width, 10, PANGO_WEIGHT_SEMIBOLD, NULL);
+        pango_layout_get_pixel_extents(layout, NULL, &logical);
+        ink(cr, color, alpha);
+        show_text_at(layout, cr, b.x + 2, b.y + 20 - logical.y - logical.height / 2.0,
+                     label_width, TRUE);
+    }
 }
 
 typedef struct {
@@ -3785,6 +4068,7 @@ static void notch_page_body(PangoLayout *layout, cairo_t *cr, const IslandScene 
         if (include_cover)
             notch_cover(cr, s, accent, music, notice);
         notch_home(layout, cr, s, accent);
+        display_row(layout, cr, s, accent);
     } else if (s->page == PAGE_QUICK) {
         quick_page(layout, cr, s, accent);
     } else if (s->page == PAGE_NOTIFICATIONS) {
@@ -4679,6 +4963,12 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
         return time_button_at(s, time, bounds);
     if (s->sources_open)
         return source_button_at(s, island_view_source_hit(s, x, y), bounds);
+    const int display = island_view_display_hit(s, x, y);
+    if (display >= 0) {
+        if (bounds)
+            *bounds = display_button_bounds(s, display);
+        return TRUE;
+    }
 
     IslandPage page;
     if (island_view_nav_hit(s, x, y, &page)) {

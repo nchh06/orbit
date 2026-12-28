@@ -227,13 +227,16 @@ static void check_display_selection(void)
     cairo_surface_destroy(zero_unread);
 
     s.display_kind = ORBIT_DISPLAY_PERFORMANCE;
-    s.display_cpu = s.display_ram = -1;
+    s.width = 320;
+    s.height = 40;
+    s.radius = 20;
+    s.display_cpu = s.display_ram = s.display_temp = s.display_gpu = -1;
     cairo_surface_t *loading = render_scene(&s);
     s.display_cpu = 50;
     cairo_surface_t *usage = render_scene(&s);
-    CHECK(region_changes(loading, usage, 22, 8, 167, 26) > 50);
-    CHECK(green_at(usage, 40, 23) > 150); /* known CPU usage has a fill */
-    CHECK(green_at(usage, 122, 23) < 100); /* unknown RAM does not */
+    CHECK(region_changes(loading, usage, 22, 8, 297, 29) > 50);
+    CHECK(green_at(usage, 40, 25) > 150); /* known CPU usage has a fill */
+    CHECK(green_at(usage, 200, 25) < 100); /* no invented RAM usage */
     cairo_surface_destroy(usage);
     cairo_surface_destroy(loading);
 
@@ -2804,11 +2807,164 @@ static void check_notification_actions(void)
     puts("Notification center: inline/overflow hits, eight keyboard stops, focus ring and clock passed");
 }
 
+static void check_display_row(void)
+{
+    const char *previews = g_getenv("ISLAND_DISPLAY_PREVIEW_DIR");
+    const IslandQuick tools = {.enabled = {TRUE}};
+    const gboolean vi = g_str_has_prefix(g_get_language_names()[0], "vi");
+    cairo_surface_t *cover = graphic_cover(FALSE);
+    const guint all = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1;
+    IslandScene s = {
+        .x = 13, .y = 17, .width = 440, .height = 256, .radius = 28,
+        .page_progress = 1, .expansion = 1, .round_top = TRUE, .hide_border = TRUE,
+        .display_available = all, .date_time = vi ? "Chủ Nhật 28/12 · 18:42" : "Sunday 28/12 · 18:42",
+        .expanded_clock = "18:42", .accent = 0x87ddc7, .no_calendar = TRUE,
+        .time_tools = TRUE, .notification_center = TRUE, .notice_unread = 3,
+        .show_battery = TRUE, .battery_percent = 94, .on_ac = TRUE, .has_brightness = TRUE,
+        .screen_percent = 72, .cover = cover, .quick = &tools,
+        .media = {
+            .has_player = TRUE, .playing = TRUE, .title = "Afterglow", .artist = "Night Archives",
+            .can_toggle = TRUE, .can_previous = TRUE, .can_next = TRUE, .can_seek = TRUE,
+            .length_us = 210 * G_USEC_PER_SEC, .position_us = 78 * G_USEC_PER_SEC,
+        },
+        .audio = {.has_output = TRUE, .output_volume = .68, .has_input = TRUE},
+        .display_cpu = 31, .display_ram = 64, .display_temp = 57, .display_gpu = 43,
+    };
+    const int centers[] = {42, 89, 137, 185, 248, 329, 395};
+    for (guint i = 0; i < G_N_ELEMENTS(centers); ++i) {
+        const double x = s.x + centers[i];
+        cairo_rectangle_t b;
+        CHECK(island_view_display_hit(&s, x, s.y + 236) == (int)i);
+        CHECK(island_view_display_hit(&s, x, s.y + 221) == -1);
+        CHECK(island_view_display_hit(&s, x, s.y + 250) == -1);
+        CHECK(island_view_button_at(&s, x, s.y + 236, &b));
+        CHECK(b.y == 222 && b.height == 28 && b.x <= centers[i] && b.x + b.width > centers[i]);
+        CHECK(island_view_hit(&s, x, s.y + 236, NULL) == ISLAND_HIT_BODY);
+    }
+    const int boundaries[] = {64, 113, 161, 208, 288, 370};
+    for (guint i = 0; i < G_N_ELEMENTS(boundaries); ++i)
+        CHECK(island_view_display_hit(&s, s.x + boundaries[i], s.y + 236) == -1);
+    IslandScene wide = s;
+    wide.width = 680;
+    for (guint i = 0; i < G_N_ELEMENTS(centers); ++i)
+        CHECK(island_view_display_hit(&wide, wide.x + 20 + (centers[i] - 20) * 1.6,
+                                      wide.y + 236) == (int)i);
+    CHECK(island_view_hit(&s, s.x + 289, s.y + 168, NULL) == ISLAND_HIT_TOGGLE);
+    CHECK(island_view_hit(&s, s.x + 289, s.y + 193, NULL) == ISLAND_HIT_BRIGHTNESS);
+
+    cairo_surface_t *automatic = render_scene(&s);
+    IslandScene old = s;
+    old.display_available = 0;
+    cairo_surface_t *without = render_scene(&old);
+    CHECK(region_changes(automatic, without, s.x, s.y, s.x + 440, s.y + 203) == 0);
+    CHECK(region_changes(automatic, without, s.x + 20, s.y + 222, s.x + 420, s.y + 250) > 800);
+    cairo_surface_destroy(without);
+    write_preview(s, previews, "home-auto.png");
+
+    IslandScene disabled = s;
+    disabled.display_available &= ~((1u << ORBIT_DISPLAY_MEDIA) | (1u << ORBIT_DISPLAY_TIMER));
+    disabled.media.has_player = disabled.media.playing = FALSE;
+    CHECK(island_view_display_hit(&disabled, s.x + 137, s.y + 236) == -1);
+    CHECK(!island_view_button_at(&disabled, s.x + 137, s.y + 236, NULL));
+    CHECK(island_view_display_hit(&disabled, s.x + 395, s.y + 236) == 6);
+    write_preview(disabled, previews, "home-disabled.png");
+    for (int i = 0; i < 7; ++i) {
+        IslandScene guarded = s;
+        if (i == 0) guarded.page = PAGE_NOTIFICATIONS;
+        if (i == 1) guarded.sources_open = TRUE;
+        if (i == 2) guarded.time_open = TRUE;
+        if (i == 3) guarded.app_name = "Orbit";
+        if (i == 4) guarded.expansion = .5;
+        if (i == 5) guarded.height = 208;
+        if (i == 6) guarded.page_transition = TRUE, guarded.previous_page = PAGE_QUICK,
+                    guarded.page_progress = .5;
+        CHECK(island_view_display_hit(&guarded, s.x + 42, s.y + 236) == -1);
+    }
+
+    s.display_selected = s.display_kind = ORBIT_DISPLAY_PERFORMANCE;
+    s.display_intent_mode = s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    cairo_surface_t *pinned = render_scene(&s);
+    CHECK(region_changes(automatic, pinned, s.x + 110, s.y + 206, s.x + 420, s.y + 221) > 100);
+    CHECK(region_changes(automatic, pinned, s.x + 370, s.y + 222, s.x + 419, s.y + 250) > 100);
+    s.display_cpu = 76;
+    cairo_surface_t *updated = render_scene(&s);
+    CHECK(region_changes(pinned, updated, s.x + 110, s.y + 206, s.x + 420, s.y + 221) > 10);
+    CHECK(region_changes(pinned, updated, s.x + 20, s.y + 222, s.x + 420, s.y + 250) == 0);
+    cairo_surface_destroy(updated);
+    cairo_surface_destroy(pinned);
+    cairo_surface_destroy(automatic);
+    write_preview(s, previews, "home-pinned.png");
+    s.font_scale = 120;
+    write_preview(s, previews, "home-pinned-large-font.png");
+
+    IslandScene demo = s;
+    demo.display_selected = demo.display_kind = ORBIT_DISPLAY_MEDIA;
+    demo.demo_media = TRUE;
+    demo.media.title = NULL;
+    cairo_surface_t *demo_home = render_scene(&demo);
+    write_preview(demo, previews, "home-demo.png");
+    demo.demo_media = FALSE;
+    demo.media.title = "Midnight City";
+    cairo_surface_t *named_home = render_scene(&demo);
+    CHECK(region_changes(demo_home, named_home, s.x + 110, s.y + 206, s.x + 420, s.y + 221) == 0);
+    cairo_surface_destroy(named_home);
+    cairo_surface_destroy(demo_home);
+    GString *long_title = g_string_new("Đêm ven biển · ");
+    for (int i = 0; i < 128; ++i)
+        g_string_append(long_title, "Tiếng sóng ");
+    demo.media.title = long_title->str;
+    write_preview(demo, previews, "home-long-title.png");
+    cairo_surface_t *long_home = render_scene(&demo);
+    cairo_surface_destroy(long_home);
+    g_string_free(long_title, TRUE);
+    demo.width = 280;
+    demo.height = 44;
+    demo.radius = 22;
+    demo.expansion = 0;
+    demo.demo_media = TRUE;
+    demo.media.title = NULL;
+    cairo_surface_t *demo_media = render_scene(&demo);
+    write_preview(demo, previews, "compact-demo-media.png");
+    demo.demo_media = FALSE;
+    demo.media.title = "Midnight City";
+    cairo_surface_t *named_media = render_scene(&demo);
+    CHECK(region_changes(demo_media, named_media, s.x + 54, s.y + 6, s.x + 195, s.y + 38) == 0);
+    cairo_surface_destroy(named_media);
+    cairo_surface_destroy(demo_media);
+
+    s.expansion = 0;
+    s.width = 400;
+    s.height = 40;
+    s.radius = 20;
+    cairo_surface_t *four = render_scene(&s);
+    s.display_gpu = -1;
+    cairo_surface_t *three = render_scene(&s);
+    CHECK(region_changes(four, three, s.x + 285, s.y + 8, s.x + 370, s.y + 31) > 40);
+    cairo_surface_destroy(three);
+    cairo_surface_destroy(four);
+    s.display_gpu = 43;
+    write_preview(s, previews, "compact-performance.png");
+
+    s.width = 220;
+    s.height = 36;
+    s.radius = 18;
+    s.display_kind = ORBIT_DISPLAY_CLOCK;
+    cairo_surface_t *date = render_scene(&s);
+    s.date_time = vi ? "Chủ Nhật 28/12 · 18:43" : "Sunday 28/12 · 18:43";
+    cairo_surface_t *minute = render_scene(&s);
+    CHECK(region_changes(date, minute, s.x + 120, s.y + 5, s.x + 199, s.y + 31) > 10);
+    cairo_surface_destroy(minute);
+    cairo_surface_destroy(date);
+    write_preview(s, previews, "compact-clock.png");
+    cairo_surface_destroy(cover);
+}
+
 int main(void)
 {
     check_custom_colors();
     check_dynamic_content();
     check_display_selection();
+    check_display_row();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();

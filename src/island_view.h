@@ -81,7 +81,9 @@ typedef struct {
     gboolean dynamic_motion;
     double music_progress; /* Dynamic compact content: 0.0 idle, 1.0 music. */
     int display_kind, display_mode; /* Orbit display enums; zero preserves automatic rendering. */
-    int display_cpu, display_ram; /* Percentages for Performance; -1 means unavailable. */
+    guint display_available; /* (1u << kind), including Auto; zero hides the Home row. */
+    int display_selected, display_intent_mode; /* Raw Orbit display selection and mode. */
+    int display_cpu, display_ram, display_temp, display_gpu; /* Percentages, except temp in °C; < 0 unavailable. */
     gboolean round_top; /* Floating when away from the top edge. */
     gboolean shadow, no_calendar, no_file_shelf;
     gboolean show_battery, on_ac;
@@ -172,6 +174,9 @@ double island_view_side_inset(const IslandScene *scene, double y);
 gboolean island_view_contains(const IslandScene *scene, double x, double y);
 IslandHit island_view_hit(const IslandScene *scene, double x, double y,
                           double *fraction);
+/* Expanded Home, surface coordinates: -1 none, 0–5 display kind, 6 pin/unpin. */
+enum { DISPLAY_PIN = 6 };
+int island_view_display_hit(const IslandScene *s, double x, double y);
 /* Surface coordinates: 0 none, 1 volume, 2 brightness. */
 int island_view_slider_hover(const IslandScene *s, double x, double y);
 /* Center of a visible auto-slider icon in scene-local coordinates. */
