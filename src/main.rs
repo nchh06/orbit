@@ -2,12 +2,12 @@ mod config;
 mod ffi;
 
 fn main() -> std::process::ExitCode {
-    let args = match config::arguments(std::env::args_os().collect()) {
-        Ok(args) => args,
+    let (args, reload) = match config::arguments(std::env::args_os().collect()) {
+        Ok(launch) => launch,
         Err(error) => {
             eprintln!("Orbit: {error}");
             return std::process::ExitCode::from(2);
         }
     };
-    ffi::run(args)
+    ffi::run(args, reload)
 }

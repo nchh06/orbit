@@ -30,6 +30,7 @@
 #include <gtk4-layer-shell.h>
 #include <math.h>
 #include <signal.h>
+#include <stdarg.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -97,6 +98,9 @@ typedef struct {
     gulong monitor_watch;
     guint monitor_idle;
     GMainLoop *loop;
+    OrbitReload reload;
+    gpointer reload_data;
+    char reload_error[4096];
     IslandMedia *media;
     IslandSources *sources;
     IslandTimer timer;
@@ -3561,6 +3565,24 @@ static gboolean output_busy(const Preview *p)
            p->tools.view.camera_on || p->tools.view.recording || p->tools.view.finalizing;
 }
 
+static void apply_live_options(Preview *p, const OrbitLiveOptions *options)
+{
+    p->scene.background_rgb = options->background_rgb;
+    p->scene.accent_rgb = options->accent_rgb;
+    p->scene.surface_opacity = options->background_opacity / 100.0;
+    p->scene.hide_border = !options->notch_border;
+    p->interaction.volume_step = options->volume_step;
+    if (p->cover_accent != options->cover_accent) {
+        p->cover_accent = options->cover_accent;
+        cairo_surface_t *cover = p->cover_accent && p->artwork ?
+            island_artwork_get(p->artwork, p->cover_uri) : NULL;
+        p->cover_color = cover ? island_artwork_accent(cover) : 0;
+    }
+    queue_compact_draw(p);
+    if (p->notice_window)
+        gtk_widget_queue_draw(gtk_window_get_child(p->notice_window));
+}
+
 static const char *control_command(OrbitCommand command, gboolean *expanded, gpointer data)
 {
     Preview *p = data;
@@ -3569,6 +3591,18 @@ static const char *control_command(OrbitCommand command, gboolean *expanded, gpo
         return NULL;
     if (output_busy(p))
         return "Finish the current drag, gesture or camera session first.";
+    if (command == ORBIT_RELOAD) {
+        if (!p->reload)
+            return "Reload requires the Rust build.";
+        OrbitLiveOptions options = {0};
+        p->reload_error[0] = '\0';
+        if (p->reload(p->reload_data, &options, p->reload_error, sizeof p->reload_error)) {
+            p->reload_error[sizeof p->reload_error - 1] = '\0';
+            return *p->reload_error ? p->reload_error : "Could not reload the configuration.";
+        }
+        apply_live_options(p, &options);
+        return NULL;
+    }
     if (command == ORBIT_QUIT) {
         g_main_loop_quit(p->loop);
         return NULL;
@@ -3854,16 +3888,35 @@ static gboolean parse_page_order(IslandScene *s, const char *csv)
     return TRUE;
 }
 
-/* Called once on the main thread. GLib can reorder argv but does not own
- * its storage. No argument or caller-owned callback survives this call. */
-int orbit_run(int argc, char **argv)
+G_GNUC_PRINTF(3, 4)
+static int config_error(char *error, size_t capacity, const char *format, ...)
 {
-    if (argc > 1 && argv[1][0] != '-')
+    va_list args;
+    va_start(args, format);
+    if (error && capacity) {
+        g_vsnprintf(error, capacity, format, args);
+        g_strchomp(error);
+    } else if (!error) {
+        g_autofree char *message = g_strdup_vprintf(format, args);
+        g_printerr("%s", message);
+    }
+    va_end(args);
+    return 2;
+}
+
+/* A dry run returns only validated scalars before taking any session action.
+ * GLib can reorder argv but doesn't own it. The Rust callback's data stays
+ * owned by the launcher for the lifetime of the GTK loop. */
+static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer reload_data,
+                        OrbitLiveOptions *checked, char *diagnostic, size_t capacity)
+{
+    if (!checked && argc > 1 && argv[1][0] != '-')
         return orbit_control_send(argc, argv);
     Preview p = { .close_delay_ms = DEFAULT_CLOSE_DELAY_MS, .ui_scale = 100,
                   .low_threshold = 20,
                   .interaction = default_interaction,
-                  .corner_radius = DEFAULT_CORNER_RADIUS };
+                  .corner_radius = DEFAULT_CORNER_RADIUS,
+                  .reload = reload, .reload_data = reload_data };
     Interaction *prefs = &p.interaction;
     int offset = 45, opacity = 100;
     g_autofree char *background_color = NULL, *accent_color = NULL;
@@ -4061,24 +4114,26 @@ int orbit_run(int argc, char **argv)
     };
     g_autoptr(GOptionContext) options = g_option_context_new(NULL);
     g_option_context_set_summary(options,
-        "Control Orbit on this Wayland display: orbit toggle|expand|collapse|status|quit\n"
+        "Control Orbit on this Wayland display: orbit toggle|expand|collapse|status|quit|reload\n"
+        "TOML reload requires a running Rust build.\n"
         "Run without a command to start the overlay.");
+    if (checked)
+        g_option_context_set_help_enabled(options, FALSE);
     g_autoptr(GError) error = NULL;
     g_option_context_add_main_entries(options, entries, NULL);
     if (!g_option_context_parse(options, &argc, &argv, &error)) {
-        g_printerr("%s. Use --help for usage.\n", error->message);
-        return 2;
+        if (checked)
+            return config_error(diagnostic, capacity, "Invalid launch options. Use --check-config for details.\n");
+        return config_error(NULL, 0, "%s. Use --help for usage.\n", error->message);
     }
     if (argc != 1) {
-        g_printerr("Unexpected positional arguments. Use --help for usage.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Unexpected positional arguments. Use --help for usage.\n");
     }
     const char *modes[] = {"auto", "fixed", "pointer", "all", NULL};
     if ((monitor_mode && !g_strv_contains(modes, monitor_mode)) ||
         (connector && (!g_ascii_isalnum(*connector) ||
             strspn(connector, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != strlen(connector)))) {
-        g_printerr("Check --monitor-mode (auto, fixed, pointer or all) and --monitor-connector. See --help.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Check --monitor-mode (auto, fixed, pointer or all) and --monitor-connector. See --help.\n");
     }
     p.connector = g_strcmp0(monitor_mode, "fixed") == 0 ? connector : NULL;
     p.follow_pointer = g_strcmp0(monitor_mode, "pointer") == 0;
@@ -4087,68 +4142,57 @@ int orbit_run(int argc, char **argv)
     p.game_apps = game_apps;
     p.hide_exceptions = hide_exceptions;
     if (!parse_alerts(game_allow, &p.game_allow) || !parse_alerts(fullscreen_allow, &p.fullscreen_allow)) {
-        g_printerr("Invalid alert group in --game-allow or --fullscreen-allow. See --help for accepted groups.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Invalid alert group in --game-allow or --fullscreen-allow. See --help for accepted groups.\n");
     }
     if ((default_page && !parse_page(default_page, &p.default_page)) ||
         (page_order && !parse_page_order(&p.scene, page_order))) {
-        g_printerr("Use home, shelf, calendar, notifications or quick for --default-page and each exactly once in --page-order.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Use home, shelf, calendar, notifications or quick for --default-page and each exactly once in --page-order.\n");
     }
     const gboolean native = g_strcmp0(notification_backend, "native") == 0;
     const gboolean mirror = g_strcmp0(notification_backend, "mirror") == 0;
     if (allow_noctalia_handoff && (!app_notifications || !native)) {
-        g_printerr("--allow-noctalia-handoff requires --app-notifications --notification-backend native.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--allow-noctalia-handoff requires --app-notifications --notification-backend native.\n");
     }
     if ((app_notifications || notification_backend) && !native && !mirror) {
-        g_printerr("Choose --notification-backend native or mirror for app notifications.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Choose --notification-backend native or mirror for app notifications.\n");
     }
     if (p.banner_seconds < 1 || p.banner_seconds > 15) {
-        g_printerr("--banner-seconds must be 1 to 15.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--banner-seconds must be 1 to 15.\n");
     }
     p.banner_hold = !no_banner_hold;
     p.scene.banner_close = !no_banner_close;
     p.app_fallback = !no_app_fallback;
     const int delay = p.tools.view.camera_delay;
     if (delay != 0 && delay != 3 && delay != 5 && delay != 10) {
-        g_printerr("--webcam-delay must be 0, 3, 5 or 10 seconds.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--webcam-delay must be 0, 3, 5 or 10 seconds.\n");
     }
     p.tools.view.camera_capture = !no_webcam_capture;
     p.tools.view.video_enabled = !no_webcam_video;
     const int quality = p.tools.view.video_height;
     if (quality != 480 && quality != 720 && quality != 1080) {
-        g_printerr("--webcam-quality must be 480, 720 or 1080.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--webcam-quality must be 480, 720 or 1080.\n");
     }
     const char *weights[] = {"default", "normal", "medium", "bold", NULL};
     const char *shapes[] = {"default", "square", "rounded", "circle", NULL};
     if (!valid_family(family) || !valid_family(clock_font) ||
         (weight && !g_strv_contains(weights, weight)) ||
         p.scene.font_scale < 85 || p.scene.font_scale > 120) {
-        g_printerr("Invalid font family (max 128 bytes), weight or scale (85–120). See --help.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Invalid --font-family, --clock-font, --font-weight or --font-scale (85–120). See --help.\n");
     }
     if ((shape && !g_strv_contains(shapes, shape)) ||
         p.scene.cover_scale < 70 || p.scene.cover_scale > 100 ||
         p.scene.cover_radius < 0 || p.scene.cover_radius > 50) {
-        g_printerr("Invalid cover shape, scale (70–100) or radius (0–50). See --help.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Invalid --cover-shape, --cover-scale (70–100) or --cover-radius (0–50). See --help.\n");
     }
     p.scene.font_family = family;
     p.scene.clock_font = clock_font;
     p.scene.font_weight = weight;
     p.scene.cover_shape = shape;
     if (countdown < 1 || countdown > 180 || focus < 1 || focus > 90 || rest < 1 || rest > 30) {
-        g_printerr("Use --countdown-minutes 1–180, --focus-minutes 1–90 and --break-minutes 1–30.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Use --countdown-minutes 1–180, --focus-minutes 1–90 and --break-minutes 1–30.\n");
     }
     if (shelf_capacity < 1 || shelf_capacity > ISLAND_SHELF_MAX) {
-        g_printerr("--shelf-capacity must be between 1 and %d.\n", ISLAND_SHELF_MAX);
-        return 2;
+        return config_error(diagnostic, capacity, "--shelf-capacity must be between 1 and %d.\n", ISLAND_SHELF_MAX);
     }
     p.panel.capacity = shelf_capacity;
     p.shelf_edge = reserve_space && !no_shelf_edge;
@@ -4162,61 +4206,48 @@ int orbit_run(int argc, char **argv)
     p.scene.agenda_enabled = personal_events || p.panel.holiday_groups;
     island_timer_init(&p.timer, countdown, focus, rest);
     if (prefs->brightness_step < 1 || prefs->brightness_step > 15) {
-        g_printerr("--brightness-step must be between 1 and 15.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--brightness-step must be between 1 and 15.\n");
     }
     if (p.low_threshold < 5 || p.low_threshold > 50) {
-        g_printerr("--low-battery-threshold must be between 5 and 50.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--low-battery-threshold must be between 5 and 50.\n");
     }
     if (offset < 0) {
-        g_printerr("--offset-y must be non-negative. Use --help for usage.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--offset-y must be non-negative. Use --help for usage.\n");
     }
     if (reserve_space && offset > G_MAXINT - CLOCK_HEIGHT) {
-        g_printerr("--offset-y is too large to reserve space safely.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--offset-y is too large to reserve space safely.\n");
     }
-    if (!island_theme_parse_color(background_color, &p.scene.background_rgb) ||
-        !island_theme_parse_color(accent_color, &p.scene.accent_rgb)) {
-        g_printerr("--background-color and --accent-color expect RRGGBB or #RRGGBB.\n");
-        return 2;
-    }
+    if (!island_theme_parse_color(background_color, &p.scene.background_rgb))
+        return config_error(diagnostic, capacity, "--background-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(accent_color, &p.scene.accent_rgb))
+        return config_error(diagnostic, capacity, "--accent-color expects RRGGBB or #RRGGBB.\n");
     if (p.scene.accent_rgb)
         p.cover_accent = FALSE;
     if (p.ui_scale < MIN_UI_SCALE || p.ui_scale > MAX_UI_SCALE) {
-        g_printerr("--ui-scale must be between %d and %d.\n", MIN_UI_SCALE, MAX_UI_SCALE);
-        return 2;
+        return config_error(diagnostic, capacity, "--ui-scale must be between %d and %d.\n", MIN_UI_SCALE, MAX_UI_SCALE);
     }
-    if (p.corner_radius < 0 || p.corner_radius > MAX_CORNER_RADIUS ||
-        opacity < MIN_BACKGROUND_OPACITY || opacity > 100) {
-        g_printerr("--corner-radius must be between 0 and %d, and --background-opacity "
-                   "between %d and 100. Use --help for usage.\n",
-                   MAX_CORNER_RADIUS, MIN_BACKGROUND_OPACITY);
-        return 2;
-    }
+    if (p.corner_radius < 0 || p.corner_radius > MAX_CORNER_RADIUS)
+        return config_error(diagnostic, capacity, "--corner-radius must be between 0 and %d.\n", MAX_CORNER_RADIUS);
+    if (opacity < MIN_BACKGROUND_OPACITY || opacity > 100)
+        return config_error(diagnostic, capacity, "--background-opacity must be between %d and 100.\n", MIN_BACKGROUND_OPACITY);
     p.scene.surface_opacity = opacity / 100.0;
     p.scene.round_top = offset > 0;
     if (p.close_delay_ms < 0 || p.close_delay_ms > MAX_CLOSE_DELAY_MS) {
-        g_printerr("--collapse-delay-ms must be between 0 and %d. Use --help for usage.\n",
-                   MAX_CLOSE_DELAY_MS);
-        return 2;
+        return config_error(diagnostic, capacity, "--collapse-delay-ms must be between 0 and %d. Use --help for usage.\n", MAX_CLOSE_DELAY_MS);
     }
     if (prefs->hover_delay_ms < 0 || prefs->hover_delay_ms > 2000 ||
         prefs->hover_growth < 1 || prefs->hover_growth > 18 ||
         prefs->volume_step < 1 || prefs->volume_step > 15 ||
         prefs->volume_feedback_ms < 200 || prefs->volume_feedback_ms > 5000) {
-        g_printerr("Invalid interaction setting: --hover-delay-ms 0–2000, --hover-growth 1–18, "
-                   "--volume-step 1–15, --volume-feedback-ms 200–5000.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "Invalid interaction setting: --hover-delay-ms 0–2000, --hover-growth 1–18, "
+                            "--volume-step 1–15, --volume-feedback-ms 200–5000.\n");
     }
     if (bounce && g_str_equal(bounce, "low"))
         prefs->damping = .88;
     else if (bounce && g_str_equal(bounce, "high"))
         prefs->damping = .74;
     else if (bounce && !g_str_equal(bounce, "medium")) {
-        g_printerr("--bounce must be low, medium, or high.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--bounce must be low, medium, or high.\n");
     }
     if (!motion_arg || g_str_equal(motion_arg, "quick"))
         p.motion = MOTION_QUICK;
@@ -4227,8 +4258,7 @@ int orbit_run(int argc, char **argv)
     else if (g_str_equal(motion_arg, "off"))
         p.motion = MOTION_OFF;
     else {
-        g_printerr("--motion must be quick, smooth, dynamic, or off. Use --help for usage.\n");
-        return 2;
+        return config_error(diagnostic, capacity, "--motion must be quick, smooth, dynamic, or off. Use --help for usage.\n");
     }
     p.scene.dynamic_motion = p.motion == MOTION_DYNAMIC;
     p.scene.auto_sliders = !no_auto_sliders;
@@ -4237,6 +4267,17 @@ int orbit_run(int argc, char **argv)
     p.scene.page_progress = 1;
     p.scene.hide_border = !notch_border;
     p.scene.elastic_motion = p.motion == MOTION_SMOOTH || p.scene.dynamic_motion;
+    if (checked) {
+        *checked = (OrbitLiveOptions) {
+            .background_rgb = p.scene.background_rgb,
+            .accent_rgb = p.scene.accent_rgb,
+            .background_opacity = opacity,
+            .notch_border = notch_border,
+            .cover_accent = p.cover_accent,
+            .volume_step = prefs->volume_step,
+        };
+        return 0;
+    }
     if (check_config) {
         g_print("Orbit configuration is valid.\n");
         return 0;
@@ -4506,9 +4547,22 @@ int orbit_run(int argc, char **argv)
     return p.smoke && !p.smoke_complete ? 1 : 0;
 }
 
+int orbit_check_reload(int argc, char **argv, OrbitLiveOptions *options, char *error, size_t capacity)
+{
+    if (!options || !error || !capacity)
+        return 2;
+    error[0] = '\0';
+    return run_or_check(argc, argv, NULL, NULL, options, error, capacity);
+}
+
+int orbit_run_with_reload(int argc, char **argv, OrbitReload reload, void *data)
+{
+    return run_or_check(argc, argv, reload, data, NULL, NULL, 0);
+}
+
 #ifndef ORBIT_RUST_ENTRY
 int main(int argc, char **argv)
 {
-    return orbit_run(argc, argv);
+    return orbit_run_with_reload(argc, argv, NULL, NULL);
 }
 #endif

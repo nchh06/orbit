@@ -1,4 +1,5 @@
-use std::ffi::{OsString, c_char, c_int};
+use crate::config::Reload;
+use std::ffi::{OsString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 use std::ptr;
@@ -6,8 +7,34 @@ use std::ptr;
 #[cfg(test)]
 mod tests;
 
+#[repr(C)]
+#[derive(Default)]
+struct OrbitLiveOptions {
+    background_rgb: u32,
+    accent_rgb: u32,
+    background_opacity: c_int,
+    notch_border: c_int,
+    cover_accent: c_int,
+    volume_step: c_int,
+}
+
+type OrbitReload =
+    unsafe extern "C" fn(*mut c_void, *mut OrbitLiveOptions, *mut c_char, usize) -> c_int;
+
 unsafe extern "C" {
-    fn orbit_run(argc: c_int, argv: *mut *mut c_char) -> c_int;
+    fn orbit_run_with_reload(
+        argc: c_int,
+        argv: *mut *mut c_char,
+        reload: Option<OrbitReload>,
+        ctx: *mut c_void,
+    ) -> c_int;
+    fn orbit_check_reload(
+        argc: c_int,
+        argv: *mut *mut c_char,
+        options: *mut OrbitLiveOptions,
+        error: *mut c_char,
+        cap: usize,
+    ) -> c_int;
 }
 
 // Keep the allocation owners separate: GLib compacts argv in place as it
@@ -34,12 +61,93 @@ fn with_argv(
     Some(call(argc, argv.as_mut_ptr()))
 }
 
-pub(super) fn run(args: Vec<OsString>) -> ExitCode {
+fn check_reload(args: Vec<OsString>) -> Result<OrbitLiveOptions, String> {
+    let mut options = OrbitLiveOptions::default();
+    let mut error = [0_u8; 2048];
+    let status = with_argv(args.into_iter(), |argc, argv| {
+        // SAFETY: the C validator borrows argv and these writable outputs
+        // only for this call.
+        unsafe {
+            orbit_check_reload(
+                argc,
+                argv,
+                &mut options,
+                error.as_mut_ptr().cast(),
+                error.len(),
+            )
+        }
+    })
+    .ok_or("Invalid process arguments")?;
+    if status == 0 {
+        return Ok(options);
+    }
+    let len = error
+        .iter()
+        .position(|&byte| byte == 0)
+        .unwrap_or(error.len());
+    Err(String::from_utf8_lossy(&error[..len]).into_owned())
+}
+
+// The caller lends cap writable bytes when error is non-null.
+unsafe fn write_error(error: *mut c_char, cap: usize, message: &str) {
+    if error.is_null() || cap == 0 {
+        return;
+    }
+    let mut len = message.len().min(cap - 1);
+    while !message.is_char_boundary(len) {
+        len -= 1;
+    }
+    // SAFETY: message does not overlap the output and len leaves room for NUL.
+    unsafe {
+        ptr::copy_nonoverlapping(message.as_ptr(), error.cast(), len);
+        *error.add(len) = 0;
+    }
+}
+
+unsafe extern "C" fn reload_callback(
+    ctx: *mut c_void,
+    options: *mut OrbitLiveOptions,
+    error: *mut c_char,
+    cap: usize,
+) -> c_int {
+    let report = |message: &str| {
+        // SAFETY: this buffer is borrowed from C for this callback only.
+        unsafe { write_error(error, cap, message) };
+        1
+    };
+    if ctx.is_null() || options.is_null() {
+        return report("Invalid reload request");
+    }
+    // SAFETY: run lends the reload state to C until its event loop returns.
+    let reload = unsafe { &*ctx.cast::<Reload>() };
+    match std::panic::catch_unwind(|| reload.check(check_reload)) {
+        Ok(Ok(live)) => {
+            // SAFETY: C provides writable storage for the result and error.
+            unsafe {
+                options.write(live);
+                write_error(error, cap, "");
+            }
+            0
+        }
+        Ok(Err(message)) => report(&message),
+        Err(_) => report("Could not reload Orbit configuration"),
+    }
+}
+
+pub(super) fn run(args: Vec<OsString>, reload: Option<Reload>) -> ExitCode {
+    let (callback, ctx) = match reload.as_ref() {
+        Some(state) => (
+            Some(reload_callback as OrbitReload),
+            ptr::from_ref(state).cast_mut().cast(),
+        ),
+        None => (None, ptr::null_mut()),
+    };
     let status = with_argv(args.into_iter(), |argc, argv| {
         // SAFETY: main calls this once on the initial thread. Both the mutable
         // NUL-terminated strings and the null-terminated table live until the
-        // C event loop returns. C neither frees them nor retains them on return.
-        unsafe { orbit_run(argc, argv) }
+        // C event loop returns, as does the callback state. C neither frees
+        // these allocations nor retains them on return.
+        unsafe { orbit_run_with_reload(argc, argv, callback, ctx) }
     });
     match status {
         Some(code) => ExitCode::from(code as u8),

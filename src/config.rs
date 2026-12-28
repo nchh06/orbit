@@ -43,6 +43,7 @@ const TEXT: &str = "
     game-apps hide-exceptions game-allow fullscreen-allow monitor-mode monitor-connector
     notification-backend allow-apps block-apps page-order default-page background-color
     accent-color motion bounce font-family clock-font font-weight cover-shape favorite-apps";
+const LIVE_KEYS: &str = "background-color accent-color background-opacity notch-border volume-step";
 
 fn config_path(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     xdg.map(PathBuf::from)
@@ -91,6 +92,54 @@ fn flag(name: &str) -> Option<&'static str> {
 }
 
 type Options = BTreeMap<String, OsString>;
+
+struct Merged {
+    args: Vec<OsString>,
+    restart_only: Options,
+}
+
+pub(super) struct Reload {
+    args: Vec<OsString>,
+    path: Option<PathBuf>,
+    restart_only: Options,
+}
+
+impl Reload {
+    pub(super) fn check<T>(
+        &self,
+        validate: impl FnOnce(Vec<OsString>) -> Result<T, String>,
+    ) -> Result<T, String> {
+        let candidate = merge(self.args.clone(), || load(self.path.as_deref()))?;
+        // Prefer the native validation diagnostic, even if the same edit also
+        // changed a restart-only setting.
+        let live = validate(candidate.args)?;
+        let mut changed: Vec<_> = self
+            .restart_only
+            .keys()
+            .chain(candidate.restart_only.keys())
+            .filter(|key| self.restart_only.get(*key) != candidate.restart_only.get(*key))
+            .collect();
+        changed.sort_unstable();
+        changed.dedup();
+        if !changed.is_empty() {
+            let keys: Vec<_> = changed.iter().map(|key| key.replace('-', "_")).collect();
+            return Err(format!(
+                "Restart Orbit to apply changes to: {}.",
+                keys.join(", ")
+            ));
+        }
+        Ok(live)
+    }
+}
+
+fn load(path: Option<&Path>) -> Result<Options, String> {
+    let Some(path) = path else {
+        return Ok(Options::new());
+    };
+    read_config(path)
+        .and_then(|text| parse(&text))
+        .map_err(|e| format!("{}: {e}", path.display()))
+}
 
 fn parse(text: &str) -> Result<Options, String> {
     // Never echo the source line into the service journal.
@@ -146,7 +195,7 @@ fn parse(text: &str) -> Result<Options, String> {
 fn merge(
     args: Vec<OsString>,
     load: impl FnOnce() -> Result<Options, String>,
-) -> Result<Vec<OsString>, String> {
+) -> Result<Merged, String> {
     let mut overrides = BTreeMap::new();
     let mut tail = Vec::new();
     let mut iter = args.into_iter();
@@ -194,6 +243,13 @@ fn merge(
         tail.push(arg);
     }
     let mut options = if help { Options::new() } else { load()? };
+    // Compare the effective TOML contribution, not the raw file or the
+    // combined argv. Either CLI spelling of a flag masks its TOML setting.
+    let restart_only = options
+        .iter()
+        .filter(|(key, _)| !overrides.contains_key(*key) && !contains(LIVE_KEYS, key))
+        .map(|(key, arg)| (key.clone(), arg.clone()))
+        .collect();
     for (key, value) in overrides {
         if let Some(arg) = value {
             options.insert(key, arg);
@@ -201,29 +257,39 @@ fn merge(
             options.remove(&key);
         }
     }
-    Ok(std::iter::once(program)
+    let args = std::iter::once(program)
         .chain(options.into_values())
         .chain(tail)
-        .collect())
+        .collect();
+    Ok(Merged { args, restart_only })
 }
 
-pub fn arguments(args: Vec<OsString>) -> Result<Vec<OsString>, String> {
+pub(super) fn arguments(args: Vec<OsString>) -> Result<(Vec<OsString>, Option<Reload>), String> {
+    arguments_at(args, || {
+        config_path(
+            std::env::var_os("XDG_CONFIG_HOME"),
+            std::env::var_os("HOME"),
+        )
+    })
+}
+
+fn arguments_at(
+    args: Vec<OsString>,
+    path: impl FnOnce() -> Option<PathBuf>,
+) -> Result<(Vec<OsString>, Option<Reload>), String> {
     // A command targets the running process, even if its file now has errors.
     if args
         .get(1)
         .is_some_and(|arg| !arg.as_encoded_bytes().starts_with(b"-"))
     {
-        return Ok(args);
+        return Ok((args, None));
     }
-    merge(args, || {
-        let Some(path) = config_path(
-            std::env::var_os("XDG_CONFIG_HOME"),
-            std::env::var_os("HOME"),
-        ) else {
-            return Ok(Options::new());
-        };
-        read_config(&path)
-            .and_then(|text| parse(&text))
-            .map_err(|e| format!("{}: {e}", path.display()))
-    })
+    let path = path();
+    let initial = merge(args.clone(), || load(path.as_deref()))?;
+    let reload = Reload {
+        args,
+        path,
+        restart_only: initial.restart_only,
+    };
+    Ok((initial.args, Some(reload)))
 }

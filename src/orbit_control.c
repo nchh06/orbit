@@ -7,7 +7,8 @@
 
 static const char *const commands[] = {
     [ORBIT_TOGGLE] = "toggle", [ORBIT_EXPAND] = "expand",
-    [ORBIT_COLLAPSE] = "collapse", [ORBIT_STATUS] = "status", [ORBIT_QUIT] = "quit"
+    [ORBIT_COLLAPSE] = "collapse", [ORBIT_STATUS] = "status", [ORBIT_QUIT] = "quit",
+    [ORBIT_RELOAD] = "reload"
 };
 
 static gboolean parse_command(const char *name, OrbitCommand *out)
@@ -31,7 +32,7 @@ int orbit_control_send(int argc, char **argv)
 {
     OrbitCommand command;
     if (argc != 2 || !parse_command(argv[1], &command)) {
-        g_printerr("Usage: orbit toggle|expand|collapse|status|quit\n");
+        g_printerr("Usage: orbit toggle|expand|collapse|status|quit|reload\n");
         return 2;
     }
     g_autoptr(GError) error = NULL;
@@ -54,6 +55,8 @@ int orbit_control_send(int argc, char **argv)
         gboolean expanded;
         g_variant_get(reply, "(b)", &expanded);
         g_print("%s\n", expanded ? "expanded" : "collapsed");
+    } else if (command == ORBIT_RELOAD) {
+        g_print("Orbit configuration reloaded.\n");
     }
     return 0;
 }

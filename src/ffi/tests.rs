@@ -1,5 +1,5 @@
 use super::*;
-use std::ffi::{CStr, c_void};
+use std::ffi::CStr;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[test]
@@ -37,6 +37,58 @@ fn invalid_arguments_never_reach_c() {
     ] {
         assert_eq!(with_argv(args.into_iter(), |_, _| unreachable!()), None);
     }
+}
+
+#[test]
+fn reload_diagnostic_is_bounded_nul_terminated_and_utf8() {
+    for (cap, expected) in [(0, ""), (1, ""), (4, "ab"), (5, "abé"), (8, "abéc")] {
+        let mut buffer = [0xff_u8; 8];
+        // SAFETY: the buffer is writable for cap bytes and outlives the call.
+        unsafe { write_error(buffer.as_mut_ptr().cast(), cap, "abéc") };
+        if cap > 0 {
+            assert_eq!(
+                CStr::from_bytes_until_nul(&buffer[..cap]).unwrap().to_str(),
+                Ok(expected)
+            );
+        }
+        assert!(buffer[cap..].iter().all(|&byte| byte == 0xff));
+    }
+    // SAFETY: a null buffer is supported and is not dereferenced.
+    unsafe { write_error(ptr::null_mut(), 1, "unused") };
+}
+
+#[test]
+fn native_reload_validation_returns_live_options_and_diagnostics() {
+    let validate = |args: &[&str]| {
+        check_reload(
+            std::iter::once("orbit")
+                .chain(args.iter().copied())
+                .map(OsString::from)
+                .collect(),
+        )
+    };
+    let live = validate(&[
+        "--background-color=#112233",
+        "--accent-color=#445566",
+        "--background-opacity=85",
+        "--notch-border",
+        "--cover-accent",
+        "--volume-step=8",
+    ])
+    .unwrap();
+    // C tags explicit colors and disables cover accents when accent is set.
+    assert_eq!(live.background_rgb, 0x0111_2233);
+    assert_eq!(live.accent_rgb, 0x0144_5566);
+    assert_eq!(live.background_opacity, 85);
+    assert_eq!(live.notch_border, 1);
+    assert_eq!(live.cover_accent, 0);
+    assert_eq!(live.volume_step, 8);
+    assert!(
+        validate(&["--motion=invalid"])
+            .err()
+            .unwrap()
+            .contains("--motion")
+    );
 }
 
 // Exercise GLib's destroy-notify contract without starting GTK or touching
