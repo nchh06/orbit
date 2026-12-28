@@ -320,6 +320,110 @@ static void test_reload_validation(void)
     g_assert_cmpint(options.volume_step, ==, default_interaction.volume_step);
 }
 
+#ifdef ORBIT_RUST_ENTRY
+static void test_smart_display(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    p.scene.time_tools = TRUE;
+    p.scene.notification_center = TRUE;
+    p.scene.demo_media = TRUE;
+    p.no_audio_alerts = TRUE;
+    p.audio = &(IslandAudio){.snapshot = {.has_output = TRUE, .output_volume = .5}};
+    p.pointer_present = TRUE;
+    p.pointer_x = p.scene.x + p.scene.width / 2;
+    p.pointer_y = p.scene.y + 10;
+    const IslandMediaSnapshot playing = {.has_player = TRUE, .playing = TRUE, .title = "First"};
+    retarget_geometry(&p, playing, 0);
+    g_assert_cmpfloat(p.target.width, ==, 248);
+
+    /* Right now only clock/media/notifications are available. The same
+     * adapter operation used by Shift+wheel must not change the volume. */
+    g_assert_false(display_scroll(&p, 0, 0));
+    g_assert_true(display_scroll(&p, 1, 0)); /* GTK may put Shift+wheel on the horizontal axis. */
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_CLOCK);
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_MANUAL);
+    g_assert_cmpuint(p.audio->writes, ==, 0);
+    g_assert_cmpfloat(p.target.width, ==, 192);
+    fire_timer(&p.display_deadline_id);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    g_assert_cmpfloat(p.target.width, ==, 248);
+
+    g_assert_true(change_display(&p, 1, 0));
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpuint(p.display_deadline_id, ==, 0);
+    retarget_geometry(&p, (IslandMediaSnapshot){.has_player = TRUE, .playing = TRUE, .title = "Second"}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_CLOCK);
+    g_assert_cmpfloat(p.target.width, ==, 192);
+
+    g_assert_true(scroll_volume(NULL, 0, -1, &p));
+    g_assert_cmpuint(p.audio->writes, ==, 1);
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_false(p.expanded);
+    queue_notice(&p, EVENT_PLAYBACK, "Playing");
+    g_assert_cmpuint(p.events.count, ==, 0);
+    submit_notice(&p, EVENT_TIMER, "Finished", 1, -1);
+    submit_notice(&p, EVENT_CRITICAL_BATTERY, "Low battery", 0, -1);
+    g_assert_cmpint(p.notice_kind, ==, EVENT_CRITICAL_BATTERY);
+    g_assert_cmpuint(p.events.count, ==, 1);
+    dispatch_notice(&p, p.notice_until);
+    g_assert_cmpint(p.notice_kind, ==, EVENT_TIMER);
+    dispatch_notice(&p, p.notice_until);
+    g_assert_false(notice_active(&p));
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_CLOCK);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_SECONDARY));
+    g_assert_true(change_display(&p, 1, 0));
+    g_assert_true(change_display(&p, 1, 0));
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_MEDIA);
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    p.scene.demo_media = FALSE;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    retarget_geometry(&p, (IslandMediaSnapshot){.has_player = TRUE}, 0); /* Paused player returns. */
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_MEDIA);
+    g_assert_cmpfloat(p.target.width, ==, 248);
+
+    p.scene.demo_media = TRUE;
+    g_assert_true(change_display(&p, 1, 0));
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_NOTIFICATIONS);
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    p.tools.view.state[3] = 1;
+    retarget_geometry(&p, playing, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    p.tools.view.state[3] = 0;
+    retarget_geometry(&p, playing, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_NOTIFICATIONS);
+    p.focus = ISLAND_FOCUS_GAME;
+    g_assert_false(change_display(&p, 1, 0));
+    retarget_geometry(&p, playing, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    p.focus = ISLAND_FOCUS_NORMAL;
+    retarget_geometry(&p, playing, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_NOTIFICATIONS);
+
+    p.tools.view.metrics = METRIC_BIT(METRIC_RAM);
+    p.scene.quick = &p.tools.view;
+    g_assert_true(change_display(&p, 1, 0));
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_nonnull(p.display_metrics);
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_SECONDARY));
+    g_assert_null(p.display_metrics);
+    g_assert_cmpuint(p.display_deadline_id, ==, 0);
+
+    p.expanded = TRUE;
+    p.scene.page = PAGE_SHELF;
+    p.panel.drop_active = TRUE;
+    g_assert_false(change_display(&p, 1, 0));
+    g_assert_true(p.panel.drop_active);
+    g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_AUTO);
+    clear_preview(&p);
+}
+#endif
+
 static void test_dynamic_hover(void)
 {
     Preview p;
@@ -3303,6 +3407,9 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/control-command", test_control_command);
     g_test_add_func("/interaction/control-reload", test_control_reload);
     g_test_add_func("/interaction/reload-validation", test_reload_validation);
+#ifdef ORBIT_RUST_ENTRY
+    g_test_add_func("/interaction/smart-display", test_smart_display);
+#endif
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
     g_test_add_func("/interaction/closing", test_closing);
     g_test_add_func("/interaction/drag", test_drag);

@@ -5,7 +5,7 @@ SOURCES := $(strip $(file <native/sources.txt))
 HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island_camera.h src/island_quick.h src/island_privacy.h \
 	src/island_events.h src/island_fcitx.h src/island_pointer.h \
 	src/island_visibility.h src/island_focus.h src/island_playback.h \
-	src/island_history.h src/island_view.h src/island_media.h src/island_audio.h src/island_spectrum.h \
+	src/island_history.h src/island_view.h src/orbit_display.h src/island_media.h src/island_audio.h src/island_spectrum.h \
 	src/island_theme.h src/island_artwork.h src/island_session.h src/orbit_control.h src/island_motion.h \
 	src/island_power.h src/island_panel.h src/island_sensors.h src/island_radio.h src/island_lyrics.h \
 	src/island_sources.h src/island_timer.h src/island_agenda.h src/island_holidays.h \
@@ -203,6 +203,17 @@ build/test-interaction: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefile 
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags $(PKGS)) \
 		$(LDFLAGS) -o "$@" tests/test_interaction.c $(filter-out src/main.c,$(SOURCES)) \
 		$$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
+
+# Link the production Rust controller to the GTK interaction harness without
+# requiring Cargo or Rust for the C-only build and its existing test suite.
+build/liborbit-display-test.a: src/display.rs Makefile
+	mkdir -p -- build
+	rustc --edition=2024 --crate-type=staticlib -O "$<" -o "$@"
+
+build/test-smart-display: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefile native/packages.txt native/sources.txt build/liborbit-display-test.a
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -DORBIT_RUST_ENTRY -Isrc $$(pkg-config --cflags $(PKGS)) \
+		$(LDFLAGS) -o "$@" tests/test_interaction.c $(filter-out src/main.c,$(SOURCES)) \
+		build/liborbit-display-test.a $$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
 
 clean:
 	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda

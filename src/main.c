@@ -15,6 +15,7 @@
 #include "island_sensors.h"
 #include "island_session.h"
 #include "orbit_control.h"
+#include "orbit_display.h"
 #include "island_sources.h"
 #include "island_agenda.h"
 #include "island_holidays.h"
@@ -101,6 +102,9 @@ typedef struct {
     OrbitReload reload;
     gpointer reload_data;
     char reload_error[4096];
+    OrbitDisplay display;
+    guint display_deadline_id;
+    IslandControls *display_metrics;
     IslandMedia *media;
     IslandSources *sources;
     IslandTimer timer;
@@ -334,6 +338,40 @@ static IslandMediaSnapshot media_snapshot(const Preview *p)
     return display_media(p, live_media_snapshot(p));
 }
 
+static gboolean compact_playing(const IslandScene *scene, IslandMediaSnapshot media)
+{
+    return scene->display_kind == ORBIT_DISPLAY_MEDIA ||
+        (scene->display_kind == ORBIT_DISPLAY_AUTO &&
+         (scene->demo_media || (media.has_player && media.playing)));
+}
+
+#ifdef ORBIT_RUST_ENTRY
+static guint32 display_metric_mask(const Preview *p)
+{
+    return p->scene.quick ? p->scene.quick->metrics &
+        (METRIC_BIT(METRIC_CPU) | METRIC_BIT(METRIC_RAM)) : 0;
+}
+
+static guint32 display_available(const Preview *p, IslandMediaSnapshot media)
+{
+    guint32 available = 1u << ORBIT_DISPLAY_CLOCK;
+    if (p->scene.demo_media || media.has_player)
+        available |= 1u << ORBIT_DISPLAY_MEDIA;
+    if (p->scene.time_tools && !p->no_timer_progress) {
+        for (guint i = 0; i < G_N_ELEMENTS(p->timer.modes); ++i)
+            if (p->timer.modes[i].active) {
+                available |= 1u << ORBIT_DISPLAY_TIMER;
+                break;
+            }
+    }
+    if (p->scene.notification_center && alert_allowed(p, ALERT_APPS))
+        available |= 1u << ORBIT_DISPLAY_NOTIFICATIONS;
+    if (display_metric_mask(p))
+        available |= 1u << ORBIT_DISPLAY_PERFORMANCE;
+    return available;
+}
+#endif
+
 enum { SPECTRUM_FADE_US = 200000 };
 
 static IslandAudioSnapshot display_audio(const Preview *p, gint64 now)
@@ -398,7 +436,7 @@ static Geometry target_geometry(const Preview *p, IslandMediaSnapshot media)
     }
     if (p->scene.app_name)
         return (Geometry){ 416, 86, 24 * rounding, 0 };
-    const gboolean playing = p->scene.demo_media || (media.has_player && media.playing);
+    const gboolean playing = compact_playing(&p->scene, media);
     if (!playing && (p->feedback != ISLAND_AUDIO_FEEDBACK_NONE || p->scene.system_notice))
         return (Geometry){ 224, 40, 20 * rounding, 0 };
     const double growth = p->preview_hover ? p->interaction.hover_growth : 0;
@@ -526,6 +564,26 @@ static gboolean calendar_events_changed(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static void retarget_geometry(Preview *p, IslandMediaSnapshot media, double duration_us);
+
+#ifdef ORBIT_RUST_ENTRY
+static void update_display_metrics(Preview *p)
+{
+    if (!p->display_metrics)
+        return;
+    int state[3];
+    double values[METRIC_COUNT];
+    island_controls_read(p->display_metrics, state, values);
+    const int cpu = values[METRIC_CPU] < 0 ? -1 : (int)lround(values[METRIC_CPU]);
+    const int ram = values[METRIC_RAM] < 0 ? -1 : (int)lround(values[METRIC_RAM]);
+    if (cpu != p->scene.display_cpu || ram != p->scene.display_ram) {
+        p->scene.display_cpu = cpu;
+        p->scene.display_ram = ram;
+        queue_compact_draw(p);
+    }
+}
+#endif
+
 static gboolean update_clock(gpointer data)
 {
     static const char *const weekdays[] = {
@@ -534,6 +592,12 @@ static gboolean update_clock(gpointer data)
     };
     Preview *p = data;
     update_timers(p, g_get_monotonic_time());
+#ifdef ORBIT_RUST_ENTRY
+    if (p->display.mode != ORBIT_DISPLAY_MODE_AUTO) {
+        retarget_geometry(p, media_snapshot(p), 180000);
+        update_display_metrics(p);
+    }
+#endif
     GDateTime *now = g_date_time_new_now_local();
     char next[sizeof p->clock];
     g_snprintf(p->clock_time, sizeof p->clock_time, "%02d:%02d",
@@ -638,7 +702,7 @@ static void compact_scene(const Preview *p, IslandScene *scene)
     scene->page_progress = 1;
     scene->quick = NULL;
     scene->brightness_notice = FALSE;
-    const gboolean playing = scene->demo_media || (scene->media.has_player && scene->media.playing);
+    const gboolean playing = compact_playing(scene, scene->media);
     scene->music_progress = playing;
     scene_geometry(scene, compact_geometry(p, playing, 0));
 }
@@ -1197,12 +1261,49 @@ static void sync_notice_layer(Preview *p)
         gtk_widget_queue_draw(gtk_window_get_child(p->notice_window));
 }
 
+static void display_message(Preview *p, const IslandMessage *message, gint64 now);
+static void clear_notice(Preview *p);
+
+#ifdef ORBIT_RUST_ENTRY
+static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
+{
+    /* Focus/DND determine which content can be shown without changing pin intent. */
+    const int kind = p->focus == ISLAND_FOCUS_NORMAL ?
+        orbit_display_effective(&p->display, display_available(p, media), g_get_monotonic_time()) :
+        ORBIT_DISPLAY_AUTO;
+    const int mode = kind == ORBIT_DISPLAY_AUTO ? ORBIT_DISPLAY_MODE_AUTO : p->display.mode;
+    const gboolean changed = p->scene.display_kind != kind || p->scene.display_mode != mode;
+    p->scene.display_kind = kind;
+    p->scene.display_mode = mode;
+    if (kind != ORBIT_DISPLAY_AUTO && !p->expanded) {
+        if (p->banner_id)
+            display_message(p, NULL, 0); /* Hide the presentation, not the live action. */
+        if (p->scene.system_notice && p->notice_kind == EVENT_PLAYBACK)
+            clear_notice(p);
+    }
+    const gboolean metrics_visible = kind == ORBIT_DISPLAY_PERFORMANCE && !p->expanded &&
+        !p->scene.system_notice && p->feedback == ISLAND_AUDIO_FEEDBACK_NONE;
+    if (metrics_visible && !p->display_metrics) {
+        p->scene.display_cpu = p->scene.display_ram = -1;
+        p->display_metrics = island_controls_new(0, display_metric_mask(p));
+        update_display_metrics(p);
+    } else if (!metrics_visible) {
+        g_clear_pointer(&p->display_metrics, island_controls_free);
+    }
+    if (changed)
+        queue_compact_draw(p); /* Clock, timer and summaries can have the same size. */
+}
+#endif
+
 static void retarget_geometry(Preview *p, IslandMediaSnapshot media, double duration_us)
 {
+#ifdef ORBIT_RUST_ENTRY
+    sync_compact_display(p, media);
+#endif
     /* A notice can replace playing media without changing the capsule size. */
     sync_notice_layer(p);
     const Geometry target = target_geometry(p, media);
-    const gboolean music = p->scene.demo_media || (media.has_player && media.playing);
+    const gboolean music = compact_playing(&p->scene, media);
     if (target.width == p->target.width && target.height == p->target.height &&
         target.radius == p->target.radius && target.expansion == p->target.expansion &&
         (!p->scene.dynamic_motion || music == p->music_target))
@@ -1224,8 +1325,6 @@ static void retarget_geometry(Preview *p, IslandMediaSnapshot media, double dura
     p->spring.sampled_at = p->animation_started;
     ensure_tick(p);
 }
-
-static void display_message(Preview *p, const IslandMessage *message, gint64 now);
 
 static void present_notice(Preview *p, const IslandEvent *event, gint64 now)
 {
@@ -1318,6 +1417,8 @@ static void submit_source_notice(Preview *p, IslandEventKind kind, guint64 sourc
                                  const char *label, int timer, int brightness, gboolean immediate)
 {
     if (!alert_allowed(p, event_group(kind)))
+        return;
+    if (kind == EVENT_PLAYBACK && !p->expanded && p->scene.display_kind != ORBIT_DISPLAY_AUTO)
         return;
     const gint64 now = island_events_now();
     if (notice_active(p) && now >= p->notice_until)
@@ -1717,7 +1818,7 @@ static void display_message(Preview *p, const IslandMessage *message, gint64 now
 {
     if (!alert_allowed(p, ALERT_APPS) || p->expanded || p->scene.expansion > 0 || p->scene.system_notice ||
         p->feedback != ISLAND_AUDIO_FEEDBACK_NONE || p->panel.drop_active || p->exporting ||
-        p->swiping || p->drag_kind != DRAG_NONE)
+        p->swiping || p->drag_kind != DRAG_NONE || p->scene.display_kind != ORBIT_DISPLAY_AUTO)
         message = NULL;
     const guint id = message ? message->id : 0;
     if (id != p->banner_id || (message && message->revision != p->banner_revision)) {
@@ -1809,7 +1910,7 @@ static void sync_center(Preview *p)
     const int unread = island_notifications_unread(p->notifications);
     if (s->notice_unread != unread) {
         s->notice_unread = unread;
-        gtk_widget_queue_draw(p->area);
+        queue_compact_draw(p);
     }
     s->notice_count = island_notifications_count(p->notifications);
     s->notice_offset = CLAMP(s->notice_offset, 0, MAX(0, s->notice_count - ISLAND_NOTICE_ROWS));
@@ -1933,7 +2034,11 @@ static gboolean refresh_backends(gpointer data)
         p->lyrics_revision = media.track_revision;
     }
     const gint64 now = g_get_monotonic_time();
-    const gboolean visible = !p->no_spectrum && p->audio && has_visible_output(p);
+    /* The selected Media card uses that space for a title. Keep the spectrum
+     * running only where the existing Auto/expanded renderer can show it. */
+    const gboolean show_spectrum = p->scene.display_kind == ORBIT_DISPLAY_AUTO ||
+        (p->expanded && p->scene.page == PAGE_HOME);
+    const gboolean visible = show_spectrum && !p->no_spectrum && p->audio && has_visible_output(p);
     const gboolean enable_spectrum = visible && live.has_player && live.playing;
     /* Fade the last measured bands without keeping a capture stream open. */
     if (!p->playback.holding || !visible)
@@ -2149,12 +2254,24 @@ static gboolean open_visible_content(Preview *p)
         p->context_slider = 2;
         return TRUE;
     }
-    if (s.time_tools && (s.system_notice ? p->notice_timer != 0 : s.timer_active)) {
+    if (!s.system_notice && s.display_kind == ORBIT_DISPLAY_NOTIFICATIONS) {
+        p->scene.notice_offset = 0;
+        p->scene.page = PAGE_NOTIFICATIONS;
+        sync_center(p);
+        return TRUE;
+    }
+    if (!s.system_notice && s.display_kind == ORBIT_DISPLAY_PERFORMANCE) {
+        p->scene.page = PAGE_QUICK;
+        island_tools_open(&p->tools);
+        return TRUE;
+    }
+    if (s.time_tools && (s.system_notice ? p->notice_timer != 0 :
+        s.timer_active && (s.display_kind == ORBIT_DISPLAY_AUTO || s.display_kind == ORBIT_DISPLAY_TIMER))) {
         p->scene.time_open = TRUE;
         p->scene.time_mode = s.system_notice ? p->notice_timer - 1 : s.timer_mode;
         return TRUE;
     }
-    return !s.system_notice && (s.demo_media || (s.media.has_player && s.media.playing));
+    return !s.system_notice && compact_playing(&s, s.media);
 }
 
 /* Only automatic pointer dismissal records a destination. Explicit navigation
@@ -2257,6 +2374,7 @@ static void try_hover(Preview *p, gboolean preview)
 }
 
 static gboolean activate_canvas(Preview *p, GtkEventController *controller);
+static void cancel_hover(Preview *p);
 
 static void pointer_enter(GtkEventControllerMotion *controller, double x, double y,
                           Preview *p)
@@ -2264,6 +2382,12 @@ static void pointer_enter(GtkEventControllerMotion *controller, double x, double
     if (controller && !activate_canvas(p, GTK_EVENT_CONTROLLER(controller)))
         return;
     pointer_move(controller, x / zoom(p), y / zoom(p), p);
+#ifdef ORBIT_RUST_ENTRY
+    if (controller && !p->expanded &&
+        (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)) &
+         gtk_accelerator_get_default_mod_mask()) == GDK_SHIFT_MASK)
+        cancel_hover(p);
+#endif
 }
 
 static void cancel_hover(Preview *p)
@@ -2300,11 +2424,88 @@ static void scroll_begin(GtkEventControllerScroll *controller, Preview *p)
         cancel_hover(p);
 }
 
+#ifdef ORBIT_RUST_ENTRY
+static gboolean output_busy(const Preview *p);
+
+static gboolean display_manual_ended(gpointer data)
+{
+    Preview *p = data;
+    p->display_deadline_id = 0;
+    orbit_display_reset(&p->display);
+    retarget_geometry(p, media_snapshot(p), 180000);
+    return G_SOURCE_REMOVE;
+}
+
+/* The modified gestures also work on expanded Home so quick hover opening
+ * doesn't take away the user's chance to change the compact preference. */
+static gboolean change_display(Preview *p, int direction, guint button)
+{
+    if (p->smoke || p->focus != ISLAND_FOCUS_NORMAL || p->scene.page != PAGE_HOME ||
+        !page_input_ready(p) || output_busy(p) || p->scene.time_open || p->scene.sources_open)
+        return FALSE;
+    cancel_hover(p);
+    const gint64 now = g_get_monotonic_time();
+    const IslandMediaSnapshot media = media_snapshot(p);
+    const guint32 available = display_available(p, media);
+    if (direction) {
+        orbit_display_cycle(&p->display, available, direction, now);
+    } else if (button == GDK_BUTTON_MIDDLE) {
+        int automatic = ORBIT_DISPLAY_CLOCK;
+        if (p->banner_id && (available & (1u << ORBIT_DISPLAY_NOTIFICATIONS)))
+            automatic = ORBIT_DISPLAY_NOTIFICATIONS;
+        else if (available & (1u << ORBIT_DISPLAY_TIMER))
+            automatic = ORBIT_DISPLAY_TIMER;
+        else if (p->scene.demo_media || (media.has_player && media.playing))
+            automatic = ORBIT_DISPLAY_MEDIA;
+        orbit_display_pin(&p->display, available, automatic, now);
+    } else {
+        orbit_display_reset(&p->display);
+    }
+    g_clear_handle_id(&p->display_deadline_id, g_source_remove);
+    if (p->display.mode == ORBIT_DISPLAY_MODE_MANUAL) {
+        g_autoptr(GSource) deadline = g_timeout_source_new(0);
+        g_source_set_ready_time(deadline, p->display.deadline_us);
+        g_source_set_callback(deadline, display_manual_ended, p, NULL);
+        p->display_deadline_id = g_source_attach(deadline, NULL);
+    }
+    retarget_geometry(p, media, 180000);
+    update_button(p);
+    return TRUE;
+}
+
+static void display_button(GtkGestureClick *gesture, int count, double x, double y, Preview *p)
+{
+    const guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
+    if (count != 1 || (button != GDK_BUTTON_MIDDLE && button != GDK_BUTTON_SECONDARY) ||
+        !activate_canvas(p, GTK_EVENT_CONTROLLER(gesture)) ||
+        !island_view_contains(&p->scene, x / zoom(p), y / zoom(p)))
+        return;
+    if (change_display(p, 0, button))
+        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
+}
+
+static gboolean display_scroll(Preview *p, double dx, double dy)
+{
+    /* GTK can translate Shift+wheel to horizontal motion. A zero delta
+     * should neither change the display nor adjust volume. */
+    const double delta = dy != 0.0 ? dy : dx;
+    return isfinite(delta) && delta != 0 && p->pointer_present && pointer_inside(p) &&
+        change_display(p, delta > 0 ? 1 : -1, 0);
+}
+#endif
+
 static gboolean scroll_volume(GtkEventControllerScroll *controller, double dx,
                               double dy, Preview *p)
 {
+#ifdef ORBIT_RUST_ENTRY
+    if (controller &&
+        (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)) &
+         gtk_accelerator_get_default_mod_mask()) == GDK_SHIFT_MASK && p->scene.page == PAGE_HOME)
+        return display_scroll(p, dx, dy); /* Never fall through to volume. */
+#else
     (void)controller;
     (void)dx;
+#endif
     if (p->banner_id || p->swiping || !p->pointer_present || !page_input_ready(p) ||
         p->drag_kind != DRAG_NONE ||
         !isfinite(dy) || dy == 0)
@@ -3488,7 +3689,18 @@ static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonit
     g_signal_connect(motion, "leave", G_CALLBACK(pointer_leave), p);
     gtk_widget_add_controller(area, motion);
     GtkEventController *scroll = gtk_event_controller_scroll_new(
+#ifdef ORBIT_RUST_ENTRY
+        GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
+    const guint display_buttons[] = {GDK_BUTTON_MIDDLE, GDK_BUTTON_SECONDARY};
+    for (guint i = 0; i < G_N_ELEMENTS(display_buttons); ++i) {
+        GtkGesture *display_click = gtk_gesture_click_new();
+        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(display_click), display_buttons[i]);
+        g_signal_connect(display_click, "pressed", G_CALLBACK(display_button), p);
+        gtk_widget_add_controller(area, GTK_EVENT_CONTROLLER(display_click));
+    }
+#else
         GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
+#endif
     g_signal_connect(scroll, "scroll-begin", G_CALLBACK(scroll_begin), p);
     g_signal_connect(scroll, "scroll", G_CALLBACK(scroll_volume), p);
     gtk_widget_add_controller(area, scroll);
@@ -4476,6 +4688,8 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     g_main_loop_run(p.loop);
     orbit_control_stop(control);
 
+    g_clear_handle_id(&p.display_deadline_id, g_source_remove);
+    g_clear_pointer(&p.display_metrics, island_controls_free);
     g_clear_pointer(&p.visibility, island_visibility_free);
     g_clear_pointer(&p.focus_outputs, g_hash_table_unref);
     g_signal_handler_disconnect(p.monitors, p.monitor_watch);
