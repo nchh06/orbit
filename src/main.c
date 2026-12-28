@@ -105,6 +105,8 @@ typedef struct {
     OrbitDisplay display;
     guint display_deadline_id;
     IslandControls *display_metrics;
+    gint64 gauge_started;
+    double gauge_cpu_from, gauge_ram_from;
     IslandMedia *media;
     IslandSources *sources;
     IslandTimer timer;
@@ -425,12 +427,15 @@ static Geometry compact_geometry(const Preview *p, gboolean playing, double grow
     case ORBIT_DISPLAY_MEDIA: width = 280; break;
     case ORBIT_DISPLAY_TIMER: width = 210; height = 38; break;
     case ORBIT_DISPLAY_NOTIFICATIONS: width = 190; break;
-    case ORBIT_DISPLAY_PERFORMANCE:
+    case ORBIT_DISPLAY_PERFORMANCE: {
         /* Size by occupied slots, never by the number of digits in a reading. */
-        width = s->display_cpu >= 0 && s->display_ram >= 0 &&
-                s->display_temp >= 0 && s->display_gpu >= 0 ? 400 : 320;
+        const int count = (s->display_cpu >= 0) + (s->display_ram >= 0) +
+                          (s->display_temp >= 0) + (s->display_gpu >= 0);
+        static const int widths[] = {192, 192, 220, 296, 400};
+        width = widths[count];
         height = 40;
         break;
+    }
     }
     width += growth;
     height += growth / 3;
@@ -584,7 +589,44 @@ static gboolean calendar_events_changed(gpointer data)
 
 static void retarget_geometry(Preview *p, IslandMediaSnapshot media, double duration_us);
 
+static void ensure_tick(Preview *p);
+
+static void sample_gauges(Preview *p, gint64 now)
+{
+    const double t = CLAMP((now - p->gauge_started) / 240000., 0., 1.);
+    const double eased = t * t * (3 - 2 * t);
+    IslandScene *s = &p->scene;
+    s->display_cpu_gauge = p->gauge_cpu_from + (s->display_cpu - p->gauge_cpu_from) * eased;
+    s->display_ram_gauge = p->gauge_ram_from + (s->display_ram - p->gauge_ram_from) * eased;
+    if (t >= 1) {
+        p->gauge_started = 0;
+        s->display_gauges_animated = FALSE;
+    }
+}
+
 #ifdef ORBIT_RUST_ENTRY
+static void set_gauge_targets(Preview *p, int cpu, int ram)
+{
+    IslandScene *s = &p->scene;
+    if (s->display_cpu == cpu && s->display_ram == ram)
+        return;
+    /* New sensors appear at their first real reading, never a fabricated zero. */
+    p->gauge_cpu_from = s->display_cpu < 0 || cpu < 0 ? cpu :
+        (s->display_gauges_animated ? s->display_cpu_gauge : s->display_cpu);
+    p->gauge_ram_from = s->display_ram < 0 || ram < 0 ? ram :
+        (s->display_gauges_animated ? s->display_ram_gauge : s->display_ram);
+    s->display_cpu = cpu;
+    s->display_ram = ram;
+    s->display_gauges_animated = !p->expanded && p->motion != MOTION_OFF &&
+        (p->gauge_cpu_from != cpu || p->gauge_ram_from != ram);
+    p->gauge_started = 0;
+    if (s->display_gauges_animated) {
+        p->gauge_started = g_get_monotonic_time();
+        sample_gauges(p, p->gauge_started);
+        ensure_tick(p);
+    }
+}
+
 static void update_display_metrics(Preview *p)
 {
     if (!p->display_metrics)
@@ -602,8 +644,7 @@ static void update_display_metrics(Preview *p)
         q->values[METRIC_GPU] >= 0 ? (int)lround(q->values[METRIC_GPU]) : -1;
     if (cpu != p->scene.display_cpu || ram != p->scene.display_ram ||
         temp != p->scene.display_temp || gpu != p->scene.display_gpu) {
-        p->scene.display_cpu = cpu;
-        p->scene.display_ram = ram;
+        set_gauge_targets(p, cpu, ram);
         p->scene.display_temp = temp;
         p->scene.display_gpu = gpu;
         queue_compact_draw(p);
@@ -834,8 +875,6 @@ static cairo_surface_t *application_icon(GtkWidget *widget, const char *entry, c
     }
     return app_image(widget, app ? g_app_info_get_icon(G_APP_INFO(app)) : NULL, theme_name);
 }
-
-static void ensure_tick(Preview *p);
 
 static void artwork_changed(gpointer data)
 {
@@ -1130,6 +1169,10 @@ static gboolean tick(GtkWidget *widget, GdkFrameClock *frame_clock, gpointer dat
     (void)widget;
     Preview *p = data;
     gboolean redraw = p->scene.demo_media;
+    if (p->gauge_started) {
+        sample_gauges(p, g_get_monotonic_time());
+        redraw = TRUE;
+    }
     if (p->zoom_started || p->spinning)
         redraw |= sample_cover_effects(p, g_get_monotonic_time());
     if (p->press_started) {
@@ -1217,7 +1260,7 @@ static gboolean tick(GtkWidget *widget, GdkFrameClock *frame_clock, gpointer dat
         if (p->notice_window && gtk_widget_get_visible(GTK_WIDGET(p->notice_window)))
             gtk_widget_queue_draw(gtk_window_get_child(p->notice_window));
     }
-    if (p->press_started || p->slider_started || p->animation_started ||
+    if (p->gauge_started || p->press_started || p->slider_started || p->animation_started ||
         p->page_started || p->month_started || p->cover_started ||
         p->scene.demo_media || p->spectrum_visible || p->zoom_started || p->spinning)
         return G_SOURCE_CONTINUE;
@@ -1318,6 +1361,10 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
     const gboolean metrics_visible = kind == ORBIT_DISPLAY_PERFORMANCE &&
         (p->expanded ? p->scene.page == PAGE_HOME && !p->scene.time_open && !p->scene.sources_open :
          !p->scene.system_notice && p->feedback == ISLAND_AUDIO_FEEDBACK_NONE);
+    if (!metrics_visible || p->expanded) {
+        p->gauge_started = 0;
+        p->scene.display_gauges_animated = FALSE;
+    }
     if (metrics_visible && !p->display_metrics) {
         p->scene.display_cpu = p->scene.display_ram = -1;
         p->scene.display_temp = p->scene.display_gpu = -1;
