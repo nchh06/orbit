@@ -121,13 +121,15 @@ bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
 
 ## Choose what Orbit shows when compact
 
-In the Rust build, hold **Shift** and scroll over compact Orbit (or over its expanded Home page) to cycle through Auto, Clock, Media, Timer, Notifications, and Performance. Orbit skips a choice if its source is not available: for example, Media needs a player and Timer needs an active timer. The Notifications card shows an unread count, not message text.
+In the **Rust build**, open **Home** and click a card in the bottom row. **Preview** shows what you picked while Home stays open. Move the pointer away to see the compact card. No keyboard shortcut is needed. Scrolling still controls volume where it did before.
 
-- **Auto** is the default. Orbit chooses the compact content as before.
-- **Manual** shows your choice for 15 seconds after the last selection.
-- **Pinned** keeps the choice until you unpin it. **Middle-click** pins the current choice or returns to Auto if it is already pinned. **Right-click** returns to Auto immediately. The pin is not saved when Orbit exits.
+- **Auto** lets Orbit choose what to show. This is the default.
+- Click **Clock**, **Media**, **Timer**, **Notifications** or **Performance** to show that card for 15 seconds from your last selection. Unavailable choices are dimmed. For example, Media needs a player and Timer needs an active timer.
+- Click **Pin** to keep the current card. **Unpin** or **Auto** restores automatic selection. Choosing another card starts a new 15-second selection. Pins are not saved when Orbit exits.
 
-If a pinned source disappears, Orbit temporarily uses Auto and restores the choice when the source returns. Allowed alerts such as a critical battery warning or timer completion can still appear. Ordinary app banners wait while a choice is active; notification history and Do Not Disturb keep their usual behavior. Performance samples only the enabled CPU and RAM gauges while the card is visible. Ordinary scrolling still adjusts volume wherever it did before, and hover still expands Orbit.
+The compact bar changes width to fit the card. **Performance** shows available CPU usage, RAM usage and CPU temperature while the card or its preview is visible. If you enabled `--gpu-probe` and opened Quick Tools, Orbit can also show its last GPU reading for up to one minute. The card never queries the GPU itself.
+
+**Notifications** shows only the unread count. If a pinned source disappears, Orbit uses Auto until it returns. Critical battery warnings and timer alerts can still appear. Ordinary app banners are hidden while a choice is active; notification history and Do Not Disturb keep their usual behavior.
 
 ## Save your settings
 

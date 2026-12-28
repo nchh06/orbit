@@ -24,6 +24,7 @@ typedef struct {
     cairo_surface_t *frame; /* Optional borrowed Cairo image surface. */
     const char *history[3], *favorite[3], *status; /* Borrowed UTF-8. */
     double values[METRIC_COUNT];
+    gint64 gpu_sample_us;
     cairo_surface_t *icons[3];
     double previous[METRIC_COUNT], progress;
     gboolean animating, camera_zoom;

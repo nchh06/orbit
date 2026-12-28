@@ -70,6 +70,7 @@ static gboolean refresh(gpointer data)
     double before[METRIC_COUNT];
     memcpy(before, q->values, sizeof before);
     island_controls_read(t->controls, q->state, q->values);
+    q->gpu_sample_us = q->values[METRIC_GPU] >= 0 ? g_get_monotonic_time() : 0;
     if (!q->camera_on && memcmp(before, q->values, sizeof before)) {
         memcpy(q->previous, before, sizeof before);
         transition(t, FALSE);
