@@ -27,7 +27,9 @@ typedef struct {
 #ifdef ORBIT_RUST_ENTRY
 /* Zero-initialize state. Times are monotonic; available uses (1u << kind).
  * AUTO is always available and delegates the display choice to the caller. */
-void orbit_display_cycle(OrbitDisplay *state, guint32 available, int direction, gint64 now_us);
+/* AUTO resets; an available explicit choice starts Manual for 15 seconds.
+ * Invalid or unavailable choices leave state unchanged. */
+void orbit_display_select(OrbitDisplay *state, guint32 available, int kind, gint64 now_us);
 void orbit_display_pin(OrbitDisplay *state, guint32 available, int automatic, gint64 now_us);
 void orbit_display_reset(OrbitDisplay *state);
 int orbit_display_effective(const OrbitDisplay *state, guint32 available, gint64 now_us);

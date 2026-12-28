@@ -349,12 +349,12 @@ static gboolean compact_playing(const IslandScene *scene, IslandMediaSnapshot me
 static guint32 display_metric_mask(const Preview *p)
 {
     return p->scene.quick ? p->scene.quick->metrics &
-        (METRIC_BIT(METRIC_CPU) | METRIC_BIT(METRIC_RAM)) : 0;
+        (METRIC_BIT(METRIC_CPU) | METRIC_BIT(METRIC_RAM) | METRIC_BIT(METRIC_CPU_TEMP)) : 0;
 }
 
 static guint32 display_available(const Preview *p, IslandMediaSnapshot media)
 {
-    guint32 available = 1u << ORBIT_DISPLAY_CLOCK;
+    guint32 available = (1u << ORBIT_DISPLAY_AUTO) | (1u << ORBIT_DISPLAY_CLOCK);
     if (p->scene.demo_media || media.has_player)
         available |= 1u << ORBIT_DISPLAY_MEDIA;
     if (p->scene.time_tools && !p->no_timer_progress) {
@@ -418,8 +418,22 @@ static int viewport_height(const IslandScene *s)
 
 static Geometry compact_geometry(const Preview *p, gboolean playing, double growth)
 {
-    const double width = (playing ? 248 : 192) + growth;
-    const double height = (playing ? MUSIC_HEIGHT : CLOCK_HEIGHT) + growth / 3;
+    double width = playing ? 248 : 192, height = playing ? MUSIC_HEIGHT : CLOCK_HEIGHT;
+    const IslandScene *s = &p->scene;
+    switch (s->display_kind) {
+    case ORBIT_DISPLAY_CLOCK: width = 220; break;
+    case ORBIT_DISPLAY_MEDIA: width = 280; break;
+    case ORBIT_DISPLAY_TIMER: width = 210; height = 38; break;
+    case ORBIT_DISPLAY_NOTIFICATIONS: width = 190; break;
+    case ORBIT_DISPLAY_PERFORMANCE:
+        /* Size by occupied slots, never by the number of digits in a reading. */
+        width = s->display_cpu >= 0 && s->display_ram >= 0 &&
+                s->display_temp >= 0 && s->display_gpu >= 0 ? 400 : 320;
+        height = 40;
+        break;
+    }
+    width += growth;
+    height += growth / 3;
     return (Geometry){ width, height, height / 2 * p->corner_radius / DEFAULT_CORNER_RADIUS, 0 };
 }
 
@@ -428,7 +442,8 @@ static Geometry target_geometry(const Preview *p, IslandMediaSnapshot media)
     const double rounding = (double)p->corner_radius / DEFAULT_CORNER_RADIUS;
     if (p->expanded) {
         if (p->scene.page == PAGE_HOME)
-            return (Geometry){ p->scene.no_calendar ? 440 : NOTCH_WIDTH, 208, p->corner_radius, 1 };
+            return (Geometry){ p->scene.no_calendar ? 440 : NOTCH_WIDTH,
+                               p->scene.display_available ? VIEW_HEIGHT : 208, p->corner_radius, 1 };
         int height = p->scene.page == PAGE_CALENDAR ? ISLAND_CALENDAR_HEIGHT : VIEW_HEIGHT;
         if (p->scene.page == PAGE_QUICK && p->scene.quick && p->scene.quick->camera_on)
             height = p->scene.quick->camera_large ? ISLAND_CALENDAR_HEIGHT : VIEW_HEIGHT;
@@ -540,7 +555,10 @@ static void update_timers(Preview *p, gint64 now)
         submit_notice(p, EVENT_TIMER, finished ? "Hết giờ" : phase.on_break ? "Đến giờ nghỉ" : "Giờ tập trung",
                       finished ? 1 : 3, -1);
     }
-    if (!p->scene.time_open && (p->expanded || p->no_timer_progress))
+    const gboolean preview = p->scene.display_available && p->scene.page == PAGE_HOME &&
+        !p->scene.sources_open && (p->scene.display_kind == ORBIT_DISPLAY_TIMER ||
+                                  p->scene.display_kind == ORBIT_DISPLAY_AUTO);
+    if (!p->scene.time_open && ((p->expanded && !preview) || p->no_timer_progress))
         return;
     for (int i = 0; i < 3; i++) {
         if (completed || island_timer_snapshot(&p->timer, i, now).running) {
@@ -576,9 +594,18 @@ static void update_display_metrics(Preview *p)
     island_controls_read(p->display_metrics, state, values);
     const int cpu = values[METRIC_CPU] < 0 ? -1 : (int)lround(values[METRIC_CPU]);
     const int ram = values[METRIC_RAM] < 0 ? -1 : (int)lround(values[METRIC_RAM]);
-    if (cpu != p->scene.display_cpu || ram != p->scene.display_ram) {
+    const int temp = values[METRIC_CPU_TEMP] < 0 ? -1 : (int)lround(values[METRIC_CPU_TEMP]);
+    /* Never probe a GPU from the card. Only show a recent Quick Tools sample. */
+    const IslandQuick *q = p->scene.quick;
+    const int gpu = q && q->gpu_probe && (q->metrics & METRIC_BIT(METRIC_GPU)) &&
+        q->gpu_sample_us && g_get_monotonic_time() - q->gpu_sample_us < 60 * G_USEC_PER_SEC &&
+        q->values[METRIC_GPU] >= 0 ? (int)lround(q->values[METRIC_GPU]) : -1;
+    if (cpu != p->scene.display_cpu || ram != p->scene.display_ram ||
+        temp != p->scene.display_temp || gpu != p->scene.display_gpu) {
         p->scene.display_cpu = cpu;
         p->scene.display_ram = ram;
+        p->scene.display_temp = temp;
+        p->scene.display_gpu = gpu;
         queue_compact_draw(p);
     }
 }
@@ -594,8 +621,8 @@ static gboolean update_clock(gpointer data)
     update_timers(p, g_get_monotonic_time());
 #ifdef ORBIT_RUST_ENTRY
     if (p->display.mode != ORBIT_DISPLAY_MODE_AUTO) {
-        retarget_geometry(p, media_snapshot(p), 180000);
         update_display_metrics(p);
+        retarget_geometry(p, media_snapshot(p), 180000);
     }
 #endif
     GDateTime *now = g_date_time_new_now_local();
@@ -845,6 +872,7 @@ static void update_cover(Preview *p, const char *uri)
 
 static void set_expanded(Preview *p, gboolean expanded);
 static void open_compact(Preview *p);
+static void open_from_hover(Preview *p);
 
 static gboolean pointer_inside(const Preview *p)
 {
@@ -877,7 +905,7 @@ static void check_pointer(Preview *p)
         p->waiting_for_pointer = FALSE;
         g_clear_handle_id(&p->close_id, g_source_remove);
         if (p->auto_closing && p->scene.expansion > 0)
-            open_compact(p);
+            open_from_hover(p);
     } else if (p->expanded && !p->waiting_for_pointer && !p->close_id) {
         p->close_id = g_timeout_add(p->close_delay_ms, close_later, p);
     }
@@ -1268,11 +1296,17 @@ static void clear_notice(Preview *p);
 static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
 {
     /* Focus/DND determine which content can be shown without changing pin intent. */
+    const guint32 available = display_available(p, media);
     const int kind = p->focus == ISLAND_FOCUS_NORMAL ?
-        orbit_display_effective(&p->display, display_available(p, media), g_get_monotonic_time()) :
+        orbit_display_effective(&p->display, available, g_get_monotonic_time()) :
         ORBIT_DISPLAY_AUTO;
     const int mode = kind == ORBIT_DISPLAY_AUTO ? ORBIT_DISPLAY_MODE_AUTO : p->display.mode;
-    const gboolean changed = p->scene.display_kind != kind || p->scene.display_mode != mode;
+    const gboolean changed = p->scene.display_kind != kind || p->scene.display_mode != mode ||
+        p->scene.display_available != available || p->scene.display_selected != p->display.selected ||
+        p->scene.display_intent_mode != p->display.mode;
+    p->scene.display_available = available;
+    p->scene.display_selected = p->display.selected;
+    p->scene.display_intent_mode = p->display.mode;
     p->scene.display_kind = kind;
     p->scene.display_mode = mode;
     if (kind != ORBIT_DISPLAY_AUTO && !p->expanded) {
@@ -1281,10 +1315,12 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
         if (p->scene.system_notice && p->notice_kind == EVENT_PLAYBACK)
             clear_notice(p);
     }
-    const gboolean metrics_visible = kind == ORBIT_DISPLAY_PERFORMANCE && !p->expanded &&
-        !p->scene.system_notice && p->feedback == ISLAND_AUDIO_FEEDBACK_NONE;
+    const gboolean metrics_visible = kind == ORBIT_DISPLAY_PERFORMANCE &&
+        (p->expanded ? p->scene.page == PAGE_HOME && !p->scene.time_open && !p->scene.sources_open :
+         !p->scene.system_notice && p->feedback == ISLAND_AUDIO_FEEDBACK_NONE);
     if (metrics_visible && !p->display_metrics) {
         p->scene.display_cpu = p->scene.display_ram = -1;
+        p->scene.display_temp = p->scene.display_gpu = -1;
         p->display_metrics = island_controls_new(0, display_metric_mask(p));
         update_display_metrics(p);
     } else if (!metrics_visible) {
@@ -2344,13 +2380,26 @@ static gboolean hover_content_ready(const Preview *p)
     return TRUE;
 }
 
+static void open_from_hover(Preview *p)
+{
+    /* Hover returns to the selector. A deliberate click still opens the
+     * corresponding tools or inbox. Never override a transient alert. */
+    if (p->display.mode != ORBIT_DISPLAY_MODE_AUTO && !p->banner_id &&
+        !p->scene.system_notice && p->feedback == ISLAND_AUDIO_FEEDBACK_NONE) {
+        p->scene.page = PAGE_HOME;
+        set_expanded(p, TRUE);
+    } else {
+        open_compact(p);
+    }
+}
+
 static gboolean open_on_hover(gpointer data)
 {
     Preview *p = data;
     p->hover_id = 0;
     p->preview_hover = FALSE;
     if (pointer_inside(p) && p->drag_kind == DRAG_NONE && hover_content_ready(p))
-        open_compact(p);
+        open_from_hover(p);
     else
         retarget_geometry(p, media_snapshot(p), 0);
     return G_SOURCE_REMOVE;
@@ -2374,7 +2423,6 @@ static void try_hover(Preview *p, gboolean preview)
 }
 
 static gboolean activate_canvas(Preview *p, GtkEventController *controller);
-static void cancel_hover(Preview *p);
 
 static void pointer_enter(GtkEventControllerMotion *controller, double x, double y,
                           Preview *p)
@@ -2382,12 +2430,6 @@ static void pointer_enter(GtkEventControllerMotion *controller, double x, double
     if (controller && !activate_canvas(p, GTK_EVENT_CONTROLLER(controller)))
         return;
     pointer_move(controller, x / zoom(p), y / zoom(p), p);
-#ifdef ORBIT_RUST_ENTRY
-    if (controller && !p->expanded &&
-        (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)) &
-         gtk_accelerator_get_default_mod_mask()) == GDK_SHIFT_MASK)
-        cancel_hover(p);
-#endif
 }
 
 static void cancel_hover(Preview *p)
@@ -2436,30 +2478,26 @@ static gboolean display_manual_ended(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-/* The modified gestures also work on expanded Home so quick hover opening
- * doesn't take away the user's chance to change the compact preference. */
-static gboolean change_display(Preview *p, int direction, guint button)
+static gboolean change_display(Preview *p, int choice)
 {
-    if (p->smoke || p->focus != ISLAND_FOCUS_NORMAL || p->scene.page != PAGE_HOME ||
+    if (!p->expanded || p->smoke || p->focus != ISLAND_FOCUS_NORMAL || p->scene.page != PAGE_HOME ||
         !page_input_ready(p) || output_busy(p) || p->scene.time_open || p->scene.sources_open)
         return FALSE;
-    cancel_hover(p);
     const gint64 now = g_get_monotonic_time();
     const IslandMediaSnapshot media = media_snapshot(p);
     const guint32 available = display_available(p, media);
-    if (direction) {
-        orbit_display_cycle(&p->display, available, direction, now);
-    } else if (button == GDK_BUTTON_MIDDLE) {
+    if (choice == DISPLAY_PIN) {
         int automatic = ORBIT_DISPLAY_CLOCK;
-        if (p->banner_id && (available & (1u << ORBIT_DISPLAY_NOTIFICATIONS)))
-            automatic = ORBIT_DISPLAY_NOTIFICATIONS;
-        else if (available & (1u << ORBIT_DISPLAY_TIMER))
+        if (available & (1u << ORBIT_DISPLAY_TIMER))
             automatic = ORBIT_DISPLAY_TIMER;
         else if (p->scene.demo_media || (media.has_player && media.playing))
             automatic = ORBIT_DISPLAY_MEDIA;
         orbit_display_pin(&p->display, available, automatic, now);
     } else {
-        orbit_display_reset(&p->display);
+        if (choice < ORBIT_DISPLAY_AUTO || choice > ORBIT_DISPLAY_PERFORMANCE ||
+            !(available & (1u << choice)))
+            return FALSE;
+        orbit_display_select(&p->display, available, choice, now);
     }
     g_clear_handle_id(&p->display_deadline_id, g_source_remove);
     if (p->display.mode == ORBIT_DISPLAY_MODE_MANUAL) {
@@ -2473,39 +2511,13 @@ static gboolean change_display(Preview *p, int direction, guint button)
     return TRUE;
 }
 
-static void display_button(GtkGestureClick *gesture, int count, double x, double y, Preview *p)
-{
-    const guint button = gtk_gesture_single_get_current_button(GTK_GESTURE_SINGLE(gesture));
-    if (count != 1 || (button != GDK_BUTTON_MIDDLE && button != GDK_BUTTON_SECONDARY) ||
-        !activate_canvas(p, GTK_EVENT_CONTROLLER(gesture)) ||
-        !island_view_contains(&p->scene, x / zoom(p), y / zoom(p)))
-        return;
-    if (change_display(p, 0, button))
-        gtk_gesture_set_state(GTK_GESTURE(gesture), GTK_EVENT_SEQUENCE_CLAIMED);
-}
-
-static gboolean display_scroll(Preview *p, double dx, double dy)
-{
-    /* GTK can translate Shift+wheel to horizontal motion. A zero delta
-     * should neither change the display nor adjust volume. */
-    const double delta = dy != 0.0 ? dy : dx;
-    return isfinite(delta) && delta != 0 && p->pointer_present && pointer_inside(p) &&
-        change_display(p, delta > 0 ? 1 : -1, 0);
-}
 #endif
 
 static gboolean scroll_volume(GtkEventControllerScroll *controller, double dx,
                               double dy, Preview *p)
 {
-#ifdef ORBIT_RUST_ENTRY
-    if (controller &&
-        (gtk_event_controller_get_current_event_state(GTK_EVENT_CONTROLLER(controller)) &
-         gtk_accelerator_get_default_mod_mask()) == GDK_SHIFT_MASK && p->scene.page == PAGE_HOME)
-        return display_scroll(p, dx, dy); /* Never fall through to volume. */
-#else
     (void)controller;
     (void)dx;
-#endif
     if (p->banner_id || p->swiping || !p->pointer_present || !page_input_ready(p) ||
         p->drag_kind != DRAG_NONE ||
         !isfinite(dy) || dy == 0)
@@ -3334,6 +3346,13 @@ static void dispatch_press(double x, double y, Preview *p)
         return;
     /* Header spacing and visibility depend on the current audio devices. */
     const IslandScene scene = scene_now(p);
+#ifdef ORBIT_RUST_ENTRY
+    const int choice = island_view_display_hit(&scene, x, y);
+    if (choice >= 0) {
+        change_display(p, choice);
+        return;
+    }
+#endif
     if (p->expanded && island_view_quick_hit(&scene, x, y)) {
         show_page(p, PAGE_QUICK);
         return;
@@ -3689,18 +3708,7 @@ static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonit
     g_signal_connect(motion, "leave", G_CALLBACK(pointer_leave), p);
     gtk_widget_add_controller(area, motion);
     GtkEventController *scroll = gtk_event_controller_scroll_new(
-#ifdef ORBIT_RUST_ENTRY
-        GTK_EVENT_CONTROLLER_SCROLL_BOTH_AXES | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
-    const guint display_buttons[] = {GDK_BUTTON_MIDDLE, GDK_BUTTON_SECONDARY};
-    for (guint i = 0; i < G_N_ELEMENTS(display_buttons); ++i) {
-        GtkGesture *display_click = gtk_gesture_click_new();
-        gtk_gesture_single_set_button(GTK_GESTURE_SINGLE(display_click), display_buttons[i]);
-        g_signal_connect(display_click, "pressed", G_CALLBACK(display_button), p);
-        gtk_widget_add_controller(area, GTK_EVENT_CONTROLLER(display_click));
-    }
-#else
         GTK_EVENT_CONTROLLER_SCROLL_VERTICAL | GTK_EVENT_CONTROLLER_SCROLL_DISCRETE);
-#endif
     g_signal_connect(scroll, "scroll-begin", G_CALLBACK(scroll_begin), p);
     g_signal_connect(scroll, "scroll", G_CALLBACK(scroll_volume), p);
     gtk_widget_add_controller(area, scroll);

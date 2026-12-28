@@ -321,6 +321,37 @@ static void test_reload_validation(void)
 }
 
 #ifdef ORBIT_RUST_ENTRY
+/* Locate controls through the same hit regions as the Home renderer. */
+static void select_card(Preview *p, int choice)
+{
+    if (!p->expanded)
+        set_expanded(p, TRUE);
+    apply_geometry(p, p->target);
+    const IslandScene scene = scene_now(p);
+    for (int y = 208; y < scene.height; y += 4) {
+        for (int x = 0; x < scene.width; x += 4) {
+            if (island_view_display_hit(&scene, scene.x + x, scene.y + y) == choice) {
+                dispatch_press(scene.x + x, scene.y + y, p);
+                g_assert_true(p->expanded);
+                g_assert_cmpint(p->scene.page, ==, PAGE_HOME);
+                if (choice != DISPLAY_PIN)
+                    g_assert_cmpint(p->scene.display_selected, ==, choice);
+                return;
+            }
+        }
+    }
+    g_error("Missing Home display choice %d", choice);
+}
+
+static void leave_home(Preview *p)
+{
+    pointer_leave(NULL, p);
+    fire_timer(&p->close_id);
+    g_assert_false(p->expanded);
+    apply_geometry(p, p->target);
+    enter(p);
+}
+
 static void test_smart_display(void)
 {
     Preview p;
@@ -337,25 +368,28 @@ static void test_smart_display(void)
     retarget_geometry(&p, playing, 0);
     g_assert_cmpfloat(p.target.width, ==, 248);
 
-    /* Right now only clock/media/notifications are available. The same
-     * adapter operation used by Shift+wheel must not change the volume. */
-    g_assert_false(display_scroll(&p, 0, 0));
-    g_assert_true(display_scroll(&p, 1, 0)); /* GTK may put Shift+wheel on the horizontal axis. */
+    select_card(&p, ORBIT_DISPLAY_CLOCK);
+    g_assert_false(change_display(&p, ORBIT_DISPLAY_TIMER));
+    g_assert_cmpfloat(p.target.height, ==, 256);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_CLOCK);
     g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_MANUAL);
     g_assert_cmpuint(p.audio->writes, ==, 0);
-    g_assert_cmpfloat(p.target.width, ==, 192);
+    leave_home(&p);
+    cancel_hover(&p);
+    g_assert_cmpfloat(p.target.width, ==, 220);
     fire_timer(&p.display_deadline_id);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
     g_assert_cmpfloat(p.target.width, ==, 248);
 
-    g_assert_true(change_display(&p, 1, 0));
-    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    select_card(&p, ORBIT_DISPLAY_CLOCK);
+    select_card(&p, DISPLAY_PIN);
+    leave_home(&p);
+    cancel_hover(&p);
     g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_PINNED);
     g_assert_cmpuint(p.display_deadline_id, ==, 0);
     retarget_geometry(&p, (IslandMediaSnapshot){.has_player = TRUE, .playing = TRUE, .title = "Second"}, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_CLOCK);
-    g_assert_cmpfloat(p.target.width, ==, 192);
+    g_assert_cmpfloat(p.target.width, ==, 220);
 
     g_assert_true(scroll_volume(NULL, 0, -1, &p));
     g_assert_cmpuint(p.audio->writes, ==, 1);
@@ -374,22 +408,34 @@ static void test_smart_display(void)
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_CLOCK);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
 
-    g_assert_true(change_display(&p, 0, GDK_BUTTON_SECONDARY));
-    g_assert_true(change_display(&p, 1, 0));
-    g_assert_true(change_display(&p, 1, 0));
+    select_card(&p, DISPLAY_PIN);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_AUTO);
+    select_card(&p, ORBIT_DISPLAY_MEDIA);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_MEDIA);
-    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    select_card(&p, DISPLAY_PIN);
+    leave_home(&p);
+    cancel_hover(&p);
     p.scene.demo_media = FALSE;
     retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
     retarget_geometry(&p, (IslandMediaSnapshot){.has_player = TRUE}, 0); /* Paused player returns. */
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_MEDIA);
-    g_assert_cmpfloat(p.target.width, ==, 248);
+    g_assert_cmpfloat(p.target.width, ==, 280);
 
     p.scene.demo_media = TRUE;
-    g_assert_true(change_display(&p, 1, 0));
+    p.timer.modes[0].active = TRUE;
+    select_card(&p, ORBIT_DISPLAY_TIMER);
+    leave_home(&p);
+    cancel_hover(&p);
+    g_assert_cmpfloat(p.target.width, ==, 210);
+    g_assert_cmpfloat(p.target.height, ==, 38);
+    p.timer.modes[0].active = FALSE;
+    select_card(&p, ORBIT_DISPLAY_NOTIFICATIONS);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_NOTIFICATIONS);
-    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    select_card(&p, DISPLAY_PIN);
+    leave_home(&p);
+    cancel_hover(&p);
+    g_assert_cmpfloat(p.target.width, ==, 190);
     p.tools.view.state[3] = 1;
     retarget_geometry(&p, playing, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
@@ -397,26 +443,56 @@ static void test_smart_display(void)
     retarget_geometry(&p, playing, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_NOTIFICATIONS);
     p.focus = ISLAND_FOCUS_GAME;
-    g_assert_false(change_display(&p, 1, 0));
+    g_assert_false(change_display(&p, ORBIT_DISPLAY_CLOCK));
     retarget_geometry(&p, playing, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
     p.focus = ISLAND_FOCUS_NORMAL;
     retarget_geometry(&p, playing, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_NOTIFICATIONS);
 
-    p.tools.view.metrics = METRIC_BIT(METRIC_RAM);
+    p.tools.view.metrics = METRICS_ALL;
+    p.tools.view.gpu_probe = TRUE;
+    p.tools.view.values[METRIC_GPU] = 42;
+    p.tools.view.gpu_sample_us = g_get_monotonic_time();
     p.scene.quick = &p.tools.view;
-    g_assert_true(change_display(&p, 1, 0));
+    g_assert_cmpuint(display_metric_mask(&p) & METRICS_GPU, ==, 0);
+    select_card(&p, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_nonnull(p.display_metrics);
-    g_assert_true(change_display(&p, 0, GDK_BUTTON_SECONDARY));
+    g_assert_cmpint(p.scene.display_gpu, ==, 42);
+    /* This fixture is provided by the isolated Wayland wrapper. */
+    const gint64 limit = g_get_monotonic_time() + 2 * G_USEC_PER_SEC;
+    while (p.scene.display_ram < 0 && g_get_monotonic_time() < limit) {
+        g_main_context_iteration(NULL, FALSE);
+        update_display_metrics(&p);
+        g_usleep(1000);
+    }
+    g_assert_cmpint(p.scene.display_ram, ==, 64);
+    g_assert_cmpint(p.scene.display_temp, ==, 53);
+    p.scene.display_cpu = 10;
+    leave_home(&p);
+    g_assert_cmpfloat(p.scene.width, ==, 400);
+    g_assert_cmpfloat(p.scene.height, ==, 40);
+    p.scene.display_cpu = 100;
+    IslandScene satellite = scene_now(&p);
+    compact_scene(&p, &satellite);
+    g_assert_cmpfloat(satellite.width, ==, 400);
+    g_assert_cmpfloat(satellite.x + satellite.width / 2, ==, viewport_width(&satellite) / 2.);
+    p.tools.view.gpu_sample_us -= 61 * G_USEC_PER_SEC;
+    update_display_metrics(&p);
+    g_assert_cmpint(p.scene.display_gpu, ==, -1);
+    g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).width, ==, 320);
+    fire_timer(&p.hover_id);
+    g_assert_true(p.expanded);
+    g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+    select_card(&p, ORBIT_DISPLAY_AUTO);
     g_assert_null(p.display_metrics);
     g_assert_cmpuint(p.display_deadline_id, ==, 0);
 
     p.expanded = TRUE;
     p.scene.page = PAGE_SHELF;
     p.panel.drop_active = TRUE;
-    g_assert_false(change_display(&p, 1, 0));
+    g_assert_false(change_display(&p, ORBIT_DISPLAY_CLOCK));
     g_assert_true(p.panel.drop_active);
     g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_AUTO);

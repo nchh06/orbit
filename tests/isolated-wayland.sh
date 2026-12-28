@@ -90,6 +90,13 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
         exec bash /tests/control.sh
     elif [[ $1 == smart-display ]]; then
         unset ISLAND_TEST_SOAK
+        # Only use synthetic metrics, including for the live Home preview.
+        export ISLAND_CONTROLS_PROC_ROOT=/tmp/metrics/proc ISLAND_CONTROLS_SYS_ROOT=/tmp/metrics/sys
+        zone=$ISLAND_CONTROLS_SYS_ROOT/class/thermal/thermal_zone0
+        mkdir -p "$ISLAND_CONTROLS_PROC_ROOT" "$zone"
+        printf "MemTotal: 1000 kB\nMemAvailable: 360 kB\n" >"$ISLAND_CONTROLS_PROC_ROOT/meminfo"
+        echo x86_pkg_temp >"$zone/type"
+        echo 53000 >"$zone/temp"
         exec env G_DEBUG=fatal-warnings /test-bin/test-smart-display -p /interaction/smart-display
     elif [[ $1 == ui ]]; then
         G_DEBUG=fatal-warnings /build/test-interaction -p /interaction/soak | tee /tmp/ui.log
