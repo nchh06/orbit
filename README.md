@@ -105,6 +105,16 @@ For a Hyprland shortcut, replace `/absolute/path/to/orbit` with the full path to
 bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
 ```
 
+## Choose what Orbit shows when compact
+
+In the Rust build, hold **Shift** and scroll over compact Orbit (or over its expanded Home page) to cycle through Auto, Clock, Media, Timer, Notifications, and Performance. Orbit skips a choice if its source is not available: for example, Media needs a player and Timer needs an active timer. The Notifications card shows an unread count, not message text.
+
+- **Auto** is the default. Orbit chooses the compact content as before.
+- **Manual** shows your choice for 15 seconds after the last selection.
+- **Pinned** keeps the choice until you unpin it. **Middle-click** pins the current choice or returns to Auto if it is already pinned. **Right-click** returns to Auto immediately. The pin is not saved when Orbit exits.
+
+If a pinned source disappears, Orbit temporarily uses Auto and restores the choice when the source returns. Allowed alerts such as a critical battery warning or timer completion can still appear. Ordinary app banners wait while a choice is active; notification history and Do Not Disturb keep their usual behavior. Performance samples only the enabled CPU and RAM gauges while the card is visible. Ordinary scrolling still adjusts volume wherever it did before, and hover still expands Orbit.
+
 ## Save your settings
 
 **Requires the Rust build from source.** The v0.1.2 download and the C-only build do not read TOML.
@@ -166,6 +176,7 @@ To compare the two builds, install the `rustfmt` and `clippy` components and run
 
 ```sh
 make -j4 all test-binaries rust
+make build/test-smart-display
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
@@ -173,6 +184,7 @@ bash tests/config.sh build/rust/orbit
 bash tests/compare-cli.sh build/orbit build/rust/orbit
 bash tests/isolated-wayland.sh control
 bash tests/isolated-wayland.sh control rust
+bash tests/isolated-wayland.sh smart-display
 bash tests/isolated-wayland.sh regression rust
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native rust
 ```
