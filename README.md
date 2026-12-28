@@ -109,6 +109,8 @@ bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
 
 In the Rust build, hold **Shift** and scroll over compact Orbit (or over its expanded Home page) to cycle through Auto, Clock, Media, Timer, Notifications, and Performance. Orbit skips a choice if its source is not available: for example, Media needs a player and Timer needs an active timer. The Notifications card shows an unread count, not message text.
 
+If Home has already opened, keep the pointer near the top center and scroll with **Shift** held. Home closes to show your choice. Keep scrolling there to try other cards. Move away and back to open Home again.
+
 - **Auto** is the default. Orbit chooses the compact content as before.
 - **Manual** shows your choice for 15 seconds after the last selection.
 - **Pinned** keeps the choice until you unpin it. **Middle-click** pins the current choice or returns to Auto if it is already pinned. **Right-click** returns to Auto immediately. The pin is not saved when Orbit exits.
