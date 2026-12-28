@@ -31,6 +31,24 @@ static unsigned changes(cairo_surface_t *before, cairo_surface_t *after,
     return pixels;
 }
 
+static void check_banner_name_sizes(void)
+{
+    double previous = 13;
+    unsigned sizes = 1;
+    for (int i = 0; i <= 4096; ++i) {
+        const double details = i / 4096.0;
+        const double size = island_banner_name_size(details);
+        g_assert_cmpfloat(size, <=, previous);
+        g_assert_cmpfloat(fabs(size - (13 - 2 * details)), <=, 0.125);
+        if (size != previous)
+            sizes++;
+        previous = size;
+    }
+    g_assert_cmpfloat(island_banner_name_size(0), ==, 13);
+    g_assert_cmpfloat(island_banner_name_size(1), ==, 11);
+    g_assert_cmpuint(sizes, ==, 9);
+}
+
 static void check_compact(void)
 {
     for (int mode = 0; mode < 3; ++mode) {
@@ -169,6 +187,7 @@ static void check_clock_tint(void)
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
+    g_test_add_func("/font/banner-name-sizes", check_banner_name_sizes);
     g_test_add_func("/font/compact", check_compact);
     g_test_add_func("/font/panel-and-expanded", check_panel_and_expanded);
     g_test_add_func("/font/weight-and-scale", check_weight_and_scale);

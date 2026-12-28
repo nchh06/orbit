@@ -1094,7 +1094,7 @@ static void draw_app_banner(PangoLayout *layout, cairo_t *cr, const IslandScene 
     const double span = w - pad - x - (close ? 32 : s->app_action ? 24 : 0);
     app_banner_icon(cr, s->app_icon, fmin(pad, (w - size) / 2), cy, size, accent);
     text(layout, cr, s->app_name, x, cy - (has_title && has_body ? 19 : 10) * details,
-         span, between(13, 11, details), PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, accent, 1);
+         span, island_banner_name_size(details), PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, accent, 1);
     if (has_title)
         text(layout, cr, s->app_title, x, cy + (has_body ? -1 : 8) + 4 * (1 - title),
              span, 16, PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, title);

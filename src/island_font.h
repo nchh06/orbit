@@ -1,6 +1,7 @@
 #ifndef ISLAND_FONT_H
 #define ISLAND_FONT_H
 
+#include <math.h>
 #include <pango/pangocairo.h>
 
 #define ISLAND_LABEL_FAMILY "Cantarell, Noto Sans, sans-serif"
@@ -14,6 +15,13 @@ typedef struct {
 /* The scene attaches borrowed options for the duration of a draw. The panel
  * uses the same key and can also render on its own with the original defaults. */
 extern const cairo_user_data_key_t island_font_key;
+
+/* Bound Pango's cached sizes to nine per font scale during banner animation.
+ * Only the app name steps by quarter pixels; position and opacity stay smooth. */
+static inline double island_banner_name_size(double details)
+{
+    return 13.0 - round(details * 8.0) / 4.0;
+}
 
 static inline gboolean island_font_apply(PangoLayout *layout, cairo_t *cr,
                                          const char *fallback_family, gboolean clock,
