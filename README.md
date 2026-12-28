@@ -91,12 +91,13 @@ Both source builds support commands. The 0.1.2 download does not. Start Orbit no
 ./build/rust/orbit expand    # Open Orbit, or leave it open
 ./build/rust/orbit collapse  # Return to the compact view
 ./build/rust/orbit status    # Print expanded or collapsed
+./build/rust/orbit reload    # Apply supported TOML changes without restarting
 ./build/rust/orbit quit      # Stop Orbit, including its optional supervisor
 ```
 
 `status` reports the target state even while Orbit is animating. If you expand Orbit with the pointer outside it, the overlay stays open until you move the pointer in and out or collapse it yourself. Fullscreen and game policies still apply. Finish any drag, gesture or camera session before changing state or quitting. Quitting clears running timers and unsaved shelf entries.
 
-Commands use the session D-Bus and target only standalone Orbit on the current Wayland display. They do not launch a second overlay or read the settings file. A successful command returns 0. If Orbit is unavailable or refuses a command, it returns 1. Invalid commands or extra arguments return 2. Run commands separately from startup options.
+Commands use the session D-Bus and target only standalone Orbit on the current Wayland display. They do not launch a second overlay. Only `reload` asks the running instance to read its settings file. A successful command returns 0. If Orbit is unavailable or refuses a command, it returns 1. Invalid commands or extra arguments return 2. Run commands separately from startup options.
 
 For a Hyprland shortcut, replace `/absolute/path/to/orbit` with the full path to your executable and choose an unused key combination:
 
@@ -130,7 +131,13 @@ Use the option names in `--help` without the leading `--`, replacing hyphens wit
 
 Command-line options override the file for one launch. For example, `./build/rust/orbit --motion smooth --media-alerts` changes the animation and turns playback messages back on without editing the file. Both `--webcam` and `--no-webcam` are supported. If you run Orbit through a service, check its launch arguments when a setting appears to have no effect.
 
-Notifications remain off by default. To enable Native notifications, set `app_notifications = true` and `notification_backend = "native"`. Set `allow_noctalia_handoff = true` only if you want Orbit to take over from Noctalia on every launch. Remove that permission before disabling notifications or switching to Mirror. Changes take effect on the next launch.
+Notifications remain off by default. To enable Native notifications, set `app_notifications = true` and `notification_backend = "native"`. Set `allow_noctalia_handoff = true` only if you want Orbit to take over from Noctalia on every launch. Remove that permission before disabling notifications or switching to Mirror. Notification settings take effect on the next launch.
+
+### Reload settings without restarting
+
+Save `config.toml`, then run `orbit reload` (or `./build/rust/orbit reload` from the repository root). You can reload `background_color`, `accent_color`, `background_opacity`, `notch_border`, and `volume_step`. The running Rust instance reads the same config location it used at startup, and its original command-line overrides still win.
+
+If the file is invalid or a changed setting needs a restart, Orbit reports the error and applies **none** of the changes. To apply only the supported changes, undo the edits that require a restart and rerun `reload`. A successful reload leaves running timers, the in-memory Shelf, and notification history in place. Changing the notification backend, monitor layout, or motion mode still requires a restart. The C-only build can send commands to a running Rust instance but cannot read TOML itself.
 
 ## Isolated checks
 
