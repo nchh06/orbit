@@ -2767,7 +2767,8 @@ static double notch_transport_alpha(const IslandScene *s)
 static gboolean compact_mode_marked(const IslandScene *s)
 {
     return s->display_kind != ORBIT_DISPLAY_AUTO &&
-           (s->display_mode == ORBIT_DISPLAY_MODE_MANUAL ||
+           ((s->display_mode == ORBIT_DISPLAY_MODE_MANUAL &&
+             s->display_kind != ORBIT_DISPLAY_PERFORMANCE) ||
             s->display_mode == ORBIT_DISPLAY_MODE_PINNED);
 }
 
@@ -2875,19 +2876,21 @@ static void compact_notifications(PangoLayout *layout, cairo_t *cr, const Island
          PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xc3ccc6, alpha);
 }
 
+typedef enum { DISPLAY_CPU, DISPLAY_RAM, DISPLAY_TEMP, DISPLAY_GPU } DisplayMetricKind;
+
 typedef struct {
     const char *name;
     int value;
-    gboolean temperature, cached;
+    DisplayMetricKind kind;
 } DisplayMetric;
 
 static int display_metrics(const IslandScene *s, DisplayMetric *metrics)
 {
     const DisplayMetric candidates[] = {
-        {"CPU", s->display_cpu, FALSE, FALSE},
-        {"RAM", s->display_ram, FALSE, FALSE},
-        {notice_vi() ? "Nhiệt CPU" : "CPU temp", s->display_temp, TRUE, FALSE},
-        {"GPU", s->display_gpu, FALSE, TRUE},
+        {"CPU", s->display_cpu, DISPLAY_CPU},
+        {"RAM", s->display_ram, DISPLAY_RAM},
+        {notice_vi() ? "Nhiệt CPU" : "CPU temp", s->display_temp, DISPLAY_TEMP},
+        {"GPU", s->display_gpu, DISPLAY_GPU},
     };
     int count = 0;
     for (guint i = 0; i < G_N_ELEMENTS(candidates); ++i)
@@ -2898,57 +2901,154 @@ static int display_metrics(const IslandScene *s, DisplayMetric *metrics)
 
 static void display_metric_label(char *label, gsize size, DisplayMetric metric)
 {
-    if (metric.temperature)
+    if (metric.kind == DISPLAY_TEMP)
         g_snprintf(label, size, "%s %d°C", metric.name, metric.value);
     else
         g_snprintf(label, size, "%s %d%%", metric.name, MIN(metric.value, 100));
 }
 
-static void compact_metric(PangoLayout *layout, cairo_t *cr, DisplayMetric metric,
-                           double x, double cy, double width, unsigned accent, double alpha)
+static double performance_text_width(PangoLayout *layout, cairo_t *cr, const char *label,
+                                      double size, PangoWeight weight)
 {
-    char label[48];
-    display_metric_label(label, sizeof label, metric);
-    plain_layout(layout, cr, label, width, 11, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, NULL);
-    fit_display_text(layout, cr, width, 11, PANGO_WEIGHT_SEMIBOLD, NULL);
-    PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, NULL, &logical);
-    ink(cr, 0xf4f6f5, alpha);
-    show_text_at(layout, cr, x, cy - (metric.temperature ? 0 : 4) -
-                 logical.y - logical.height / 2.0, width, TRUE);
-    if (metric.temperature)
-        return; /* A temperature is a reading, not a utilization percentage. */
-    if (metric.cached) {
-        text(layout, cr, notice_vi() ? "Gần nhất" : "Last reading",
-             x, cy + 7, width, 9, PANGO_WEIGHT_MEDIUM,
-             PANGO_ALIGN_LEFT, 0xc3ccc6, alpha);
-        return;
+    int width;
+    plain_layout(layout, cr, label, 1, size, weight, PANGO_ALIGN_LEFT, NULL);
+    pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_NONE);
+    pango_layout_set_width(layout, -1);
+    pango_layout_get_pixel_size(layout, &width, NULL);
+    return width + 2;
+}
+
+static double performance_gauge(const IslandScene *s, DisplayMetric metric)
+{
+    const double tween = metric.kind == DISPLAY_CPU ? s->display_cpu_gauge : s->display_ram_gauge;
+    return CLAMP(s->display_gauges_animated && isfinite(tween) ? tween : metric.value, 0.0, 100.0);
+}
+
+static void performance_symbol(cairo_t *cr, DisplayMetricKind kind, double gauge,
+                               double x, double y, unsigned color, double alpha)
+{
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_set_line_width(cr, 1.4);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    if (kind == DISPLAY_CPU || kind == DISPLAY_RAM) {
+        ink(cr, color, .24 * alpha);
+        cairo_new_sub_path(cr);
+        cairo_arc(cr, 0, 0, 5.7, 0, 2 * G_PI);
+        cairo_stroke(cr);
+        if (gauge > 0) {
+            ink(cr, color, alpha);
+            cairo_arc(cr, 0, 0, 5.7, -G_PI / 2, -G_PI / 2 + 2 * G_PI * gauge / 100);
+            if (gauge >= 100)
+                cairo_close_path(cr);
+            cairo_stroke(cr);
+        }
+    } else if (kind == DISPLAY_TEMP) {
+        /* Outline thermometer; no implicit scale or percentage. */
+        ink(cr, color, alpha);
+        cairo_move_to(cr, -1.65, 1.25);
+        cairo_line_to(cr, -1.65, -4.1);
+        cairo_arc(cr, 0, -4.1, 1.65, G_PI, 2 * G_PI);
+        cairo_line_to(cr, 1.65, 1.25);
+        cairo_curve_to(cr, 4.3, 3.0, 2.7, 6.3, 0, 6.3);
+        cairo_curve_to(cr, -2.7, 6.3, -4.3, 3.0, -1.65, 1.25);
+        cairo_close_path(cr);
+        cairo_stroke(cr);
+        cairo_move_to(cr, 0, .1);
+        cairo_line_to(cr, 0, 3.65);
+        cairo_stroke(cr);
+        dot(cr, 0, 3.65, .95);
+    } else {
+        ink(cr, color, .88 * alpha);
+        rounded(cr, -4.4, -3.65, 8.8, 7.3, 1.7);
+        cairo_stroke(cr);
+        for (int row = -1; row <= 1; ++row) {
+            const double yy = row * 2.1;
+            cairo_move_to(cr, -5.8, yy);
+            cairo_line_to(cr, -4.4, yy);
+            cairo_move_to(cr, 4.4, yy);
+            cairo_line_to(cr, 5.8, yy);
+        }
+        cairo_stroke(cr);
     }
-    ink(cr, 0xffffff, .16 * alpha);
-    rounded(cr, x, cy + 5, width, 2, 1);
-    cairo_fill(cr);
-    if (metric.value > 0) {
-        ink(cr, accent, .87 * alpha);
-        rounded(cr, x, cy + 5, width * MIN(metric.value, 100) / 100, 2, 1);
-        cairo_fill(cr);
-    }
+    cairo_restore(cr);
 }
 
 static void compact_performance(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
-                                 double cy, unsigned accent, double alpha)
+                                 double cy, double alpha)
 {
+    static const unsigned colors[] = {0x97e4c4, 0xc8b7f3, 0xf3bc94, 0xa9d1fa};
+    const double icon_width = 13, value_left = icon_width + 5;
+    const double value_size = 12, tag_size = 9.5, cache_size = 8.5;
+    const double margin = 17, right = s->width - (compact_mode_marked(s) ? 43 : margin);
+    const double span = fmax(1, right - margin);
     DisplayMetric metrics[4];
     const int count = display_metrics(s, metrics);
-    const double span = s->width - (compact_mode_marked(s) ? 49 : 44);
     if (!count) {
-        text(layout, cr, notice_vi() ? "Chưa có số liệu" : "No metrics yet",
-             22, cy, span, 12, PANGO_WEIGHT_MEDIUM,
-             PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
+        text(layout, cr, notice_vi() ? "Chưa có số liệu" : "No metrics yet", margin, cy, span,
+             12, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
         return;
     }
-    const double width = fmax(1, (span - (count - 1) * 12) / count);
-    for (int i = 0; i < count; ++i)
-        compact_metric(layout, cr, metrics[i], 22 + i * (width + 12), cy, width, accent, alpha);
+
+    g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
+    pango_attr_list_insert(attrs, pango_attr_font_features_new("tnum"));
+    pango_layout_set_attributes(layout, attrs);
+    const double percent_width = performance_text_width(layout, cr, "100%", value_size, PANGO_WEIGHT_SEMIBOLD);
+    const char *cache = notice_vi() ? "Gần nhất" : "Last reading";
+    const double cache_width = performance_text_width(layout, cr, cache, cache_size, PANGO_WEIGHT_MEDIUM);
+    double widths[4], value_widths[4], value_ink[4], tag_widths[4], total = 0;
+    char values[4][24];
+    for (int i = 0; i < count; ++i) {
+        const DisplayMetric metric = metrics[i];
+        if (metric.kind == DISPLAY_TEMP)
+            g_snprintf(values[i], sizeof values[i], "%d°C", metric.value);
+        else
+            g_snprintf(values[i], sizeof values[i], "%d%%", MIN(metric.value, 100));
+        value_ink[i] = performance_text_width(layout, cr, values[i], value_size, PANGO_WEIGHT_SEMIBOLD);
+        value_widths[i] = metric.kind == DISPLAY_TEMP
+            ? fmax(performance_text_width(layout, cr, "100°C", value_size, PANGO_WEIGHT_SEMIBOLD),
+                   value_ink[i])
+            : percent_width;
+        tag_widths[i] = metric.kind == DISPLAY_TEMP ? 0 : 3 +
+            performance_text_width(layout, cr, metric.name, tag_size, PANGO_WEIGHT_MEDIUM);
+        double pair_width = value_widths[i] + tag_widths[i];
+        if (metric.kind == DISPLAY_GPU)
+            pair_width = fmax(pair_width, cache_width);
+        widths[i] = value_left + pair_width;
+        total += widths[i];
+    }
+
+    /* Center the measured row rather than stretching each metric into a
+     * column. Reserve tabular 100% width so the symbols do not jump. */
+    const double gap = count == 1 ? 0 : CLAMP((span - total) / (count - 1), 10.0, 21.0);
+    const double row = total + (count - 1) * gap;
+    const double scale = fmin(1, span / row);
+    cairo_save(cr);
+    cairo_translate(cr, margin + (span - row * scale) / 2, cy);
+    cairo_scale(cr, scale, scale);
+    pango_cairo_update_layout(cr, layout);
+    double x = 0;
+    for (int i = 0; i < count; ++i) {
+        const DisplayMetric metric = metrics[i];
+        const gboolean cached = metric.kind == DISPLAY_GPU;
+        const unsigned color = colors[metric.kind];
+        const double y = cached ? -4 : 0;
+        const double v = x + value_left;
+        performance_symbol(cr, metric.kind, performance_gauge(s, metric), x + icon_width / 2, 0, color, alpha);
+        text(layout, cr, values[i], v, y, value_widths[i], value_size, PANGO_WEIGHT_SEMIBOLD,
+             PANGO_ALIGN_LEFT, color, alpha);
+        if (tag_widths[i] > 0)
+            text(layout, cr, metric.name, v + value_ink[i] + 3, y + .5, tag_widths[i] - 3, tag_size,
+                 PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xc3ccc6, alpha);
+        if (cached)
+            text(layout, cr, cache, v, 7, widths[i] - value_left, cache_size,
+                 PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
+        x += widths[i] + gap;
+    }
+    cairo_restore(cr);
+    pango_cairo_update_layout(cr, layout);
+    pango_layout_set_attributes(layout, NULL);
 }
 
 static double notch_cover_travel(const IslandScene *s)
@@ -3309,7 +3409,7 @@ static const char *display_preview_text(char *value, gsize size, const IslandSce
             g_strlcpy(value, vi ? "Chưa có số liệu" : "No metrics yet", size);
         for (int i = 0; i < count; ++i) {
             char label[48];
-            if (metrics[i].cached)
+            if (metrics[i].kind == DISPLAY_GPU)
                 metrics[i].name = vi ? "GPU gần nhất" : "GPU last";
             display_metric_label(label, sizeof label, metrics[i]);
             if (i)
@@ -4109,14 +4209,15 @@ static void notch_content(PangoLayout *layout, cairo_t *cr, const IslandScene *s
         } else if (s->display_kind == ORBIT_DISPLAY_NOTIFICATIONS && compact > 0) {
             compact_notifications(layout, cr, s, cy, accent, compact);
         } else if (s->display_kind == ORBIT_DISPLAY_PERFORMANCE && compact > 0) {
-            compact_performance(layout, cr, s, cy, accent, compact);
+            compact_performance(layout, cr, s, cy, compact);
         } else if (selected_media && controls > 0) {
             compact_media_summary(layout, cr, s, cy, controls);
         } else if (compact * (1 - music) > 0) {
             notch_clock(layout, cr, s, date, compact * (1 - music));
         }
         if (!notice && compact_mode_marked(s))
-            compact_mode_mark(cr, s, s->width - (selected_media ? 53 : 14), cy,
+            compact_mode_mark(cr, s, s->width - (selected_media ? 53 :
+                              s->display_kind == ORBIT_DISPLAY_PERFORMANCE ? 22 : 14), cy,
                               accent, selected_media ? controls : compact);
         if (controls > 0) {
             if (!selected_media && s->demo_media)

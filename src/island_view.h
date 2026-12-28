@@ -84,6 +84,8 @@ typedef struct {
     guint display_available; /* (1u << kind), including Auto; zero hides the Home row. */
     int display_selected, display_intent_mode; /* Raw Orbit display selection and mode. */
     int display_cpu, display_ram, display_temp, display_gpu; /* Percentages, except temp in °C; < 0 unavailable. */
+    gboolean display_gauges_animated;
+    double display_cpu_gauge, display_ram_gauge; /* Interpolated percentages, not the numerical labels. */
     gboolean round_top; /* Floating when away from the top edge. */
     gboolean shadow, no_calendar, no_file_shelf;
     gboolean show_battery, on_ac;

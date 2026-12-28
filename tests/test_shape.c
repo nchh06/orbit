@@ -235,8 +235,6 @@ static void check_display_selection(void)
     s.display_cpu = 50;
     cairo_surface_t *usage = render_scene(&s);
     CHECK(region_changes(loading, usage, 22, 8, 297, 29) > 50);
-    CHECK(green_at(usage, 40, 25) > 150); /* known CPU usage has a fill */
-    CHECK(green_at(usage, 200, 25) < 100); /* no invented RAM usage */
     cairo_surface_destroy(usage);
     cairo_surface_destroy(loading);
 
@@ -1687,12 +1685,14 @@ static void check_cover_crossfade(void)
     cairo_surface_destroy(blue);
 }
 
-static void write_preview(IslandScene s, const char *dir, const char *name)
+static void write_scaled_preview(IslandScene s, const char *dir, const char *name, double scale)
 {
     if (!dir || !*dir)
         return;
     s.x = s.y = 0;
-    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, s.width, s.height);
+    cairo_surface_t *image = cairo_image_surface_create(CAIRO_FORMAT_ARGB32,
+        (int)ceil(s.width * scale), (int)ceil(s.height * scale));
+    cairo_surface_set_device_scale(image, scale, scale);
     cairo_t *cr = cairo_create(image);
     island_view_draw(cr, &s);
     CHECK(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
@@ -1700,6 +1700,11 @@ static void write_preview(IslandScene s, const char *dir, const char *name)
     g_autofree char *path = g_build_filename(dir, name, NULL);
     CHECK(cairo_surface_write_to_png(image, path) == CAIRO_STATUS_SUCCESS);
     cairo_surface_destroy(image);
+}
+
+static void write_preview(IslandScene s, const char *dir, const char *name)
+{
+    write_scaled_preview(s, dir, name, 1);
 }
 
 static cairo_surface_t *graphic_cover(gboolean soft)
@@ -2959,12 +2964,97 @@ static void check_display_row(void)
     cairo_surface_destroy(cover);
 }
 
+static void check_performance_gauges(void)
+{
+    const char *previews = g_getenv("ISLAND_DISPLAY_PREVIEW_DIR");
+    IslandScene s = {
+        .width = 296, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+        .page_progress = 1, .date_time = "18:42", .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+        .display_mode = ORBIT_DISPLAY_MODE_MANUAL,
+        .display_cpu = 12, .display_ram = 71, .display_temp = 55, .display_gpu = -1,
+    };
+    write_scaled_preview(s, previews, "compact-performance-3-at-125.png", 1.25);
+    cairo_surface_t *manual = render_scene(&s);
+    s.display_mode = ORBIT_DISPLAY_MODE_AUTO;
+    cairo_surface_t *unmarked = render_scene(&s);
+    CHECK(region_changes(manual, unmarked, 0, 0, 296, 40) == 0);
+    cairo_surface_destroy(manual);
+    cairo_surface_destroy(unmarked);
+
+    s.width = 400;
+    s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    s.display_gpu = 43;
+    cairo_surface_t *pinned = render_scene(&s);
+    s.display_mode = ORBIT_DISPLAY_MODE_MANUAL;
+    cairo_surface_t *unpinned = render_scene(&s);
+    CHECK(region_changes(pinned, unpinned, 372, 10, 385, 30) > 15);
+    CHECK(region_changes(pinned, unpinned, 385, 0, 400, 40) == 0);
+    cairo_surface_destroy(pinned);
+    cairo_surface_destroy(unpinned);
+    s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    write_scaled_preview(s, previews, "compact-performance-4-pinned-at-125.png", 1.25);
+
+    /* Interpolation changes only the ring; the raw numerical label is stable. */
+    s.display_gpu = s.display_temp = -1;
+    s.width = 220;
+    s.display_cpu = 0;
+    s.display_ram = 100;
+    s.display_mode = ORBIT_DISPLAY_MODE_MANUAL;
+    cairo_surface_t *raw = render_scene(&s);
+    s.display_gauges_animated = TRUE;
+    s.display_cpu_gauge = s.display_ram_gauge = 50;
+    cairo_surface_t *mid = render_scene(&s);
+    int changed = 0;
+    for (int y = 0; y < 40; ++y) {
+        for (int x = 0; x < 220; ++x) {
+            if (pixel_at(raw, x, y) == pixel_at(mid, x, y))
+                continue;
+            CHECK(y >= 13 && y <= 26);
+            ++changed;
+        }
+    }
+    CHECK(changed > 35 && changed < 160);
+    cairo_surface_destroy(mid);
+    s.display_cpu_gauge = -10;
+    s.display_ram_gauge = 107;
+    cairo_surface_t *clamped = render_scene(&s);
+    CHECK(region_changes(raw, clamped, 0, 0, 220, 40) == 0);
+    cairo_surface_destroy(clamped);
+    s.display_cpu_gauge = NAN;
+    s.display_ram_gauge = INFINITY;
+    cairo_surface_t *invalid = render_scene(&s);
+    CHECK(region_changes(raw, invalid, 0, 0, 220, 40) == 0);
+    cairo_surface_destroy(invalid);
+    cairo_surface_destroy(raw);
+
+    s.width = 192;
+    s.display_cpu = -1;
+    s.display_ram = 0;
+    s.display_ram_gauge = 0;
+    s.display_cpu_gauge = 100; /* A stale sample must not resurrect CPU. */
+    cairo_surface_t *one = render_scene(&s);
+    s.display_cpu_gauge = 0;
+    cairo_surface_t *one_without_stale = render_scene(&s);
+    CHECK(region_changes(one, one_without_stale, 0, 0, 192, 40) == 0);
+    cairo_surface_destroy(one_without_stale);
+    cairo_surface_destroy(one);
+
+    s.display_kind = ORBIT_DISPLAY_AUTO;
+    cairo_surface_t *auto_with_metrics = render_scene(&s);
+    s.display_ram = -1;
+    cairo_surface_t *auto_without_metrics = render_scene(&s);
+    CHECK(region_changes(auto_with_metrics, auto_without_metrics, 0, 0, 192, 40) == 0);
+    cairo_surface_destroy(auto_without_metrics);
+    cairo_surface_destroy(auto_with_metrics);
+}
+
 int main(void)
 {
     check_custom_colors();
     check_dynamic_content();
     check_display_selection();
     check_display_row();
+    check_performance_gauges();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();
