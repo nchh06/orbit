@@ -45,6 +45,8 @@ bus=${BASH_REMATCH[1]}
 umask 077
 work=$(mktemp -d /tmp/orbit-control.XXXXXXXX)
 export XDG_CONFIG_HOME="$work/config"
+server_config="$XDG_CONFIG_HOME/orbit/config.toml"
+client_config_home="$work/client-config"
 server=
 cleanup() {
     local rc=$?
@@ -59,7 +61,8 @@ cleanup() {
 trap cleanup EXIT
 
 client() {
-    timeout --kill-after=1s 3s /build/orbit "$@" >"$work/stdout" 2>"$work/stderr"
+    XDG_CONFIG_HOME="$client_config_home" \
+        timeout --kill-after=1s 3s /build/orbit "$@" >"$work/stdout" 2>"$work/stderr"
 }
 
 expect_exit() {
@@ -74,16 +77,57 @@ expect_exit() {
 
 expect_output() {
     if ! cmp -s "$work/stdout" <(printf '%s\n' "$1"); then
-        printf 'Orbit status output:\n' >&2
+        printf 'Orbit stdout:\n' >&2
         cat "$work/stdout" >&2
-        fail "expected status to print $1"
+        fail "expected stdout to contain exactly: $1"
     fi
+}
+
+expect_error() {
+    local text
+    for text in "$@"; do
+        if grep -Fiq -- "$text" "$work/stderr"; then
+            return
+        fi
+    done
+    cat "$work/stderr" >&2
+    fail "expected stderr to mention one of: $*"
 }
 
 expect_status() {
     expect_exit 0 status
     expect_output "$1"
 }
+
+replace_server_config() {
+    # Write in the same directory so publishing the new file is one rename.
+    printf '%s\n' "$@" >"$server_config.next"
+    mv -- "$server_config.next" "$server_config"
+}
+
+expect_reload() {
+    expect_exit 0 reload
+    expect_output 'Orbit configuration reloaded.'
+    expect_status expanded
+}
+
+expect_server_pid() {
+    local reply
+    reply=$(gdbus call --session --timeout 2 --dest org.freedesktop.DBus \
+        --object-path /org/freedesktop/DBus \
+        --method org.freedesktop.DBus.GetConnectionUnixProcessID "$control_name") ||
+        fail 'could not query the Orbit control service PID'
+    [[ $reply == "(uint32 $server,)" ]] ||
+        fail "expected Orbit control service PID $server, got $reply"
+}
+
+if [[ ${1:-} == rust ]]; then
+    # Only the server should read its launch config, and only on launch/reload.
+    mkdir -p -- "${server_config%/*}" "$client_config_home/orbit"
+    printf '%s\n' 'motion = [' >"$client_config_home/orbit/config.toml"
+    expect_exit 1 reload
+    expect_error 'Orbit is not running on this display'
+fi
 
 expect_exit 1 status
 /build/orbit --demo-media --motion dynamic --no-auto-open >"$work/server.log" 2>&1 &
@@ -103,14 +147,7 @@ for ((i = 0; ; i++)); do
     sleep .05
 done
 
-if [[ ${1:-} == rust ]]; then
-    # Control commands must not parse the launch config again.
-    mkdir -p -- "$XDG_CONFIG_HOME/orbit"
-    printf '%s\n' 'motion = [' >"$XDG_CONFIG_HOME/orbit/config.toml"
-    expect_status collapsed
-fi
-
-for verb in status toggle expand collapse quit; do
+for verb in status toggle expand collapse quit reload; do
     expect_exit 2 "$verb" unexpected
 done
 WAYLAND_DISPLAY=orbit-test-missing expect_exit 1 status
@@ -136,6 +173,53 @@ for verb in expand collapse toggle toggle toggle; do
     expect_exit 0 "$verb"
 done
 expect_status expanded
+
+if [[ ${1:-} == rust ]]; then
+    control_iface=io.github.nchh06.Orbit.Control1
+    display_hash=$(printf '%s' "$display" | sha256sum)
+    control_name="$control_iface.d${display_hash%% *}"
+    expect_server_pid
+    # Check that the existing command still takes one string and returns one boolean.
+    reply=$(gdbus call --session --timeout 2 --dest "$control_name" \
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.Command" status) ||
+        fail 'direct Orbit status command failed'
+    [[ $reply == '(true,)' ]] || fail "expected a single true status boolean, got $reply"
+
+    replace_server_config 'motion = ['
+    expect_exit 1 reload
+    expect_error 'invalid TOML'
+    expect_status expanded
+
+    # Launch --motion dynamic must mask the file's motion setting.
+    replace_server_config 'background_opacity = 80' 'volume_step = 9' 'motion = "off"'
+    expect_reload
+
+    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'reserve_space = true'
+    expect_exit 1 reload
+    expect_error reserve_space
+    expect_error restart
+    expect_status expanded
+
+    replace_server_config 'background_opacity = 10'
+    expect_exit 1 reload
+    expect_error background_opacity --background-opacity
+    expect_status expanded
+
+    replace_server_config 'background_opacity = 95' 'volume_step = 4'
+    expect_reload
+    for step in {6..13}; do
+        replace_server_config "volume_step = $step"
+        expect_reload
+    done
+    # Removing the file reverts to defaults, still subject to launch options.
+    rm -- "$server_config"
+    expect_reload
+    expect_server_pid
+else
+    expect_exit 1 reload
+    expect_error 'Reload requires the Rust build.'
+    expect_status expanded
+fi
 
 expect_exit 0 quit
 for ((i = 0; i < 100; i++)); do

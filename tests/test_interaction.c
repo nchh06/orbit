@@ -219,6 +219,107 @@ static void test_control_command(void)
     clear_preview(&p);
 }
 
+static int fixture_reload(void *data, OrbitLiveOptions *options, char *error, size_t capacity)
+{
+    gboolean *reject = data;
+    /* Write a different candidate even on failure to prove the controller
+     * does not apply any output from a rejected transaction. */
+    *options = (OrbitLiveOptions){
+        .background_rgb = *reject ? 0x01000000 : 0x01112233,
+        .accent_rgb = 0x01445566,
+        .background_opacity = 83,
+        .notch_border = 1,
+        .volume_step = 9,
+    };
+    if (!*reject)
+        return 0;
+    g_strlcpy(error, "reserve_space requires a restart.", capacity);
+    return 2;
+}
+
+static void test_control_reload(void)
+{
+    enum { COUNTDOWN = 0, TIMER_TOGGLE = 6 };
+    Preview p;
+    gboolean expanded = FALSE, reject = TRUE;
+    TestNotice notice = {.message = {.id = 42, .revision = 27, .app = "Test", .action = TRUE}};
+    init_preview(&p, MOTION_DYNAMIC);
+    p.scene.hide_border = TRUE;
+    p.scene.surface_opacity = 1.0;
+    p.cover_accent = TRUE;
+    p.cover_color = 0x345678;
+    p.reload = fixture_reload;
+    p.reload_data = &reject;
+    p.expanded = TRUE;
+    p.scene.page = PAGE_NOTIFICATIONS;
+    p.banner_id = 42;
+    p.banner_revision = 27;
+    notice_fixture = &notice;
+    p.notifications = (IslandNotifications *)&notice;
+    p.panel.files[0] = g_file_new_for_path("/synthetic-shelf-item");
+    p.panel.count = 1;
+    GFile *file = p.panel.files[0];
+    island_timer_init(&p.timer, 5, 25, 5);
+    const gint64 timer_start = g_get_monotonic_time();
+    island_timer_action(&p.timer, COUNTDOWN, TIMER_TOGGLE, timer_start);
+    g_assert_true(p.timer.modes[0].running);
+
+    g_assert_cmpstr(control_command(ORBIT_RELOAD, &expanded, &p), ==,
+                    "reserve_space requires a restart.");
+    g_assert_cmpuint(p.scene.background_rgb, ==, 0);
+    g_assert_cmpfloat(p.scene.surface_opacity, ==, 1.0);
+    g_assert_cmpint(p.interaction.volume_step, ==, default_interaction.volume_step);
+    g_assert_true(p.scene.hide_border);
+    g_assert_true(p.cover_accent);
+
+    reject = FALSE;
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &p));
+    g_assert_true(expanded);
+    g_assert_cmpuint(p.scene.background_rgb, ==, 0x01112233);
+    g_assert_cmpuint(p.scene.accent_rgb, ==, 0x01445566);
+    g_assert_cmpfloat(p.scene.surface_opacity, ==, .83);
+    g_assert_cmpint(p.interaction.volume_step, ==, 9);
+    g_assert_false(p.scene.hide_border);
+    g_assert_false(p.cover_accent);
+    g_assert_cmpuint(p.cover_color, ==, 0);
+    g_assert_cmpint(p.motion, ==, MOTION_DYNAMIC);
+    g_assert_cmpint(p.scene.page, ==, PAGE_NOTIFICATIONS);
+    g_assert_true(p.timer.modes[0].running);
+    g_assert_cmpint(p.timer.modes[0].started_us, ==, timer_start);
+    g_assert_true(p.panel.files[0] == file);
+    g_assert_cmpuint(p.panel.count, ==, 1);
+    g_assert_cmpuint(p.banner_id, ==, 42);
+    g_assert_cmpuint(p.banner_revision, ==, 27);
+    g_assert_cmpuint(notice.clicks, ==, 0);
+    g_assert_true(notice.message.action);
+    g_assert_true(p.notifications == (IslandNotifications *)&notice);
+    p.notifications = NULL;
+    notice_fixture = NULL;
+    clear_preview(&p);
+}
+
+static void test_reload_validation(void)
+{
+    OrbitLiveOptions options = {.volume_step = 10};
+    char error[256];
+    char name[] = "orbit";
+    char opacity[] = "--background-opacity=82";
+    char color[] = "--accent-color=#112233";
+    char handoff[] = "--allow-noctalia-handoff";
+    char *invalid[] = {name, opacity, color, handoff, NULL};
+    g_assert_cmpint(orbit_check_reload(4, invalid, &options, error, sizeof error), ==, 2);
+    g_assert_nonnull(strstr(error, "--allow-noctalia-handoff"));
+    g_assert_cmpint(options.volume_step, ==, 10);
+    g_assert_cmpint(options.background_opacity, ==, 0);
+
+    char *valid[] = {name, opacity, color, NULL};
+    g_assert_cmpint(orbit_check_reload(3, valid, &options, error, sizeof error), ==, 0);
+    g_assert_cmpstr(error, ==, "");
+    g_assert_cmpint(options.background_opacity, ==, 82);
+    g_assert_cmpuint(options.accent_rgb, ==, 0x01112233);
+    g_assert_cmpint(options.volume_step, ==, default_interaction.volume_step);
+}
+
 static void test_dynamic_hover(void)
 {
     Preview p;
@@ -3200,6 +3301,8 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/camera-controls", test_camera_controls);
     g_test_add_func("/interaction/dynamic-hover", test_dynamic_hover);
     g_test_add_func("/interaction/control-command", test_control_command);
+    g_test_add_func("/interaction/control-reload", test_control_reload);
+    g_test_add_func("/interaction/reload-validation", test_reload_validation);
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
     g_test_add_func("/interaction/closing", test_closing);
     g_test_add_func("/interaction/drag", test_drag);
