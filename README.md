@@ -10,25 +10,34 @@ Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It shows 
 
 | If you want to… | Start here |
 |---|---|
-| Run Orbit without compiling | [Linux x86-64 release 0.1.2](#run-the-linux-x86-64-build). Configure it with command-line options. |
+| Run Orbit without compiling | [Check the Linux x86-64 downloads](#run-the-linux-x86-64-build) for a compatible build. |
 | Choose a compact card or reload settings without restarting | [Build with Rust and C17](#build-with-rust-and-c17). This version reads [TOML settings](#save-your-settings). |
 | Build without Rust | [Build with C17](#build). Compact content switches automatically. |
 
-All three run without Noctalia. Hyprland is the primary target. There is no separate Settings window yet. Open Quick Tools from Home for device controls.
+Orbit runs without Noctalia. Hyprland is the primary target. There is no separate Settings window yet. Open Quick Tools from Home for device controls.
 
 [Control commands](#control-a-running-overlay) · [Compact cards](#choose-what-orbit-shows-when-compact) · [Privacy](#privacy) · [Contributing](CONTRIBUTING.md)
 
 ## Run the Linux x86-64 build
 
-Download the [0.1.2 archive](https://github.com/nchh06/orbit/releases/download/v0.1.2/orbit-v0.1.2-linux-x86_64.tar.gz) and [checksum](https://github.com/nchh06/orbit/releases/download/v0.1.2/orbit-v0.1.2-linux-x86_64.tar.gz.sha256) to an empty directory. Run the first command and check that it prints `OK` **before** extracting. If verification fails, stop and download both files again from the [same release](https://github.com/nchh06/orbit/releases/tag/v0.1.2).
+Check [GitHub Releases](https://github.com/nchh06/orbit/releases) for the version you want. The instructions below are for **0.2.0**. If only 0.1.2 is available, follow [its original instructions](https://github.com/nchh06/orbit/blob/v0.1.2/README.md) or [build this version from source](#build-with-rust-and-c17). The older download still needs `--style notch` and lacks compact card selection, control commands and TOML settings.
+
+The 0.2.0 Linux x86-64 build uses Rust and C17. It requires glibc 2.43 or newer and compatible [system libraries](#build). Check `getconf GNU_LIBC_VERSION` first. If your distribution uses an older glibc, build from source rather than replacing system libraries.
+
+Download the archive and its matching `.sha256` file to an empty directory. Run the first command separately. Continue only if it prints `OK`. Otherwise, download both files again from the same release.
 
 ```sh
-sha256sum -c orbit-v0.1.2-linux-x86_64.tar.gz.sha256
-tar -xzf orbit-v0.1.2-linux-x86_64.tar.gz
-cd orbit-v0.1.2-linux-x86_64
-# The 0.1.2 download still needs the layout option.
-./orbit --style notch --motion dynamic
+sha256sum -c orbit-v0.2.0-linux-x86_64.tar.gz.sha256
 ```
+
+```sh
+tar -xzf orbit-v0.2.0-linux-x86_64.tar.gz
+cd orbit-v0.2.0-linux-x86_64
+./orbit --check-config
+./orbit --motion dynamic
+```
+
+For the examples below, use `./orbit` in the extracted directory wherever you see `./build/rust/orbit`. See the [0.2.0 upgrade and rollback notes](docs/releases/v0.2.0.md) before replacing an existing installation.
 
 Keep `orbit`, `orbit-tabs` and `orbit-agenda` together. The archive uses system libraries, not a bundled runtime. It requires a Wayland compositor with layer-shell support. Hyprland is the primary target; pointer tracking, game detection and fullscreen policies use its IPC. See the build section for library names. If the binary is incompatible with your distribution, build from source.
 
@@ -72,7 +81,7 @@ Noctalia keeps running. Old notifications, their actions and your Do Not Disturb
 
 ## Build
 
-**Upgrading a source build?** Orbit now uses one layout. Remove `--style` and its value from launch commands and delete the `style` key from `config.toml`. The border is off by default, so remove `--no-border` and the `border` key too. To show a border, use `--notch-border` or `notch_border = true`.
+**Upgrading to 0.2.0?** Orbit now uses one layout. Remove `--style` and its value from launch commands and delete the `style` key from `config.toml`. The border is off by default, so remove `--no-border` and the `border` key too. To show a border, use `--notch-border` or `notch_border = true`.
 
 Use a C17 compiler, GNU Make and `pkg-config`. Install development files for GTK4, gtk4-layer-shell, Wayland client, GLib/GIO, Cairo, Pango, GdkPixbuf, libpulse and its GLib main loop, FFTW3 (single precision), PipeWire, JSON-GLib and AT-SPI. The optional calendar helper uses Python 3, PyGObject and Evolution Data Server.
 
@@ -98,7 +107,7 @@ Rust reads the settings and applies command-line overrides. C validates the resu
 
 ## Control a running overlay
 
-Both source builds support commands. The 0.1.2 download does not. Start Orbit normally, then run a command from another terminal in the same Wayland session. These examples use the Rust build; use `./build/orbit` for the C build.
+Both 0.2.0 builds support commands. Start Orbit normally, then run a command from another terminal in the same Wayland session. These examples use the Rust build; use `./build/orbit` for the C build.
 
 ```sh
 ./build/rust/orbit toggle    # Switch between compact and expanded
@@ -133,7 +142,7 @@ The compact bar changes width to fit the card. **Performance** shows available C
 
 ## Save your settings
 
-**Requires the Rust build from source.** The v0.1.2 download and the C-only build do not read TOML.
+**Requires the Rust build of Orbit 0.2.0**, either downloaded or built from source. The C-only build does not read TOML.
 
 Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to reserve space at the top of the screen and hide playback messages while keeping media controls:
 
