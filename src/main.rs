@@ -1,4 +1,5 @@
 mod config;
+mod display;
 mod ffi;
 
 fn main() -> std::process::ExitCode {
