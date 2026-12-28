@@ -80,6 +80,8 @@ typedef struct {
     gboolean elastic_motion;
     gboolean dynamic_motion;
     double music_progress; /* Dynamic compact content: 0.0 idle, 1.0 music. */
+    int display_kind, display_mode; /* Orbit display enums; zero preserves automatic rendering. */
+    int display_cpu, display_ram; /* Percentages for Performance; -1 means unavailable. */
     gboolean round_top; /* Floating when away from the top edge. */
     gboolean shadow, no_calendar, no_file_shelf;
     gboolean show_battery, on_ac;

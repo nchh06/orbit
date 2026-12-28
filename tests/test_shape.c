@@ -1,5 +1,6 @@
 #include "island_holidays.h"
 #include "island_view.h"
+#include "orbit_display.h"
 
 #include <math.h>
 #include <stdint.h>
@@ -115,6 +116,143 @@ static void check_dynamic_content(void)
     CHECK(region_changes(opening, idle, 16, 20, 144, 124) > 100);
     cairo_surface_destroy(idle);
     cairo_surface_destroy(opening);
+}
+
+static void check_display_selection(void)
+{
+    IslandScene s = {
+        .width = 248, .height = 44, .radius = 22, .round_top = TRUE,
+        .hide_border = TRUE, .dynamic_motion = TRUE, .page_progress = 1,
+        .date_time = "21:48", .music_progress = 1, .accent = 0x64edaf,
+        .media = {.has_player = TRUE, .playing = TRUE, .can_toggle = TRUE,
+                  .title = "One more song"},
+        .audio = {.has_output = TRUE, .output_volume = .5},
+    };
+    s.cover = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 8, 8);
+    cairo_t *cover = cairo_create(s.cover);
+    cairo_set_source_rgb(cover, .4, .6, .8);
+    cairo_paint(cover);
+    cairo_destroy(cover);
+    cairo_surface_t *auto_media = render_scene(&s);
+    CHECK(island_view_cover_hit(&s, 34, 22));
+    s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    cairo_surface_t *auto_with_mode = render_scene(&s);
+    CHECK(region_changes(auto_media, auto_with_mode, 0, 0, 248, 44) == 0);
+    cairo_surface_destroy(auto_with_mode);
+
+    s.display_kind = ORBIT_DISPLAY_CLOCK;
+    s.time_tools = s.timer_active = s.timer_running = TRUE;
+    s.timer_seconds = 42;
+    s.timer_progress = .4;
+    CHECK(island_view_hit(&s, 218, 22, NULL) == ISLAND_HIT_BODY);
+    CHECK(!island_view_cover_hit(&s, 34, 22));
+    cairo_surface_t *pinned = render_scene(&s);
+    s.music_progress = 0;
+    s.media.has_player = FALSE;
+    s.timer_seconds = 99;
+    cairo_surface_t *same_clock = render_scene(&s);
+    CHECK(region_changes(pinned, same_clock, 0, 0, 248, 44) == 0);
+    cairo_surface_destroy(same_clock);
+    s.display_mode = ORBIT_DISPLAY_MODE_MANUAL;
+    cairo_surface_t *manual = render_scene(&s);
+    CHECK(region_changes(pinned, manual, 228, 14, 242, 30) > 10);
+    CHECK(region_changes(pinned, manual, 0, 0, 228, 44) == 0);
+    cairo_surface_destroy(manual);
+    cairo_surface_destroy(pinned);
+
+    s.display_kind = ORBIT_DISPLAY_MEDIA;
+    s.media.has_player = TRUE;
+    s.media.playing = FALSE;
+    CHECK(island_view_hit(&s, 218, 22, NULL) == ISLAND_HIT_TOGGLE);
+    CHECK(island_view_cover_hit(&s, 34, 22));
+    cairo_surface_t *paused = render_scene(&s);
+    CHECK(region_changes(auto_media, paused, 54, 14, 170, 30) > 50); /* track title */
+    s.media.playing = TRUE;
+    cairo_surface_t *playing = render_scene(&s);
+    CHECK(region_changes(paused, playing, 210, 14, 227, 30) > 30); /* play vs pause */
+    s.media.can_toggle = FALSE;
+    CHECK(island_view_hit(&s, 218, 22, NULL) == ISLAND_HIT_BODY);
+    s.media.can_toggle = TRUE;
+    cairo_surface_destroy(paused);
+    cairo_surface_destroy(playing);
+    cairo_surface_destroy(auto_media);
+
+    /* Both renderer and hit-test must respect the visible overlay. */
+    s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    for (int overlay = 0; overlay < 3; ++overlay) {
+        s.display_kind = ORBIT_DISPLAY_MEDIA;
+        s.audio_feedback = overlay == 0 ? ISLAND_AUDIO_FEEDBACK_OUTPUT : ISLAND_AUDIO_FEEDBACK_NONE;
+        s.system_notice = overlay == 1 ? "Battery low" : NULL;
+        s.app_name = overlay == 2 ? "Orbit" : NULL;
+        if (s.app_name)
+            s.height = 86;
+        CHECK(island_view_hit(&s, 218, 22, NULL) == ISLAND_HIT_BODY);
+        CHECK(!island_view_cover_hit(&s, 34, 22));
+        cairo_surface_t *over_media = render_scene(&s);
+        s.display_kind = ORBIT_DISPLAY_PERFORMANCE;
+        s.display_cpu = 44;
+        s.display_ram = 50;
+        cairo_surface_t *over_performance = render_scene(&s);
+        CHECK(region_changes(over_media, over_performance, 0, 0, 248, (int)s.height) == 0);
+        cairo_surface_destroy(over_performance);
+        cairo_surface_destroy(over_media);
+    }
+    s.app_name = NULL;
+    s.width = 192;
+    s.height = 36;
+    s.radius = 18;
+
+    s.display_kind = ORBIT_DISPLAY_TIMER;
+    s.timer_seconds = 45;
+    cairo_surface_t *timer = render_scene(&s);
+    s.timer_seconds = 33;
+    cairo_surface_t *later = render_scene(&s);
+    CHECK(region_changes(timer, later, 35, 7, 88, 22) > 20);
+    cairo_surface_destroy(later);
+    cairo_surface_destroy(timer);
+
+    const IslandNoticeRow private_row = {.title = "Private title", .body = "Private body"};
+    s.notification_center = TRUE;
+    s.display_kind = ORBIT_DISPLAY_NOTIFICATIONS;
+    cairo_surface_t *zero_unread = render_scene(&s);
+    s.notices = &private_row;
+    s.notice_count = 1;
+    cairo_surface_t *read_item = render_scene(&s);
+    CHECK(region_changes(zero_unread, read_item, 0, 0, 192, 36) == 0);
+    s.notice_unread = 1;
+    cairo_surface_t *one_unread = render_scene(&s);
+    CHECK(region_changes(zero_unread, one_unread, 46, 18, 150, 34) > 10);
+    cairo_surface_destroy(one_unread);
+    cairo_surface_destroy(read_item);
+    cairo_surface_destroy(zero_unread);
+
+    s.display_kind = ORBIT_DISPLAY_PERFORMANCE;
+    s.display_cpu = s.display_ram = -1;
+    cairo_surface_t *loading = render_scene(&s);
+    s.display_cpu = 50;
+    cairo_surface_t *usage = render_scene(&s);
+    CHECK(region_changes(loading, usage, 22, 8, 167, 26) > 50);
+    CHECK(green_at(usage, 40, 23) > 150); /* known CPU usage has a fill */
+    CHECK(green_at(usage, 122, 23) < 100); /* unknown RAM does not */
+    cairo_surface_destroy(usage);
+    cairo_surface_destroy(loading);
+
+    s.width = 440;
+    s.height = 208;
+    s.expansion = 1;
+    s.display_kind = ORBIT_DISPLAY_AUTO;
+    cairo_surface_t *expanded_auto = render_scene(&s);
+    const IslandHit transport = island_view_hit(&s, 289, 168, NULL);
+    CHECK(transport == ISLAND_HIT_TOGGLE);
+    for (int kind = ORBIT_DISPLAY_CLOCK; kind <= ORBIT_DISPLAY_PERFORMANCE; ++kind) {
+        s.display_kind = kind;
+        cairo_surface_t *expanded_manual = render_scene(&s);
+        CHECK(region_changes(expanded_auto, expanded_manual, 0, 0, 440, 208) == 0);
+        CHECK(island_view_hit(&s, 289, 168, NULL) == transport);
+        cairo_surface_destroy(expanded_manual);
+    }
+    cairo_surface_destroy(expanded_auto);
+    cairo_surface_destroy(s.cover);
 }
 
 static void check_compact_volume(void)
@@ -2670,6 +2808,7 @@ int main(void)
 {
     check_custom_colors();
     check_dynamic_content();
+    check_display_selection();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();

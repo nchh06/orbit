@@ -1,6 +1,7 @@
 #include "island_view.h"
 #include "island_font.h"
 #include "island_theme.h"
+#include "orbit_display.h"
 
 #include <math.h>
 #include <string.h>
@@ -613,7 +614,8 @@ static gboolean audio_notice(const IslandScene *s)
 
 static gboolean compact_timer_visible(const IslandScene *s)
 {
-    return s->page == PAGE_HOME && s->time_tools &&
+    return (s->display_kind == ORBIT_DISPLAY_AUTO || s->display_kind == ORBIT_DISPLAY_TIMER) &&
+           s->page == PAGE_HOME && s->time_tools &&
            (s->timer_active || s->timer_running || s->timer_done) &&
            !audio_notice(s) && !s->system_notice;
 }
@@ -2568,6 +2570,19 @@ static const char *timer_status(const IslandScene *s)
     return time_modes[CLAMP(s->timer_mode, 0, 2)];
 }
 
+static const char *compact_timer_status(const IslandScene *s)
+{
+    if (s->display_kind != ORBIT_DISPLAY_TIMER || notice_vi())
+        return timer_status(s);
+    if (s->timer_done)
+        return "Finished";
+    if (s->timer_active && !s->timer_running)
+        return "Paused";
+    if (s->timer_mode == 2)
+        return s->timer_break ? "Break" : "Focus";
+    return s->timer_mode == 1 ? "Stopwatch" : "Countdown";
+}
+
 static void draw_compact_timer(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                                double cy, unsigned accent, double alpha)
 {
@@ -2578,7 +2593,7 @@ static void draw_compact_timer(PangoLayout *layout, cairo_t *cr, const IslandSce
     time_clock_mark(cr, left + 7, cy - 4, 6, accent, alpha);
     timer_digits(layout, cr, s, left + 15, cy - 4, digit_width,
                  s->timer_seconds < 3600 ? 14 : 12, alpha);
-    text(layout, cr, timer_status(s), left + 20 + digit_width, cy - 4,
+    text(layout, cr, compact_timer_status(s), left + 20 + digit_width, cy - 4,
          w - 20 - digit_width, 10, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_RIGHT, 0xc3ccc6, alpha);
     timer_progress_track(cr, s, left, cy + 7, w, accent, alpha);
 }
@@ -2687,6 +2702,8 @@ static double notch_compact_y(const IslandScene *s)
 
 static double notch_compact_music_alpha(const IslandScene *s)
 {
+    if (s->display_kind != ORBIT_DISPLAY_AUTO)
+        return s->display_kind == ORBIT_DISPLAY_MEDIA && (s->demo_media || s->media.has_player);
     if (s->demo_media)
         return 1;
     if (!s->media.has_player)
@@ -2697,7 +2714,7 @@ static double notch_compact_music_alpha(const IslandScene *s)
 static double notch_controls_alpha(const IslandScene *s)
 {
     return !audio_notice(s) && !s->system_notice && !compact_timer_visible(s) &&
-           (s->demo_media || s->media.playing)
+           (s->demo_media || s->media.playing || s->display_kind == ORBIT_DISPLAY_MEDIA)
         ? notch_compact_music_alpha(s) * (1 - ease(.05, .30, s->expansion)) : 0;
 }
 
@@ -2743,17 +2760,120 @@ static double notch_transport_alpha(const IslandScene *s)
     return notch_home_alpha(s) * ease(178, 196, s->height);
 }
 
+static gboolean compact_mode_marked(const IslandScene *s)
+{
+    return s->display_kind != ORBIT_DISPLAY_AUTO &&
+           (s->display_mode == ORBIT_DISPLAY_MODE_MANUAL ||
+            s->display_mode == ORBIT_DISPLAY_MODE_PINNED);
+}
+
 static void notch_clock(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                         const char *date, double alpha)
 {
-    const double width = fmax(1, floor(s->width) - 24);
+    const double inset = compact_mode_marked(s) ? 25 : 12;
+    const double width = fmax(1, floor(s->width) - 2 * inset);
     const gboolean customized = plain_layout(layout, cr, date, width, 14,
         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, ISLAND_NOTCH_CLOCK_FAMILY);
     PangoRectangle logical;
     pango_layout_get_pixel_extents(layout, NULL, &logical);
     ink(cr, 0xf7f7f7, alpha);
-    show_text_at(layout, cr, 12, round(notch_compact_y(s) - logical.y - logical.height / 2.0),
+    show_text_at(layout, cr, inset, round(notch_compact_y(s) - logical.y - logical.height / 2.0),
                  width, customized);
+}
+
+static void compact_mode_mark(cairo_t *cr, const IslandScene *s, double x, double y,
+                              unsigned accent, double alpha)
+{
+    if (!compact_mode_marked(s) || alpha <= 0)
+        return;
+    cairo_save(cr);
+    cairo_translate(cr, x, y);
+    cairo_new_path(cr);
+    cairo_set_line_width(cr, 1.2);
+    cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    if (s->display_mode == ORBIT_DISPLAY_MODE_PINNED) {
+        ink(cr, accent, .9 * alpha);
+        cairo_rotate(cr, G_PI / 5);
+        cairo_move_to(cr, -2.6, -4);
+        cairo_line_to(cr, 2.6, -4);
+        cairo_line_to(cr, 1.5, -.7);
+        cairo_line_to(cr, 3, 1.4);
+        cairo_line_to(cr, -3, 1.4);
+        cairo_line_to(cr, -1.5, -.7);
+        cairo_close_path(cr);
+        cairo_move_to(cr, 0, 1.4);
+        cairo_line_to(cr, 0, 5);
+    } else {
+        ink(cr, 0xc3ccc6, .72 * alpha);
+        cairo_arc(cr, 0, 0, 3.8, 0, 2 * G_PI);
+        cairo_move_to(cr, 0, -1.8);
+        cairo_line_to(cr, 0, 0);
+        cairo_line_to(cr, 1.5, .9);
+    }
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
+static void compact_media_summary(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
+                                  double cy, double alpha)
+{
+    const char *title = s->media.title && *s->media.title ? s->media.title :
+        notice_vi() ? "Trình phát" : "Media";
+    const double width = s->width - 54 - (compact_mode_marked(s) ? 63 : 50);
+    text(layout, cr, title, 54, cy, width, 13,
+         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4f6f5, alpha);
+}
+
+static void compact_notifications(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
+                                   double cy, unsigned accent, double alpha)
+{
+    cairo_save(cr);
+    cairo_translate(cr, 28, cy);
+    cairo_scale(cr, .75, .75);
+    bell_mark(cr, accent, alpha);
+    cairo_restore(cr);
+    char unread[48];
+    g_snprintf(unread, sizeof unread, notice_vi() ? "%d chưa đọc" : "%d unread",
+               MAX(0, s->notice_unread));
+    text(layout, cr, notice_vi() ? "Thông báo" : "Notifications", 46, cy - 6,
+         s->width - 72, 12, PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4f6f5, alpha);
+    text(layout, cr, unread, 46, cy + 7, s->width - 72, 10,
+         PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xc3ccc6, alpha);
+}
+
+static void compact_metric(PangoLayout *layout, cairo_t *cr, const char *name, int value,
+                           double x, double cy, double width, unsigned accent, double alpha)
+{
+    char label[20];
+    if (value < 0)
+        g_snprintf(label, sizeof label, "%s —", name);
+    else
+        g_snprintf(label, sizeof label, "%s %d%%", name, MIN(value, 100));
+    text(layout, cr, label, x, cy - 4, width, 11,
+         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_LEFT, 0xf4f6f5, alpha);
+    ink(cr, 0xffffff, .16 * alpha);
+    rounded(cr, x, cy + 5, width, 2, 1);
+    cairo_fill(cr);
+    if (value > 0) {
+        ink(cr, accent, .87 * alpha);
+        rounded(cr, x, cy + 5, width * MIN(value, 100) / 100, 2, 1);
+        cairo_fill(cr);
+    }
+}
+
+static void compact_performance(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
+                                 double cy, unsigned accent, double alpha)
+{
+    const double width = (s->width - 56) / 2;
+    if (s->display_cpu < 0 && s->display_ram < 0) {
+        text(layout, cr, notice_vi() ? "Đang lấy số liệu…" : "Reading usage…",
+             22, cy, s->width - 44, 12, PANGO_WEIGHT_MEDIUM,
+             PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
+        return;
+    }
+    compact_metric(layout, cr, "CPU", s->display_cpu, 22, cy, width, accent, alpha);
+    compact_metric(layout, cr, "RAM", s->display_ram, 34 + width, cy, width, accent, alpha);
 }
 
 static double notch_cover_travel(const IslandScene *s)
@@ -3688,8 +3808,11 @@ static void notch_content(PangoLayout *layout, cairo_t *cr, const IslandScene *s
     const gboolean timer = compact_timer_visible(s);
     const double music = notch_compact_music_alpha(s);
     const double progress = notch_page_progress(s);
+    const gboolean selected_media = s->display_kind == ORBIT_DISPLAY_MEDIA && music > 0;
 
     if (s->page == PAGE_HOME) {
+        const double cy = notch_compact_y(s);
+        const double controls = notch_controls_alpha(s);
         if (notice && compact > 0) {
             if (audio_hud && s->audio_feedback == ISLAND_AUDIO_FEEDBACK_OUTPUT)
                 draw_compact_volume(layout, cr, s, accent, compact);
@@ -3698,19 +3821,27 @@ static void notch_content(PangoLayout *layout, cairo_t *cr, const IslandScene *s
             else
                 draw_system_notice(layout, cr, s, notch_compact_y(s), NOTCH_PAD, accent, compact);
         } else if (timer) {
-            draw_compact_timer(layout, cr, s, notch_compact_y(s), accent, compact);
+            draw_compact_timer(layout, cr, s, cy, accent, compact);
+        } else if (s->display_kind == ORBIT_DISPLAY_NOTIFICATIONS && compact > 0) {
+            compact_notifications(layout, cr, s, cy, accent, compact);
+        } else if (s->display_kind == ORBIT_DISPLAY_PERFORMANCE && compact > 0) {
+            compact_performance(layout, cr, s, cy, accent, compact);
+        } else if (selected_media && controls > 0) {
+            compact_media_summary(layout, cr, s, cy, controls);
         } else if (compact * (1 - music) > 0) {
             notch_clock(layout, cr, s, date, compact * (1 - music));
         }
-        const double controls = notch_controls_alpha(s);
-        const double cy = notch_compact_y(s);
+        if (!notice && compact_mode_marked(s))
+            compact_mode_mark(cr, s, s->width - (selected_media ? 53 : 14), cy,
+                              accent, selected_media ? controls : compact);
         if (controls > 0) {
-            if (s->demo_media)
+            if (!selected_media && s->demo_media)
                 demo_spectrum(cr, s->width - 96, cy, 42, 19, 7, s->elapsed, accent, controls);
-            else if (has_live_spectrum(s))
+            else if (!selected_media && has_live_spectrum(s))
                 live_spectrum(cr, s->audio.spectrum, s->width - 96, cy,
                               42, 19, 7, accent, controls);
-            playback_button(cr, s->width - NOTCH_COMPACT_BUTTON_INSET, cy, TRUE,
+            playback_button(cr, s->width - NOTCH_COMPACT_BUTTON_INSET, cy,
+                            !selected_media || s->demo_media || s->media.playing,
                             s->demo_media || s->media.can_toggle, 13, accent, controls);
         }
         /* Follow the opening capsule across the header until the cover
@@ -4281,7 +4412,7 @@ static IslandHit notch_hit(const IslandScene *s, double surface_x, double surfac
     const double x = local_x - island_view_page_offset(s);
     const double end = notch_details_end(s);
 
-    if ((demo || (m->playing && m->can_toggle)) && notch_controls_alpha(s) >= .12 &&
+    if ((demo || m->can_toggle) && notch_controls_alpha(s) >= .12 &&
         hypot(local_x - (s->width - NOTCH_COMPACT_BUTTON_INSET),
               y - notch_compact_y(s)) <= 15)
         return ISLAND_HIT_TOGGLE;
