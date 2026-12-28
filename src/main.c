@@ -2468,7 +2468,12 @@ static gboolean change_display(Preview *p, int direction, guint button)
         g_source_set_callback(deadline, display_manual_ended, p, NULL);
         p->display_deadline_id = g_source_attach(deadline, NULL);
     }
-    retarget_geometry(p, media, 180000);
+    /* A hover can open Home before the first wheel step. Show the choice
+     * now, without arming the pointer-return logic used by auto-close. */
+    if (p->expanded)
+        set_expanded(p, FALSE);
+    else
+        retarget_geometry(p, media, 180000);
     update_button(p);
     return TRUE;
 }

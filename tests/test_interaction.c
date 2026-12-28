@@ -321,6 +321,40 @@ static void test_reload_validation(void)
 }
 
 #ifdef ORBIT_RUST_ENTRY
+static void test_display_hover(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    p.scene.demo_media = TRUE;
+    enter(&p);
+    fire_timer(&p.hover_id);
+    g_assert_true(sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC));
+    g_assert_true(p.expanded);
+
+    /* No pointer leave between the wheel event and seeing the new card. */
+    g_assert_true(display_scroll(&p, 0, 1));
+    g_assert_false(p.expanded);
+    g_assert_true(sample_spring(&p, p.spring.sampled_at + G_USEC_PER_SEC));
+    g_assert_cmpfloat(p.scene.expansion, ==, 0);
+    g_assert_cmpint(scene_now(&p).display_kind, ==, ORBIT_DISPLAY_CLOCK);
+    enter(&p); /* motion at the same position must not re-arm hover */
+    g_assert_cmpuint(p.hover_id, ==, 0);
+    g_assert_true(display_scroll(&p, 1, 0));
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_MEDIA);
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpuint(p.display_deadline_id, ==, 0);
+
+    pointer_leave(NULL, &p);
+    enter(&p);
+    fire_timer(&p.hover_id);
+    g_assert_true(p.expanded);
+    g_assert_true(change_display(&p, 0, GDK_BUTTON_MIDDLE));
+    g_assert_false(p.expanded);
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_AUTO);
+    clear_preview(&p);
+}
+
 static void test_smart_display(void)
 {
     Preview p;
@@ -3409,6 +3443,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/reload-validation", test_reload_validation);
 #ifdef ORBIT_RUST_ENTRY
     g_test_add_func("/interaction/smart-display", test_smart_display);
+    g_test_add_func("/interaction/smart-display/hover", test_display_hover);
 #endif
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
     g_test_add_func("/interaction/closing", test_closing);
