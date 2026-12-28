@@ -2,13 +2,25 @@
 
 Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It shows a clock or the current track at the top of your screen. Expand it to control playback, check your calendar, start a timer or set files aside on the shelf.
 
-**Upgrading a source build?** Orbit now uses one layout. Remove `--style` and its value from launch commands and delete the `style` key from `config.toml`. The border is off by default, so remove `--no-border` and the `border` key too. To show a border, use `--notch-border` or `notch_border = true`.
+![Orbit showing the compact clock, music controls and expanded Home with playback and volume controls](docs/images/orbit-preview.png)
 
-**[Orbit 0.1.2](https://github.com/nchh06/orbit/releases/tag/v0.1.2)** runs without Noctalia. Use the command line to configure this version; there is no separate Settings window yet. Open Quick Tools from Home for device controls.
+*Rendered by Orbit with sample data and the calendar hidden.*
+
+## Choose a build
+
+| If you want to… | Start here |
+|---|---|
+| Run Orbit without compiling | [Linux x86-64 release 0.1.2](#run-the-linux-x86-64-build). Configure it with command-line options. |
+| Choose a compact card or reload settings without restarting | [Build with Rust and C17](#build-with-rust-and-c17). This version reads [TOML settings](#save-your-settings). |
+| Build without Rust | [Build with C17](#build). Compact content switches automatically. |
+
+All three run without Noctalia. Hyprland is the primary target. There is no separate Settings window yet. Open Quick Tools from Home for device controls.
+
+[Control commands](#control-a-running-overlay) · [Compact cards](#choose-what-orbit-shows-when-compact) · [Privacy](#privacy) · [Contributing](CONTRIBUTING.md)
 
 ## Run the Linux x86-64 build
 
-Download the archive and its `.sha256` file to an empty directory. Verify the checksum **before** extracting:
+Download the [0.1.2 archive](https://github.com/nchh06/orbit/releases/download/v0.1.2/orbit-v0.1.2-linux-x86_64.tar.gz) and [checksum](https://github.com/nchh06/orbit/releases/download/v0.1.2/orbit-v0.1.2-linux-x86_64.tar.gz.sha256) to an empty directory. Run the first command and check that it prints `OK` **before** extracting. If verification fails, stop and download both files again from the [same release](https://github.com/nchh06/orbit/releases/tag/v0.1.2).
 
 ```sh
 sha256sum -c orbit-v0.1.2-linux-x86_64.tar.gz.sha256
@@ -60,6 +72,8 @@ Noctalia keeps running. Old notifications, their actions and your Do Not Disturb
 
 ## Build
 
+**Upgrading a source build?** Orbit now uses one layout. Remove `--style` and its value from launch commands and delete the `style` key from `config.toml`. The border is off by default, so remove `--no-border` and the `border` key too. To show a border, use `--notch-border` or `notch_border = true`.
+
 Use a C17 compiler, GNU Make and `pkg-config`. Install development files for GTK4, gtk4-layer-shell, Wayland client, GLib/GIO, Cairo, Pango, GdkPixbuf, libpulse and its GLib main loop, FFTW3 (single precision), PipeWire, JSON-GLib and AT-SPI. The optional calendar helper uses Python 3, PyGObject and Evolution Data Server.
 
 ```sh
@@ -67,7 +81,7 @@ make -j4 CFLAGS='-O2 -Werror' all test-binaries
 ./build/orbit --help
 ```
 
-`build/orbit` is the overlay. `build/orbit-tabs` and `build/orbit-agenda` are helpers. Building does not install anything, start a service or change desktop settings.
+`build/orbit` is the overlay. `build/orbit-tabs` and `build/orbit-agenda` are helpers. Building does not install anything, start a service or change desktop settings. Run `./build/orbit --motion dynamic` from a terminal in your Wayland session. Point at the clock or track at the top of the screen to open Home. Press `Ctrl+C` in the terminal to stop Orbit.
 
 ### Build with Rust and C17
 
@@ -78,7 +92,7 @@ make rust
 ./build/rust/orbit --help
 ```
 
-`make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Use that directory to run the app. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
+`make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Start it with `./build/rust/orbit --motion dynamic`. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
 
 Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. When adding a user setting, update the option list in `src/config.rs` as well as the C option table.
 
