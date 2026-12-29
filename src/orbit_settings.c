@@ -25,7 +25,7 @@ typedef struct {
 struct Settings {
     void *ctx;
     int count, group, language, notice, confirm, problem;
-    gboolean vi, system_vi, narrow, searching, confirming, changing_search, other_open;
+    gboolean vi, system_vi, narrow, searching, confirming, changing_search, other_open, initial_layout;
     Field *fields;
     char *details[2];
     GtkWindow *window;
@@ -1327,7 +1327,8 @@ static GtkWidget *nav_button(Settings *ui, int group, GtkWidget **check)
 {
     GtkWidget *button = gtk_button_new();
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
-    GtkWidget *label = wrapped(NULL, NULL);
+    /* Measure tabs at their full width. Only popover rows may wrap. */
+    GtkWidget *label = check ? wrapped(NULL, NULL) : gtk_label_new(NULL);
     gtk_box_append(GTK_BOX(box), gtk_image_new_from_icon_name(groups[group].icon));
     gtk_box_append(GTK_BOX(box), label);
     if (check) {
@@ -1422,6 +1423,10 @@ static void surface_size(GdkSurface *surface, int width, int height, gpointer da
     if (width >= NARROW_WIDTH)
         gtk_widget_set_size_request(ui->scene_rail, CLAMP(width * 48 / 100, 305, 480), -1);
     layout_for_width(ui, width);
+    if (!ui->initial_layout && width > 0) {
+        ui->initial_layout = TRUE;
+        gtk_widget_grab_focus(ui->narrow ? ui->categories : ui->nav[0]);
+    }
 }
 
 static void window_realize(GtkWidget *widget, gpointer data)
@@ -1634,7 +1639,6 @@ static void activate(GtkApplication *app, gpointer data)
         notice(ui, READ_ERROR, TRUE);
     refresh_language(ui);
     gtk_window_present(ui->window);
-    gtk_widget_grab_focus(ui->heading);
 }
 
 int orbit_settings_run(void *ctx)
