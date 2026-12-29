@@ -2,6 +2,7 @@
 
 #include <gtk/gtk.h>
 
-/* Add the appearance action and preserve the installed content as the main page. */
-void settings_theme_init(GtkWindow *window, GtkBox *menu);
+/* Initialize the window palette and construct its Settings-only appearance page. */
+void settings_theme_init(GtkWindow *window);
+GtkWidget *settings_theme_page(GtkWindow *window);
 void settings_theme_translate(GtkWindow *window, gboolean vi);

@@ -62,47 +62,17 @@ static GtkWidget *test_window(GtkApplication *app, GtkWidget **modes, GtkWidget 
 {
     GtkWidget *widget = gtk_application_window_new(app);
     GtkWindow *window = GTK_WINDOW(widget);
-    GtkWidget *header = gtk_header_bar_new();
-    gtk_window_set_titlebar(window, header);
-    GtkWidget *main = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    GtkWidget *draft = gtk_entry_new();
-    gtk_editable_set_text(GTK_EDITABLE(draft), "uncommitted draft");
-    gtk_box_append(GTK_BOX(main), draft);
-    gtk_window_set_child(window, main);
-    GtkWidget *actions = gtk_menu_button_new();
-    GtkWidget *popover = gtk_popover_new();
-    GtkWidget *menu = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_popover_set_child(GTK_POPOVER(popover), menu);
-    gtk_menu_button_set_popover(GTK_MENU_BUTTON(actions), popover);
-    gtk_header_bar_pack_end(GTK_HEADER_BAR(header), actions);
-    gtk_window_set_default_size(window, 360, 500);
-    settings_theme_init(window, GTK_BOX(menu));
-    GtkWidget *entry = gtk_widget_get_first_child(menu);
-    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(entry)), ==, "Settings appearance");
-    settings_theme_translate(window, TRUE);
-    g_assert_cmpstr(gtk_button_get_label(GTK_BUTTON(entry)), ==, "Giao diện cài đặt");
+    gtk_widget_add_css_class(widget, "orbit-window");
+    settings_theme_init(window);
+    GtkWidget *page = settings_theme_page(window);
+    gtk_window_set_child(window, page);
+    gtk_window_set_default_size(window, 360, 600);
     gtk_window_present(window);
-    GtkWidget *stack = gtk_window_get_child(window);
-    g_assert_true(gtk_stack_get_visible_child(GTK_STACK(stack)) == main);
-    gtk_menu_button_popup(GTK_MENU_BUTTON(actions));
-    g_assert_true(gtk_widget_get_visible(popover));
-    g_signal_emit_by_name(entry, "clicked");
-    g_assert_false(gtk_widget_get_visible(popover));
-    g_assert_false(gtk_widget_get_visible(header));
-    GtkWidget *page = gtk_stack_get_visible_child(GTK_STACK(stack));
-    g_assert_true(page != main);
-    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(find_css(page, "orbit-appearance-title"))),
-                    ==, "Giao diện cài đặt");
+    GtkLabel *intro = GTK_LABEL(find_css(page, "orbit-theme-intro"));
+    settings_theme_translate(window, TRUE);
+    g_assert_nonnull(strstr(gtk_label_get_text(intro), "Thanh Orbit"));
     settings_theme_translate(window, FALSE);
-    g_assert_cmpstr(gtk_label_get_text(GTK_LABEL(find_css(page, "orbit-appearance-title"))),
-                    ==, "Settings appearance");
-    GtkWidget *done = find_css(page, "orbit-appearance-done");
-    g_signal_emit_by_name(done, "clicked");
-    g_assert_true(gtk_stack_get_visible_child(GTK_STACK(stack)) == main);
-    g_assert_true(gtk_widget_get_visible(header));
-    g_assert_cmpstr(gtk_editable_get_text(GTK_EDITABLE(draft)), ==, "uncommitted draft");
-    g_signal_emit_by_name(entry, "clicked");
-    g_assert_true(gtk_stack_get_visible_child(GTK_STACK(stack)) == page);
+    g_assert_nonnull(strstr(gtk_label_get_text(intro), "Orbit bar"));
     for (GtkWidget *child = find_css(page, "orbit-appearance-mode"); child;
          child = gtk_widget_get_next_sibling(child)) {
         int value = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "orbit-value"));
@@ -262,6 +232,6 @@ int main(void)
     gtk_window_destroy(GTK_WINDOW(window));
     barrier(bus);
     g_dbus_connection_unregister_object(bus, object);
-    g_print("ok: Settings appearance, navigation, private portal, palette and mode persistence, write failures\n");
+    g_print("ok: Settings appearance, translation, private portal, palette and mode persistence, write failures\n");
     return 0;
 }
