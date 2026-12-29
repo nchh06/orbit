@@ -847,6 +847,41 @@ static GtkWidget *section_card(GtkWidget *parent, const char *heading)
     return card;
 }
 
+/* Section starts follow catalog order; all controls still come from the catalog. */
+static const char *catalog_heading(const Settings *ui, const Field *field)
+{
+    static const struct { const char *key, *en, *vi; } sections[] = {
+        {"reserve-space", "Screen and position", "Màn hình và vị trí"},
+        {"resume-page", "Navigation", "Điều hướng"},
+        {"motion", "Motion and gestures", "Chuyển động và cử chỉ"},
+        {"auto-open", "Expand and collapse", "Mở rộng và thu gọn"},
+        {"page-transition", "Page and control effects", "Hiệu ứng trang và điều khiển"},
+        {"media-alerts", "Playback and volume", "Phát nhạc và âm lượng"},
+        {"artwork", "Cover art", "Ảnh bìa"},
+        {"player-switcher", "Player controls", "Điều khiển trình phát"},
+        {"app-notifications", "Delivery", "Nhận thông báo"},
+        {"banner-seconds", "Banners and history", "Biểu ngữ và lịch sử"},
+        {"app-dnd", "Quiet mode and app filters", "Không làm phiền và lọc ứng dụng"},
+        {"power-alerts", "System alerts", "Cảnh báo hệ thống"},
+        {"calendar", "Calendar and events", "Lịch và sự kiện"},
+        {"holiday-vietnam", "Holidays", "Ngày lễ"},
+        {"time-tools", "Timers", "Hẹn giờ"},
+        {"file-shelf", "Shelf and shortcuts", "Khay tệp và lối tắt"},
+        {"persist-shelf", "Storage", "Lưu trữ"},
+        {"brightness-control", "Brightness and microphone", "Độ sáng và micrô"},
+        {"quick-tools", "Quick controls", "Điều khiển nhanh"},
+        {"system-metrics", "Performance readings", "Số liệu hiệu năng"},
+        {"webcam", "Camera and capture", "Camera và ghi hình"},
+        {"clipboard-history", "More tools", "Tiện ích khác"},
+        {"hide-fullscreen", "Fullscreen and games", "Toàn màn hình và trò chơi"},
+        {"auto-restart", "Recovery", "Khôi phục khi gặp lỗi"},
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(sections); i++)
+        if (key_is(field, sections[i].key))
+            return tr(ui, sections[i].en, sections[i].vi);
+    return NULL;
+}
+
 static void other_expanded(GObject *widget, GParamSpec *property, gpointer data)
 {
     (void)property;
@@ -917,6 +952,7 @@ static void render_page(Settings *ui, gboolean from_top)
             found += matches(&ui->fields[i], terms);
 
     GtkWidget *intro = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
+    style(intro, "orbit-intro");
     gtk_widget_set_hexpand(intro, TRUE);
     gtk_box_append(GTK_BOX(ui->page), intro);
     ui->heading = wrapped(ui->searching ? tr(ui, "Search results", "Kết quả tìm kiếm")
@@ -947,13 +983,9 @@ static void render_page(Settings *ui, gboolean from_top)
             Field *field = &ui->fields[i];
             if (field->group != group || (ui->searching && !matches(field, terms)))
                 continue;
-            if (!card) {
-                if (ui->searching)
-                    gtk_box_append(GTK_BOX(ui->page), wrapped(group_name(ui, group), "orbit-row-title"));
-                card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-                style(card, "orbit-card");
-                gtk_box_append(GTK_BOX(ui->page), card);
-            }
+            const char *heading = ui->searching ? NULL : catalog_heading(ui, field);
+            if (heading || !card)
+                card = section_card(ui->page, heading ? heading : group_name(ui, group));
             add_field(ui, field, card, FALSE);
         }
     }
@@ -1259,7 +1291,6 @@ static void layout_for_width(Settings *ui, int width)
         style(GTK_WIDGET(ui->window), "orbit-narrow");
     else
         gtk_widget_remove_css_class(GTK_WIDGET(ui->window), "orbit-narrow");
-    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(ui->header), narrow ? ":close" : NULL);
     gtk_button_set_label(GTK_BUTTON(ui->save), narrow ? tr(ui, "Save", "Lưu")
                                                       : tr(ui, "Save changes", "Lưu thay đổi"));
     gtk_menu_button_set_label(GTK_MENU_BUTTON(ui->language_menu),
@@ -1351,9 +1382,12 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_css_provider_load_from_string(ui->css, stylesheet->str);
     ui->display = g_object_ref(gtk_widget_get_display(GTK_WIDGET(ui->window)));
     gtk_style_context_add_provider_for_display(ui->display, GTK_STYLE_PROVIDER(ui->css),
-                                               GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+                                               GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
 
     ui->header = gtk_header_bar_new();
+    gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(ui->header), TRUE);
+    /* Do not inherit the desktop's decoration button list for this window. */
+    gtk_header_bar_set_decoration_layout(GTK_HEADER_BAR(ui->header), ":close");
     GtkWidget *empty_title = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     /* An invisible center slot lets GtkHeaderBar use the space between unequal sides. */
     gtk_widget_set_visible(empty_title, FALSE);
@@ -1430,6 +1464,7 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_widget_set_vexpand(ui->scroller, TRUE);
     gtk_box_append(GTK_BOX(content), ui->scroller);
     GtkWidget *sheet = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    style(sheet, "orbit-sheet");
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ui->scroller), sheet);
     ui->banner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     style(ui->banner, "orbit-banner");
@@ -1446,7 +1481,8 @@ static void activate(GtkApplication *app, gpointer data)
     ui->banner_reload = gtk_button_new();
     gtk_widget_set_halign(ui->banner_reload, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(ui->banner), ui->banner_reload);
-    ui->page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 15);
+    ui->page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 14);
+    style(ui->page, "orbit-page");
     gtk_box_append(GTK_BOX(sheet), ui->page);
 
     ui->footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
