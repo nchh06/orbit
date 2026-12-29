@@ -12,10 +12,13 @@ fn merged(text: &str, args: &[&str]) -> Vec<OsString> {
 #[test]
 fn native_options_and_config_types_stay_in_sync() {
     let mut schema = BTreeMap::new();
-    for (options, kind) in [(FLAGS, "NONE"), (TEXT, "STRING"), (NUMBERS, "INT")] {
-        for name in options.split_whitespace() {
-            assert!(schema.insert(name, kind).is_none());
-        }
+    for item in settings::all() {
+        let kind = match item.kind {
+            Kind::Bool => "NONE",
+            Kind::Text(..) => "STRING",
+            Kind::Range(..) | Kind::Numbers(..) => "INT",
+        };
+        assert!(schema.insert(item.native, kind).is_none());
     }
     // The native option table is the authority for names, types and ranges.
     let source = include_str!("../main.c");
@@ -35,7 +38,8 @@ fn native_options_and_config_types_stay_in_sync() {
 
 #[test]
 fn boolean_polarity_and_both_cli_directions() {
-    for flag in FLAGS.split_whitespace() {
+    for item in settings::all().filter(|s| s.kind == Kind::Bool) {
+        let flag = item.native;
         let name = flag.strip_prefix("no-").unwrap_or(flag);
         let key = name.replace('-', "_");
         let positive = format!("--{name}");
@@ -263,4 +267,88 @@ fn client_uses_its_original_args_and_help_still_bypasses_the_config() {
     let file = ConfigFile::new("motion = 'private");
     assert_eq!(file.launch(&["--help"]).unwrap().0, ["orbit", "--help"]);
     assert!(file.launch(&["--check-config"]).is_err());
+}
+
+#[test]
+fn catalog_covers_both_languages_and_only_known_dependencies() {
+    use settings::Group::*;
+    let mut groups = BTreeMap::new();
+    let mut keys = BTreeMap::new();
+    for item in settings::all() {
+        let key = item.name().replace('-', "_");
+        assert!(keys.insert(key.clone(), item).is_none(), "{key}");
+        *groups.entry(item.group).or_insert(0) += 1;
+        for text in item.label.into_iter().chain(item.description) {
+            assert!(!text.trim().is_empty() && !text.contains('\0'), "{key}");
+        }
+        assert_ne!(item.description[0], item.description[1], "{key}");
+        for value in ["[]", "false", "1", "'value'"] {
+            let correct = match item.kind {
+                Kind::Bool => value == "false",
+                Kind::Numbers(..) | Kind::Range(..) => value == "1",
+                Kind::Text(..) => value == "'value'",
+            };
+            assert_eq!(
+                parse(&format!("{key} = {value}")).is_ok(),
+                correct,
+                "{key}: {value}"
+            );
+        }
+    }
+    assert_eq!(keys.len(), 141);
+    assert_eq!(
+        groups,
+        BTreeMap::from([
+            (General, 7),
+            (Appearance, 13),
+            (Motion, 13),
+            (Media, 21),
+            (Notifications, 33),
+            (Calendar, 13),
+            (Shelf, 7),
+            (QuickTools, 27),
+            (Advanced, 7)
+        ])
+    );
+    for (key, item) in &keys {
+        for &parent in item.depends_on {
+            assert!(
+                parent != key && keys.contains_key(parent),
+                "{key}: {parent}"
+            );
+        }
+    }
+    let live: Vec<_> = keys
+        .iter()
+        .filter(|(_, s)| settings::is_live(s.name()))
+        .map(|(k, _)| k.as_str())
+        .collect();
+    assert_eq!(
+        live,
+        [
+            "accent_color",
+            "background_color",
+            "background_opacity",
+            "notch_border",
+            "volume_step"
+        ]
+    );
+}
+
+#[test]
+fn every_value_option_allows_separate_and_inline_cli_overrides() {
+    for item in settings::all() {
+        let name = item.name();
+        let key = name.replace('-', "_");
+        let (old, new) = match item.kind {
+            Kind::Bool => continue,
+            Kind::Numbers(..) | Kind::Range(..) => ("1", "2"),
+            Kind::Text(..) => ("'old'", "--webcam"),
+        };
+        let text = format!("{key} = {old}");
+        let flag = format!("--{name}");
+        let inline = format!("{flag}={new}");
+        assert_eq!(merged(&text, &[&flag, new]), ["orbit", &flag, new]);
+        assert_eq!(merged(&text, &[&inline]), ["orbit", &inline]);
+    }
 }

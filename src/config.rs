@@ -6,44 +6,12 @@ use std::io::{ErrorKind, Read};
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
+pub(crate) mod settings;
+use settings::Kind;
 #[cfg(test)]
 mod tests;
 
 const LIMIT: u64 = 64 * 1024;
-
-// Names here are the native switches. TOML describes the feature itself,
-// so `media_alerts = false` becomes `--no-media-alerts`, not a double negative.
-const FLAGS: &str = "
-    no-hide-fullscreen no-hide-games app-notifications allow-noctalia-handoff
-    no-native-sound no-banner-hold no-banner-close no-app-fallback no-notification-center
-    no-expanded-clock app-dnd hide-app-content reserve-space no-file-shelf no-shelf-edge
-    no-shelf-add no-shelf-paste no-shelf-thumbnails persist-shelf no-calendar
-    no-lunar-dates no-month-slide calendar-events no-holiday-vietnam no-holiday-international
-    no-holiday-lunar no-time-tools no-timer-progress no-timer-alerts no-power-alerts
-    no-fullscreen-alerts no-brightness-alerts no-brightness-control no-caps-alerts
-    no-extra-locks no-keyboard-light no-layout-alerts no-fcitx-alerts no-profile-alerts
-    no-media-alerts no-media-volume no-mic-level no-camera-alerts no-capture-alerts
-    no-sharing-alerts no-device-alerts no-audio-alerts no-dnd-alerts no-wifi-alerts
-    no-bluetooth-alerts no-headset-battery no-low-battery-alerts notch-border no-battery
-    shadow touchpad-gestures no-auto-open no-resume-page no-page-transition
-    no-context-open no-button-hover no-auto-sliders no-hover-preview no-scroll-volume
-    no-spectrum cover-hover cover-vinyl cover-blur no-artwork no-player-switcher
-    no-tab-sources no-raise-player no-shuffle-control no-repeat-control no-cover-transition
-    cover-accent synced-lyrics no-player-badge auto-restart no-quick-tools no-quick-wifi
-    no-quick-bluetooth no-quick-mic no-quick-dnd no-system-metrics no-metric-cpu
-    no-metric-ram no-metric-gpu no-metric-cpu-temp no-metric-gpu-temp no-metric-vram
-    gpu-probe webcam webcam-mirror webcam-large no-webcam-capture no-webcam-video
-    webcam-mic clipboard-history no-favorites";
-const NUMBERS: &str = "
-    banner-seconds offset-y shelf-capacity countdown-minutes focus-minutes break-minutes
-    brightness-step low-battery-threshold ui-scale corner-radius background-opacity
-    collapse-delay-ms hover-delay-ms hover-growth volume-step volume-feedback-ms
-    font-scale cover-scale cover-radius webcam-quality webcam-delay";
-const TEXT: &str = "
-    game-apps hide-exceptions game-allow fullscreen-allow monitor-mode monitor-connector
-    notification-backend allow-apps block-apps page-order default-page background-color
-    accent-color motion bounce font-family clock-font font-weight cover-shape favorite-apps";
-const LIVE_KEYS: &str = "background-color accent-color background-opacity notch-border volume-step";
 
 fn config_path(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf> {
     xdg.map(PathBuf::from)
@@ -79,16 +47,6 @@ fn read_config(path: &Path) -> Result<String, String> {
         return Err("configuration exceeds 64 KiB".into());
     }
     Ok(text)
-}
-
-fn contains(list: &str, name: &str) -> bool {
-    list.split_whitespace().any(|item| item == name)
-}
-
-fn flag(name: &str) -> Option<&'static str> {
-    FLAGS
-        .split_whitespace()
-        .find(|item| item.strip_prefix("no-").unwrap_or(item) == name)
 }
 
 type Options = BTreeMap<String, OsString>;
@@ -162,28 +120,33 @@ fn parse(text: &str) -> Result<Options, String> {
             ));
         }
         let name = key.replace('_', "-");
-        let arg = if let Some(native) = flag(&name) {
-            let enabled = value
-                .as_bool()
-                .ok_or_else(|| format!("{key} expects true or false"))?;
-            if enabled == native.starts_with("no-") {
-                continue;
+        let setting =
+            settings::find(&name).ok_or_else(|| format!("unknown setting {key:?}; see --help"))?;
+        let arg = match setting.kind {
+            Kind::Bool => {
+                let native = setting.native;
+                let enabled = value
+                    .as_bool()
+                    .ok_or_else(|| format!("{key} expects true or false"))?;
+                if Some(enabled) == setting.default_enabled() {
+                    continue;
+                }
+                format!("--{native}")
             }
-            format!("--{native}")
-        } else if contains(NUMBERS, &name) {
-            let number = value
-                .as_integer()
-                .and_then(|n| i32::try_from(n).ok())
-                .ok_or_else(|| format!("{key} expects a 32-bit integer"))?;
-            format!("--{name}={number}")
-        } else if contains(TEXT, &name) {
-            let value = value
-                .as_str()
-                .filter(|s| !s.contains('\0'))
-                .ok_or_else(|| format!("{key} expects a string without NUL bytes"))?;
-            format!("--{name}={value}")
-        } else {
-            return Err(format!("unknown setting {key:?}; see --help"));
+            Kind::Range(..) | Kind::Numbers(..) => {
+                let number = value
+                    .as_integer()
+                    .and_then(|n| i32::try_from(n).ok())
+                    .ok_or_else(|| format!("{key} expects a 32-bit integer"))?;
+                format!("--{name}={number}")
+            }
+            Kind::Text(..) => {
+                let value = value
+                    .as_str()
+                    .filter(|s| !s.contains('\0'))
+                    .ok_or_else(|| format!("{key} expects a string without NUL bytes"))?;
+                format!("--{name}={value}")
+            }
         };
         options.insert(name, arg.into());
     }
@@ -216,23 +179,26 @@ fn merge(
         }
         if let Some(name) = name.strip_prefix("--") {
             let key = name.strip_prefix("no-").unwrap_or(name);
-            if let Some(native) = flag(key) {
-                if inline {
-                    return Err(format!("use --{key} or --no-{key} without a value"));
+            if let Some(setting) = settings::find(key) {
+                if setting.kind == Kind::Bool {
+                    let native = setting.native;
+                    if inline {
+                        return Err(format!("use --{key} or --no-{key} without a value"));
+                    }
+                    overrides.insert(
+                        key.to_owned(),
+                        (name == native).then(|| format!("--{native}").into()),
+                    );
+                    continue;
                 }
-                overrides.insert(
-                    key.to_owned(),
-                    (name == native).then(|| format!("--{native}").into()),
-                );
-                continue;
-            }
-            if contains(NUMBERS, name) || contains(TEXT, name) {
-                overrides.insert(name.to_owned(), None);
-                tail.push(arg);
-                if !inline {
-                    tail.extend(iter.next());
+                if key == name {
+                    overrides.insert(name.to_owned(), None);
+                    tail.push(arg);
+                    if !inline {
+                        tail.extend(iter.next());
+                    }
+                    continue;
                 }
-                continue;
             }
         }
         // Removing an inverse flag must never turn `--no-webcam quit`
@@ -247,7 +213,7 @@ fn merge(
     // combined argv. Either CLI spelling of a flag masks its TOML setting.
     let restart_only = options
         .iter()
-        .filter(|(key, _)| !overrides.contains_key(*key) && !contains(LIVE_KEYS, key))
+        .filter(|(key, _)| !overrides.contains_key(*key) && !settings::is_live(key))
         .map(|(key, arg)| (key.clone(), arg.clone()))
         .collect();
     for (key, value) in overrides {
