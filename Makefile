@@ -11,7 +11,12 @@ HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island
 	src/island_sources.h src/island_timer.h src/island_agenda.h src/island_holidays.h \
 	src/island_inbox.h src/island_notifications.h src/island_native.h src/island_shelf_store.h
 
-.PHONY: all clean test-binaries rust
+PREFIX ?= $(HOME)/.local
+SETTINGS_DESKTOP_ID := org.nchh06.Orbit.Settings
+SETTINGS_ICON_SIZES := 16 24 32 48 64 96 128 256 512
+SETTINGS_HICOLOR_DIR := $(DESTDIR)$(PREFIX)/share/icons/hicolor
+
+.PHONY: all clean test-binaries rust install-settings-desktop
 all: build/orbit build/orbit-tabs build/orbit-agenda
 
 rust: build/orbit-tabs build/orbit-agenda
@@ -20,6 +25,19 @@ rust: build/orbit-tabs build/orbit-agenda
 	install -m755 build/orbit-tabs build/rust/orbit-tabs
 	install -m644 build/orbit-agenda build/rust/orbit-agenda
 	install -m644 assets/fonts/Geist.ttf assets/fonts/OFL.txt build/rust/
+	install -m644 assets/icons/orbit.svg build/rust/orbit.svg
+
+install-settings-desktop:
+	install -Dm644 -- "assets/$(SETTINGS_DESKTOP_ID).desktop" \
+		"$(DESTDIR)$(PREFIX)/share/applications/$(SETTINGS_DESKTOP_ID).desktop"
+	install -Dm644 -- assets/icons/orbit.svg \
+		"$(SETTINGS_HICOLOR_DIR)/scalable/apps/$(SETTINGS_DESKTOP_ID).svg"
+	install -Dm644 -- assets/icons/orbit-symbolic.svg \
+		"$(SETTINGS_HICOLOR_DIR)/symbolic/apps/$(SETTINGS_DESKTOP_ID)-symbolic.svg"
+	for size in $(SETTINGS_ICON_SIZES); do \
+		install -Dm644 -- "assets/icons/orbit-$$size.png" \
+			"$(SETTINGS_HICOLOR_DIR)/$${size}x$$size/apps/$(SETTINGS_DESKTOP_ID).png" || exit $$?; \
+	done
 
 test-binaries: $(subst _,-,$(patsubst tests/%.c,build/%,$(wildcard tests/test_*.c)))
 
@@ -218,7 +236,7 @@ build/test-smart-display: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefil
 
 clean:
 	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda \
-		build/rust/Geist.ttf build/rust/OFL.txt
+		build/rust/Geist.ttf build/rust/OFL.txt build/rust/orbit.svg
 	rm -f -- build/test-history build/test-camera build/test-controls
 	rm -f -- build/test-inbox build/test-notifications build/test-native build/test-shelf-store build/test-privacy
 	rm -f -- build/test-timer build/test-agenda build/test-holidays build/orbit-agenda
