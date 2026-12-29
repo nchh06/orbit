@@ -1,5 +1,6 @@
 #include "orbit_settings.h"
 #include "orbit_settings_style.h"
+#include "settings_font.h"
 #include "settings_theme.h"
 
 #include <errno.h>
@@ -1368,6 +1369,7 @@ static void activate(GtkApplication *app, gpointer data)
     }
     load_catalog(ui);
     ui->window = GTK_WINDOW(gtk_application_window_new(app));
+    settings_font_init(ui->window);
     g_object_add_weak_pointer(G_OBJECT(ui->window), (gpointer *)&ui->window);
     style(GTK_WIDGET(ui->window), "orbit-window");
     gtk_window_set_default_size(ui->window, 900, 660);

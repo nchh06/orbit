@@ -36,6 +36,8 @@ if [[ $1 == settings ]]; then
     graphics_env=(KWIN_COMPOSE=O2 KWIN_RENDER_NODES= LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless)
     graphics_mounts=(--dev-bind /dev/udmabuf /dev/udmabuf --tmpfs /sys)
     graphics_mounts+=(--ro-bind "$PWD/src/settings_theme.c" /src/settings_theme.c
+                      --ro-bind "$PWD/src/settings_font.c" /src/settings_font.c
+                      --ro-bind "$PWD/src/settings_font.h" /src/settings_font.h
                       --ro-bind "$PWD/src/settings_theme.h" /src/settings_theme.h)
     deadline=(--kill-after=5s 75s)
 else
@@ -119,6 +121,15 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
             echo "Settings requires a private sandbox, private bus and no GPU nodes" >&2
             exit 1
         fi
+        mkdir /tmp/font-test
+        cc -std=c17 -Wall -Wextra -Wpedantic -Werror -I/src /tests/settings_font.c \
+            /src/settings_font.c $(pkg-config --cflags --libs gtk4) -o /tmp/font-test/check
+        ln -s /tmp/font-test/check /tmp/font-check
+        G_DEBUG=fatal-warnings /tmp/font-check missing
+        printf invalid >/tmp/font-test/Geist.ttf
+        G_DEBUG=fatal-warnings /tmp/font-check invalid
+        cp /build/Geist.ttf /tmp/font-test/Geist.ttf
+        G_DEBUG=fatal-warnings /tmp/font-check bundled
         cc -std=c17 -Wall -Wextra -Wpedantic -Werror -I/src /tests/settings_theme.c \
             /src/settings_theme.c $(pkg-config --cflags --libs gtk4) -o /tmp/theme-test
         G_DEBUG=fatal-warnings /tmp/theme-test

@@ -19,6 +19,7 @@ rust: build/orbit-tabs build/orbit-agenda
 	install -Dm755 target/release/orbit build/rust/orbit
 	install -m755 build/orbit-tabs build/rust/orbit-tabs
 	install -m644 build/orbit-agenda build/rust/orbit-agenda
+	install -m644 assets/fonts/Geist.ttf assets/fonts/OFL.txt build/rust/
 
 test-binaries: $(subst _,-,$(patsubst tests/%.c,build/%,$(wildcard tests/test_*.c)))
 
@@ -216,7 +217,8 @@ build/test-smart-display: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefil
 		build/liborbit-display-test.a $$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
 
 clean:
-	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda
+	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda \
+		build/rust/Geist.ttf build/rust/OFL.txt
 	rm -f -- build/test-history build/test-camera build/test-controls
 	rm -f -- build/test-inbox build/test-notifications build/test-native build/test-shelf-store build/test-privacy
 	rm -f -- build/test-timer build/test-agenda build/test-holidays build/orbit-agenda
