@@ -1,6 +1,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include "settings_theme.h"
 #include "settings_preview.h"
+#include "orbit_settings_style.h"
 
 #include <fcntl.h>
 #include <string.h>
@@ -20,15 +21,30 @@ static const char *const palettes[] = { "obsidian", "midnight", "graphite", "aur
 static const char *const palette_labels[] = { "Obsidian", "Midnight", "Graphite", "Aurora", "Nord" };
 
 typedef struct {
-    const char *canvas, *panel, *text, *accent;
+    const char *canvas, *toolbar, *panel, *input, *line, *text, *muted, *accent, *wash, *on_accent, *error;
 } Colors;
 
 static const Colors colors[N_PALETTES][2] = {
-    { { "#f7f7f8", "#ffffff", "#222228", "#222228" }, { "#111113", "#202023", "#f7f7f8", "#ededef" } },
-    { { "#f4f7ff", "#ffffff", "#172238", "#3458cb" }, { "#10131a", "#1b212b", "#f3f7ff", "#8ba4ff" } },
-    { { "#f8f6fc", "#ffffff", "#262039", "#7146b8" }, { "#18181b", "#242428", "#f8f6fc", "#a78bfa" } },
-    { { "#f2faf7", "#ffffff", "#102e29", "#007566" }, { "#101817", "#1b2826", "#f2faf7", "#5eead4" } },
-    { { "#ebf1f6", "#ffffff", "#253444", "#2d627c" }, { "#242933", "#2e3742", "#f1f7fc", "#88c0d0" } },
+    [OBSIDIAN] = {
+        { "#f7f7f8", "#fcfcfd", "#ffffff", "#ffffff", "#d7d7d8", "#111114", "#5b5b5d", "#222228", "#e1e1e2", "#ffffff", "#993d29" },
+        { "#111113", "#1b1b1c", "#1f1f21", "#1e1e20", "#323234", "#fefefe", "#b2b2b3", "#ededef", "#28282a", "#0e1016", "#ffb3a3" },
+    },
+    [MIDNIGHT] = {
+        { "#f4f7ff", "#fcfdff", "#ffffff", "#ffffff", "#d4d7e0", "#111522", "#5a5d69", "#3458cb", "#e0e6fa", "#ffffff", "#993d29" },
+        { "#10131a", "#1a1c23", "#1e2128", "#1d2027", "#30333a", "#f7f9ff", "#adafb6", "#8ba4ff", "#1d2232", "#0e1016", "#ffb3a3" },
+    },
+    [GRAPHITE] = {
+        { "#f8f6fc", "#fdfcff", "#ffffff", "#ffffff", "#d8d6dd", "#171421", "#5f5c67", "#7146b8", "#eae4f5", "#ffffff", "#993d29" },
+        { "#18181b", "#212124", "#262629", "#252528", "#38373b", "#f9f7ff", "#b1b0b6", "#a78bfa", "#272432", "#0e1016", "#ffb3a3" },
+    },
+    [AURORA] = {
+        { "#f2faf7", "#fbfefd", "#ffffff", "#ffffff", "#d2dad8", "#0f181a", "#586061", "#007566", "#d9ece8", "#ffffff", "#993d29" },
+        { "#101817", "#1a2120", "#1e2625", "#1d2524", "#303837", "#f4fefc", "#abb4b3", "#5eead4", "#182e2b", "#0e1016", "#ffb3a3" },
+    },
+    [NORD] = {
+        { "#ebf1f6", "#f8fbfd", "#ffffff", "#ffffff", "#cdd3d9", "#171e28", "#5b626a", "#2d627c", "#d7e2e9", "#ffffff", "#993d29" },
+        { "#242933", "#2d323b", "#31363f", "#30353e", "#42464f", "#f7fbfc", "#b3b8bc", "#88c0d0", "#2e3943", "#0e1016", "#ffb3a3" },
+    },
 };
 
 typedef struct {
@@ -100,6 +116,8 @@ static gboolean gtk_dark(GtkSettings *settings)
     return dark || strstr(lower, "dark") != NULL;
 }
 
+static void style_page(Theme *theme);
+
 static void apply(Theme *theme)
 {
     GtkWidget *window = GTK_WIDGET(theme->window);
@@ -108,6 +126,7 @@ static void apply(Theme *theme)
         dark = theme->scheme == 1 || (theme->scheme != 2 && gtk_dark(gtk_widget_get_settings(window)));
     }
     theme->dark = dark;
+    style_page(theme);
     g_auto(GStrv) existing = gtk_widget_get_css_classes(window);
     g_autoptr(GPtrArray) classes = g_ptr_array_new();
     for (char **item = existing; item && *item; item++) {
@@ -308,40 +327,33 @@ static const char *const appearance_css[] = {
 
 static void style_page(Theme *theme)
 {
-    /* GTK named colors are global. Scope the selectors; resolve colors per window via rules below. */
+    const Colors *c = &colors[theme->palette][theme->dark];
     g_autoptr(GString) css = g_string_new(NULL);
-    for (int p = 0; p < N_PALETTES; p++) {
-        for (int d = 0; d <= 1; d++) {
-            const Colors *c = &colors[p][d];
-            g_autofree char *prefix = g_strdup_printf(".orbit-%s.orbit-%s ", palettes[p], d ? "dark" : "light");
-            const char *tokens[] = { "@orbit_app_canvas", "@orbit_app_panel", "@orbit_app_text", "@orbit_app_accent" };
-            const char *values[] = { c->canvas, c->panel, c->text, c->accent };
-            for (const char *const *chunk = appearance_css; *chunk; chunk++) {
-                g_auto(GStrv) rules = g_strsplit(*chunk, "}", -1);
-                for (char **rule = rules; *rule && **rule; rule++) {
-                    g_string_append(css, prefix);
-                    for (const char *s = *rule; *s;) {
-                        guint k = 0;
-                        for (; k < G_N_ELEMENTS(tokens); k++)
-                            if (g_str_has_prefix(s, tokens[k]))
-                                break;
-                        if (k < G_N_ELEMENTS(tokens)) {
-                            g_string_append(css, values[k]);
-                            s += strlen(tokens[k]);
-                        } else {
-                            g_string_append_c(css, *s++);
-                        }
-                    }
-                    g_string_append_c(css, '}');
-                }
-            }
-        }
+    for (const char *const *rule = css_rules; *rule; rule++)
+        g_string_append(css, *rule);
+    for (const char *const *rule = appearance_css; *rule; rule++)
+        g_string_append(css, *rule);
+
+    /* Substitute literal colors, not global GTK named colors or user input. */
+    g_string_replace(css, "@orbit_app_canvas", c->canvas, 0);
+    g_string_replace(css, "@orbit_app_toolbar", c->toolbar, 0);
+    g_string_replace(css, "@orbit_app_panel", c->panel, 0);
+    g_string_replace(css, "@orbit_app_input", c->input, 0);
+    g_string_replace(css, "@orbit_app_line", c->line, 0);
+    g_string_replace(css, "@orbit_app_text", c->text, 0);
+    g_string_replace(css, "@orbit_app_muted", c->muted, 0);
+    g_string_replace(css, "@orbit_app_accent", c->accent, 0);
+    g_string_replace(css, "@orbit_app_wash", c->wash, 0);
+    g_string_replace(css, "@orbit_app_on_accent", c->on_accent, 0);
+    g_string_replace(css, "@orbit_app_error", c->error, 0);
+
+    if (!theme->css) {
+        theme->css = gtk_css_provider_new();
+        theme->display = g_object_ref(gtk_widget_get_display(GTK_WIDGET(theme->window)));
+        gtk_style_context_add_provider_for_display(theme->display, GTK_STYLE_PROVIDER(theme->css),
+                                                   GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
     }
-    theme->css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(theme->css, css->str);
-    theme->display = g_object_ref(gtk_widget_get_display(GTK_WIDGET(theme->window)));
-    gtk_style_context_add_provider_for_display(theme->display, GTK_STYLE_PROVIDER(theme->css),
-                                               GTK_STYLE_PROVIDER_PRIORITY_USER + 2);
 }
 
 static void miniature_rect(cairo_t *cr, const char *color, double opacity,
@@ -585,7 +597,6 @@ static void wrap_main(Theme *theme)
 
 static void build_page(Theme *theme)
 {
-    style_page(theme);
     theme->page = box(GTK_ORIENTATION_VERTICAL, 0, "orbit-appearance-page");
     gtk_stack_add_named(GTK_STACK(theme->stack), theme->page, "appearance");
 

@@ -36,6 +36,7 @@ if [[ $1 == settings ]]; then
     graphics_env=(KWIN_COMPOSE=O2 KWIN_RENDER_NODES= LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless)
     graphics_mounts=(--dev-bind /dev/udmabuf /dev/udmabuf --tmpfs /sys)
     graphics_mounts+=(--ro-bind "$PWD/src/settings_theme.c" /src/settings_theme.c
+                      --ro-bind "$PWD/src/orbit_settings_style.h" /src/orbit_settings_style.h
                       --ro-bind "$PWD/src/settings_font.c" /src/settings_font.c
                       --ro-bind "$PWD/src/settings_font.h" /src/settings_font.h
                       --ro-bind "$PWD/src/settings_preview.c" /src/settings_preview.c

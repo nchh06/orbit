@@ -1,5 +1,4 @@
 #include "orbit_settings.h"
-#include "orbit_settings_style.h"
 #include "settings_font.h"
 #include "settings_preview.h"
 #include "settings_theme.h"
@@ -30,8 +29,6 @@ struct Settings {
     Field *fields;
     char *details[2];
     GtkWindow *window;
-    GtkCssProvider *css;
-    GdkDisplay *display;
     GtkWidget *title, *tabs, *tab_row, *categories, *category_menu, *search, *scroller, *page, *heading;
     GtkWidget *header, *header_start, *compact_toolbar, *action_scroll, *category_scroll, *more_scroll;
     GtkWidget *more, *more_label, *stage, *scene_rail, *scene_inline, *scene;
@@ -1474,15 +1471,6 @@ static void activate(GtkApplication *app, gpointer data)
     g_signal_connect(ui->window, "close-request", G_CALLBACK(close_requested), ui);
     g_signal_connect(ui->window, "realize", G_CALLBACK(window_realize), ui);
 
-    ui->css = gtk_css_provider_new();
-    g_autoptr(GString) stylesheet = g_string_new(NULL);
-    for (const char *const *rule = css_rules; *rule; rule++)
-        g_string_append(stylesheet, *rule);
-    gtk_css_provider_load_from_string(ui->css, stylesheet->str);
-    ui->display = g_object_ref(gtk_widget_get_display(GTK_WIDGET(ui->window)));
-    gtk_style_context_add_provider_for_display(ui->display, GTK_STYLE_PROVIDER(ui->css),
-                                               GTK_STYLE_PROVIDER_PRIORITY_USER + 1);
-
     ui->header = gtk_header_bar_new();
     gtk_header_bar_set_show_title_buttons(GTK_HEADER_BAR(ui->header), TRUE);
     /* Do not inherit the desktop's decoration button list for this window. */
@@ -1660,10 +1648,6 @@ int orbit_settings_run(void *ctx)
     g_signal_connect(app, "activate", G_CALLBACK(activate), &ui);
     int status = g_application_run(G_APPLICATION(app), 0, NULL);
     g_object_unref(app);
-    if (ui.css)
-        gtk_style_context_remove_provider_for_display(ui.display, GTK_STYLE_PROVIDER(ui.css));
-    g_clear_object(&ui.css);
-    g_clear_object(&ui.display);
     for (int i = 0; i < ui.count; i++) {
         Field *field = &ui.fields[i];
         forget_pending(field);
