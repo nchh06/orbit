@@ -117,7 +117,7 @@ typedef struct {
     gboolean no_timer_progress, no_timer_alerts;
     gboolean no_resume_page, no_context_open;
     IslandPage resume_page, default_page;
-    gboolean resume_saved, resume_time, resume_sources;
+    gboolean resume_saved, resume_sources;
     int recent_timer;
     IslandAudio *audio;
     IslandArtwork *artwork;
@@ -446,9 +446,11 @@ static Geometry target_geometry(const Preview *p, IslandMediaSnapshot media)
 {
     const double rounding = (double)p->corner_radius / DEFAULT_CORNER_RADIUS;
     if (p->expanded) {
-        if (p->scene.page == PAGE_HOME)
+        /* Keep the header under the pointer when switching between Home and Time. */
+        if (p->scene.page == PAGE_HOME || p->scene.page == PAGE_TIME)
             return (Geometry){ p->scene.no_calendar ? 440 : NOTCH_WIDTH,
-                               p->scene.display_available ? VIEW_HEIGHT : 208, p->corner_radius, 1 };
+                               p->scene.page == PAGE_TIME || p->scene.display_available ? VIEW_HEIGHT : 208,
+                               p->corner_radius, 1 };
         int height = p->scene.page == PAGE_CALENDAR ? ISLAND_CALENDAR_HEIGHT : VIEW_HEIGHT;
         if (p->scene.page == PAGE_QUICK && p->scene.quick && p->scene.quick->camera_on)
             height = p->scene.quick->camera_large ? ISLAND_CALENDAR_HEIGHT : VIEW_HEIGHT;
@@ -563,7 +565,7 @@ static void update_timers(Preview *p, gint64 now)
     const gboolean preview = p->scene.display_available && p->scene.page == PAGE_HOME &&
         !p->scene.sources_open && (p->scene.display_kind == ORBIT_DISPLAY_TIMER ||
                                   p->scene.display_kind == ORBIT_DISPLAY_AUTO);
-    if (!p->scene.time_open && ((p->expanded && !preview) || p->no_timer_progress))
+    if (p->scene.page != PAGE_TIME && ((p->expanded && !preview) || p->no_timer_progress))
         return;
     for (int i = 0; i < 3; i++) {
         if (completed || island_timer_snapshot(&p->timer, i, now).running) {
@@ -702,7 +704,7 @@ static IslandScene scene_now(const Preview *p)
     if (p->agenda)
         island_agenda_snapshot(p->agenda, &scene);
     if (scene.time_tools) {
-        const gboolean editing = scene.time_open && scene.time_mode < 3;
+        const gboolean editing = scene.page == PAGE_TIME && scene.time_mode < 3;
         int mode = editing ? scene.time_mode : p->recent_timer;
         IslandTimerSnapshot t = island_timer_snapshot(&p->timer, mode, now);
         if (!editing && !t.running) {
@@ -766,7 +768,7 @@ static void compact_scene(const Preview *p, IslandScene *scene)
     scene->system_notice = scene->expanded_notice = NULL;
     scene->audio_feedback = ISLAND_AUDIO_FEEDBACK_NONE;
     scene->page = PAGE_HOME;
-    scene->page_transition = scene->sources_open = scene->time_open = FALSE;
+    scene->page_transition = scene->sources_open = FALSE;
     scene->page_progress = 1;
     scene->quick = NULL;
     scene->brightness_notice = FALSE;
@@ -926,8 +928,8 @@ static gboolean close_later(gpointer data)
         p->drag_kind == DRAG_NONE && (p->smoke || !pointer_inside(p))) {
         if (!p->no_resume_page && !p->smoke) {
             p->resume_saved = TRUE;
-            p->resume_page = p->scene.page;
-            p->resume_time = p->scene.time_open;
+            /* A timer can keep running without pulling the next hover into Time. */
+            p->resume_page = p->scene.page == PAGE_TIME ? PAGE_HOME : p->scene.page;
             p->resume_sources = p->scene.sources_open;
         }
         set_expanded(p, FALSE);
@@ -1104,7 +1106,7 @@ static void update_slider(Preview *p)
         return;
     int target = 0;
     if (p->expanded && page_input_ready(p) && p->scene.page == PAGE_HOME &&
-        !p->scene.sources_open && !p->scene.time_open) {
+        !p->scene.sources_open) {
         if (p->drag_kind == DRAG_VOLUME || p->drag_kind == DRAG_BRIGHTNESS)
             target = p->drag_kind == DRAG_VOLUME ? 1 : 2;
         else if (p->pointer_present && p->drag_kind == DRAG_NONE) {
@@ -1359,7 +1361,7 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
             clear_notice(p);
     }
     const gboolean metrics_visible = kind == ORBIT_DISPLAY_PERFORMANCE &&
-        (p->expanded ? p->scene.page == PAGE_HOME && !p->scene.time_open && !p->scene.sources_open :
+        (p->expanded ? p->scene.page == PAGE_HOME && !p->scene.sources_open :
          !p->scene.system_notice && p->feedback == ISLAND_AUDIO_FEEDBACK_NONE);
     if (!metrics_visible || p->expanded) {
         p->gauge_started = 0;
@@ -2064,7 +2066,7 @@ static void update_vinyl(Preview *p, IslandMediaSnapshot media)
 {
     p->spinning = p->scene.cover_vinyl && p->motion != MOTION_OFF && has_visible_output(p) &&
         media.has_player && media.playing && p->scene.page == PAGE_HOME &&
-        !p->scene.time_open && !p->scene.sources_open && !p->scene.system_notice &&
+        !p->scene.sources_open && !p->scene.system_notice &&
         !p->scene.app_name && island_artwork_get(p->artwork, media.art_url);
     if (p->spinning)
         ensure_tick(p);
@@ -2275,14 +2277,13 @@ static void set_expanded(Preview *p, gboolean expanded)
         island_agenda_refresh(p->agenda);
         p->resume_page = PAGE_HOME;
         p->resume_saved = FALSE;
-        p->resume_time = p->resume_sources = FALSE;
+        p->resume_sources = FALSE;
     }
     if (!expanded) {
         if (leaving_tools)
             island_tools_close(&p->tools);
         p->context_slider = 0;
         leave_calendar(p);
-        p->scene.time_open = FALSE;
         close_sources(p);
         reset_center_detail(p);
         p->scene.page = PAGE_HOME;
@@ -2309,7 +2310,7 @@ static void shelf_next_preview(Preview *p);
 
 /* Use the same snapshot as the renderer. A transient notice masks timers
  * and playback; never dispatch to a control hidden behind it. */
-static gboolean open_visible_content(Preview *p)
+static gboolean open_visible_content(Preview *p, gboolean clicked)
 {
     IslandScene s = scene_now(p);
     if (p->banner_id) {
@@ -2349,8 +2350,8 @@ static gboolean open_visible_content(Preview *p)
         return TRUE;
     }
     if (s.time_tools && (s.system_notice ? p->notice_timer != 0 :
-        s.timer_active && (s.display_kind == ORBIT_DISPLAY_AUTO || s.display_kind == ORBIT_DISPLAY_TIMER))) {
-        p->scene.time_open = TRUE;
+        clicked && s.timer_active && (s.display_kind == ORBIT_DISPLAY_AUTO || s.display_kind == ORBIT_DISPLAY_TIMER))) {
+        p->scene.page = PAGE_TIME;
         p->scene.time_mode = s.system_notice ? p->notice_timer - 1 : s.timer_mode;
         return TRUE;
     }
@@ -2359,12 +2360,12 @@ static gboolean open_visible_content(Preview *p)
 
 /* Only automatic pointer dismissal records a destination. Explicit navigation
  * (including a file drop) bypasses this path and consumes the saved state. */
-static void open_compact(Preview *p)
+static void expand_compact(Preview *p, gboolean clicked)
 {
     if (p->expanded)
         return;
     IslandScene *s = &p->scene;
-    const gboolean contextual = !p->no_context_open && open_visible_content(p);
+    const gboolean contextual = !p->no_context_open && open_visible_content(p, clicked);
     if (!contextual) {
         const gboolean resume = p->resume_saved && !p->no_resume_page &&
                                 island_view_page_enabled(s, p->resume_page);
@@ -2381,8 +2382,8 @@ static void open_compact(Preview *p)
         } else if (page == PAGE_QUICK && s->quick && !s->quick->enabled[5]) {
             s->page = PAGE_QUICK;
             island_tools_open(&p->tools);
-        } else if (resume && p->resume_time) {
-            s->time_open = s->time_mode == 3 ? s->agenda_enabled : s->time_tools;
+        } else if (page == PAGE_TIME && island_view_page_enabled(s, PAGE_TIME)) {
+            s->page = PAGE_TIME;
         } else if (resume && p->resume_sources && p->sources && !p->no_player_switcher &&
                    media_snapshot(p).has_player) {
             s->sources_open = TRUE;
@@ -2391,6 +2392,16 @@ static void open_compact(Preview *p)
         }
     }
     set_expanded(p, TRUE);
+}
+
+static void open_compact(Preview *p)
+{
+    expand_compact(p, FALSE);
+}
+
+static void open_clicked_content(Preview *p)
+{
+    expand_compact(p, TRUE);
 }
 
 static void pointer_move(GtkEventControllerMotion *controller, double x, double y,
@@ -2528,7 +2539,7 @@ static gboolean display_manual_ended(gpointer data)
 static gboolean change_display(Preview *p, int choice)
 {
     if (!p->expanded || p->smoke || p->focus != ISLAND_FOCUS_NORMAL || p->scene.page != PAGE_HOME ||
-        !page_input_ready(p) || output_busy(p) || p->scene.time_open || p->scene.sources_open)
+        !page_input_ready(p) || output_busy(p) || p->scene.sources_open)
         return FALSE;
     const gint64 now = g_get_monotonic_time();
     const IslandMediaSnapshot media = media_snapshot(p);
@@ -2587,8 +2598,6 @@ static gboolean scroll_volume(GtkEventControllerScroll *controller, double dx,
     }
     if (p->scene.page != PAGE_HOME)
         return FALSE;
-    if (p->scene.time_open)
-        return TRUE;
     if (p->scene.sources_open) {
         const IslandScene scene = scene_now(p);
         p->scene.source_offset = CLAMP(scene.source_offset + (dy > 0 ? 1 : -1),
@@ -2682,7 +2691,6 @@ static void show_page(Preview *p, IslandPage page)
     if (page == PAGE_QUICK && p->scene.page != PAGE_QUICK)
         island_tools_open(&p->tools);
     p->context_slider = 0;
-    p->scene.time_open = FALSE;
     close_sources(p);
     if (p->scene.page == PAGE_CALENDAR && page != PAGE_CALENDAR)
         leave_calendar(p);
@@ -3146,7 +3154,7 @@ static void export_end(GtkDragSource *source, GdkDrag *drag, gboolean delete_dat
 static void step_page(Preview *p, int step)
 {
     const IslandScene *s = &p->scene;
-    if (!p->expanded || s->expansion < .85 || s->time_open || s->sources_open ||
+    if (!p->expanded || s->expansion < .85 || s->sources_open ||
         p->drag_kind != DRAG_NONE || p->panel.drop_active || p->exporting ||
         (s->page == PAGE_QUICK && s->quick && s->quick->camera_on))
         return;
@@ -3406,25 +3414,6 @@ static void dispatch_press(double x, double y, Preview *p)
     }
     if (center_click(p, &scene, x, y))
         return;
-    if (p->expanded && !p->scene.sources_open && p->scene.page == PAGE_HOME &&
-        (p->scene.time_tools || p->scene.agenda_enabled)) {
-        int hit = island_view_time_hit(&scene, x, y);
-        if (scene.time_open || hit == 0) {
-            if (hit == 0 || hit == 1) {
-                p->context_slider = 0;
-                p->scene.time_open = hit == 0;
-                update_slider(p);
-                retarget_geometry(p, scene.media, 180000);
-            } else if (hit >= 2 && hit <= 5) {
-                p->scene.time_mode = hit - 2;
-            } else if (hit >= 6 && hit <= 9 && scene.time_mode < 3) {
-                p->recent_timer = scene.time_mode;
-                island_timer_action(&p->timer, scene.time_mode, hit, g_get_monotonic_time());
-            }
-            gtk_widget_queue_draw(p->area);
-            return;
-        }
-    }
     if (p->scene.sources_open) {
         const int hit = island_view_source_hit(&scene, x, y);
         if (hit == -2) {
@@ -3448,6 +3437,17 @@ static void dispatch_press(double x, double y, Preview *p)
             show_page(p, page);
             return;
         }
+    }
+    if (p->scene.page == PAGE_TIME) {
+        const int hit = island_view_time_hit(&scene, x, y);
+        if (hit >= 2 && hit <= 5) {
+            p->scene.time_mode = hit - 2;
+        } else if (hit >= 6 && hit <= 9 && scene.time_mode < 3) {
+            p->recent_timer = scene.time_mode;
+            island_timer_action(&p->timer, scene.time_mode, hit, g_get_monotonic_time());
+        }
+        gtk_widget_queue_draw(p->area);
+        return;
     }
     if (p->scene.page == PAGE_QUICK) {
         if (p->expanded && p->scene.expansion >= .85 && p->scene.page_progress >= .85) {
@@ -3483,7 +3483,7 @@ static void dispatch_press(double x, double y, Preview *p)
 
     switch (hit) {
     case ISLAND_HIT_BODY:
-        open_compact(p);
+        open_clicked_content(p);
         break;
     case ISLAND_HIT_TOGGLE:
         if (live_media && scene.media.can_toggle) {
@@ -3678,12 +3678,6 @@ static gboolean key_pressed(GtkEventControllerKey *controller, guint keyval,
         return TRUE;
     if (keyval != GDK_KEY_Escape)
         return FALSE;
-    if (p->scene.time_open) {
-        p->scene.time_open = FALSE;
-        retarget_geometry(p, media_snapshot(p), 180000);
-        gtk_widget_queue_draw(p->area);
-        return TRUE;
-    }
     if (p->scene.sources_open) {
         close_sources(p);
         return TRUE;
@@ -4129,7 +4123,7 @@ static gboolean parse_page(const char *name, IslandPage *page)
 {
     static const char *const names[] = {
         [PAGE_HOME] = "home", [PAGE_SHELF] = "shelf", [PAGE_CALENDAR] = "calendar",
-        [PAGE_NOTIFICATIONS] = "notifications", [PAGE_QUICK] = "quick"
+        [PAGE_NOTIFICATIONS] = "notifications", [PAGE_QUICK] = "quick", [PAGE_TIME] = "time"
     };
     for (guint i = 0; i < G_N_ELEMENTS(names); ++i)
         if (g_str_equal(name, names[i])) {
@@ -4144,12 +4138,19 @@ static gboolean parse_page_order(IslandScene *s, const char *csv)
     g_auto(GStrv) names = g_strsplit(csv, ",", -1);
     IslandPage order[G_N_ELEMENTS(s->page_order)];
     gboolean seen[G_N_ELEMENTS(order)] = {0};
-    if (g_strv_length(names) != G_N_ELEMENTS(order))
+    const guint count = g_strv_length(names);
+    if (count != G_N_ELEMENTS(order) && count != G_N_ELEMENTS(order) - 1)
         return FALSE;
-    for (guint i = 0; i < G_N_ELEMENTS(order); ++i) {
+    for (guint i = 0; i < count; ++i) {
         if (!parse_page(names[i], &order[i]) || seen[order[i]])
             return FALSE;
         seen[order[i]] = TRUE;
+    }
+    /* Existing five-page configurations keep their order. */
+    if (count < G_N_ELEMENTS(order)) {
+        if (seen[PAGE_TIME])
+            return FALSE;
+        order[count] = PAGE_TIME;
     }
     memcpy(s->page_order, order, sizeof order);
     return TRUE;
@@ -4303,7 +4304,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "notch-border", 0, 0, G_OPTION_ARG_NONE, &notch_border, "Show a border in Orbit", NULL },
         { "no-battery", 0, 0, G_OPTION_ARG_NONE, &no_battery, "Hide the Orbit battery indicator", NULL },
         { "shadow", 0, 0, G_OPTION_ARG_NONE, &p.scene.shadow, "Draw a soft shadow", NULL },
-        { "page-order", 0, 0, G_OPTION_ARG_STRING, &page_order, "Page order: home,shelf,calendar,notifications,quick", "CSV" },
+        { "page-order", 0, 0, G_OPTION_ARG_STRING, &page_order, "Page order: home,shelf,calendar,notifications,quick,time", "CSV" },
         { "default-page", 0, 0, G_OPTION_ARG_STRING, &default_page, "Page to open when not resuming or following content", "PAGE" },
         { "touchpad-gestures", 0, 0, G_OPTION_ARG_NONE, &touchpad_gestures, "Three-finger swipe: vertical to open/close, horizontal to switch pages", NULL },
         { "ui-scale", 0, 0, G_OPTION_ARG_INT, &p.ui_scale, "Scale the overlay without changing reserved space (85–120; default 100)", "PERCENT" },
@@ -4413,7 +4414,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     }
     if ((default_page && !parse_page(default_page, &p.default_page)) ||
         (page_order && !parse_page_order(&p.scene, page_order))) {
-        return config_error(diagnostic, capacity, "Use home, shelf, calendar, notifications or quick for --default-page and each exactly once in --page-order.\n");
+        return config_error(diagnostic, capacity, "Use home, shelf, calendar, notifications, quick or time for --default-page and each exactly once in --page-order (time may be omitted).\n");
     }
     const gboolean native = g_strcmp0(notification_backend, "native") == 0;
     const gboolean mirror = g_strcmp0(notification_backend, "mirror") == 0;

@@ -1115,7 +1115,7 @@ static void draw_app_banner(PangoLayout *layout, cairo_t *cr, const IslandScene 
 }
 
 static const IslandPage default_pages[] = {
-    PAGE_HOME, PAGE_SHELF, PAGE_CALENDAR, PAGE_NOTIFICATIONS, PAGE_QUICK
+    PAGE_HOME, PAGE_SHELF, PAGE_CALENDAR, PAGE_NOTIFICATIONS, PAGE_QUICK, PAGE_TIME
 };
 
 IslandPage island_view_page_at(const IslandScene *s, guint position)
@@ -1134,12 +1134,13 @@ gboolean island_view_page_enabled(const IslandScene *s, IslandPage page)
     case PAGE_CALENDAR: return s->panel && !s->no_calendar;
     case PAGE_NOTIFICATIONS: return s->notification_center;
     case PAGE_QUICK: return s->quick != NULL;
+    case PAGE_TIME: return s->time_tools || s->agenda_enabled;
     }
     return FALSE;
 }
 
 typedef enum {
-    HEADER_HOME, HEADER_TIME, HEADER_SHELF, HEADER_BELL, HEADER_QUICK, HEADER_COUNT
+    HEADER_HOME, HEADER_TIME, HEADER_SHELF, HEADER_BELL, HEADER_QUICK, HEADER_CALENDAR, HEADER_COUNT
 } HeaderSlot;
 
 enum {
@@ -1155,11 +1156,13 @@ typedef struct {
 static HomeHeader home_header(const IslandScene *s)
 {
     const gboolean home = s->page == PAGE_HOME;
+    const gboolean time = s->page == PAGE_TIME;
     const gboolean enabled[] = {
-        TRUE, home && (s->time_tools || s->agenda_enabled),
+        TRUE, (home || time) && island_view_page_enabled(s, PAGE_TIME),
         island_view_page_enabled(s, PAGE_SHELF),
-        home && island_view_page_enabled(s, PAGE_NOTIFICATIONS),
-        home && island_view_page_enabled(s, PAGE_QUICK)
+        (home || time) && island_view_page_enabled(s, PAGE_NOTIFICATIONS),
+        (home || time) && island_view_page_enabled(s, PAGE_QUICK),
+        time && island_view_page_enabled(s, PAGE_CALENDAR)
     };
     HomeHeader row = {.x = {[HEADER_HOME] = NOTCH_HOME_X}, .last = NOTCH_HOME_X};
     for (int i = HEADER_TIME; i < HEADER_COUNT; ++i) {
@@ -1170,7 +1173,7 @@ static HomeHeader home_header(const IslandScene *s)
     }
 
     /* Reuse the occupied page slots without moving Home, time or controls. */
-    const HeaderSlot shortcuts[] = {HEADER_SHELF, HEADER_BELL, HEADER_QUICK};
+    const HeaderSlot shortcuts[] = {HEADER_SHELF, HEADER_BELL, HEADER_QUICK, HEADER_CALENDAR};
     double positions[G_N_ELEMENTS(shortcuts)];
     guint count = 0;
     for (guint i = 0; i < G_N_ELEMENTS(shortcuts); ++i)
@@ -1184,9 +1187,10 @@ static HomeHeader home_header(const IslandScene *s)
             case PAGE_SHELF: slot = HEADER_SHELF; break;
             case PAGE_NOTIFICATIONS: slot = HEADER_BELL; break;
             case PAGE_QUICK: slot = HEADER_QUICK; break;
+            case PAGE_CALENDAR: slot = HEADER_CALENDAR; break;
             default: continue;
             }
-            if (enabled[slot])
+            if (enabled[slot] && next < count)
                 row.x[slot] = positions[next++];
         }
     }
@@ -1302,7 +1306,7 @@ static double notch_nav_alpha(const IslandScene *s)
 
 static double home_shortcut_alpha(const IslandScene *s)
 {
-    if (s->app_name || s->sources_open || s->time_open)
+    if (s->app_name || s->sources_open)
         return 0;
     return notch_nav_alpha(s);
 }
@@ -1423,7 +1427,8 @@ static gboolean notch_header_hit(const IslandScene *s, double x, double y, doubl
 
 gboolean island_view_shelf_hit(const IslandScene *s, double x, double y)
 {
-    return s->expansion >= .85 && s->page == PAGE_HOME && home_slot_hit(s, HEADER_SHELF, x, y);
+    return s->expansion >= .85 && (s->page == PAGE_HOME || s->page == PAGE_TIME) &&
+        home_slot_hit(s, HEADER_SHELF, x, y);
 }
 
 gboolean island_view_quick_hit(const IslandScene *s, double x, double y)
@@ -1439,13 +1444,21 @@ static gboolean rect_hit(cairo_rectangle_t r, double x, double y)
 
 gboolean island_view_nav_hit(const IslandScene *s, double x, double y, IslandPage *page)
 {
-    if (s->app_name || s->sources_open || s->time_open)
+    if (s->app_name || s->sources_open)
         return FALSE;
     IslandPage target;
     if (home_slot_hit(s, HEADER_HOME, x, y))
         target = PAGE_HOME;
     else if (home_slot_hit(s, HEADER_SHELF, x, y))
         target = PAGE_SHELF;
+    else if (s->page == PAGE_HOME && home_slot_hit(s, HEADER_TIME, x, y))
+        target = PAGE_TIME;
+    else if (s->page == PAGE_TIME && home_slot_hit(s, HEADER_CALENDAR, x, y))
+        target = PAGE_CALENDAR;
+    else if (s->page == PAGE_TIME && home_slot_hit(s, HEADER_BELL, x, y))
+        target = PAGE_NOTIFICATIONS;
+    else if (s->page == PAGE_TIME && home_slot_hit(s, HEADER_QUICK, x, y))
+        target = PAGE_QUICK;
     else if (s->page == PAGE_HOME && notch_calendar_alpha(s) >= .5 &&
              notch_page_progress(s) >= .12 && island_view_contains(s, x, y) &&
              x - s->x - island_view_page_offset(s) >= NOTCH_CALENDAR_X &&
@@ -1568,8 +1581,7 @@ typedef struct {
 static AutoSliders auto_sliders(const IslandScene *s)
 {
     AutoSliders a = {0};
-    if (!s->auto_sliders || s->page != PAGE_HOME || s->app_name || s->sources_open ||
-        s->time_open)
+    if (!s->auto_sliders || s->page != PAGE_HOME || s->app_name || s->sources_open)
         return a;
 
     const gboolean output = s->demo_media || s->audio.has_output;
@@ -1715,8 +1727,14 @@ static void draw_home_shortcuts(PangoLayout *layout, cairo_t *cr, const IslandSc
         if (notch_slider_covers_slot(s, row.x[i]))
             row.x[i] = 0;
     const double y = NOTCH_HEADER_Y;
-    if (row.x[HEADER_TIME])
-        time_clock_mark(cr, row.x[HEADER_TIME], y, 6.5, accent, alpha);
+    if (row.x[HEADER_TIME]) {
+        const double x = row.x[HEADER_TIME];
+        if (s->page == PAGE_TIME) {
+            ink(cr, accent, .15 * alpha);
+            dot(cr, x, y, 11);
+        }
+        time_clock_mark(cr, x, y, 6.5, accent, alpha);
+    }
     if (row.x[HEADER_SHELF]) {
         const double x = row.x[HEADER_SHELF];
         notch_nav_mark(cr, PAGE_SHELF, x, y, 0xc8d0cb, alpha);
@@ -1752,6 +1770,8 @@ static void draw_home_shortcuts(PangoLayout *layout, cairo_t *cr, const IslandSc
             cairo_fill(cr);
         }
     }
+    if (row.x[HEADER_CALENDAR])
+        notch_nav_mark(cr, PAGE_CALENDAR, row.x[HEADER_CALENDAR], y, 0xc8d0cb, alpha);
 }
 
 static void notch_header(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
@@ -1764,8 +1784,8 @@ static void notch_header(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
     const double nav = notch_nav_alpha(s);
     if (nav > 0) {
         notch_nav_mark(cr, PAGE_HOME, row.x[HEADER_HOME], NOTCH_HEADER_Y,
-                       s->page == PAGE_HOME ? 0xffffff : 0x858785, nav);
-        if (s->page != PAGE_HOME && row.x[HEADER_SHELF]) {
+                       s->page == PAGE_HOME || s->page == PAGE_TIME ? 0xffffff : 0x858785, nav);
+        if (s->page != PAGE_HOME && s->page != PAGE_TIME && row.x[HEADER_SHELF]) {
             const double x = row.x[HEADER_SHELF];
             notch_nav_mark(cr, PAGE_SHELF, x, NOTCH_HEADER_Y,
                            s->page == PAGE_SHELF ? 0xffffff : 0x858785, nav);
@@ -1775,8 +1795,9 @@ static void notch_header(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
             }
         }
     }
-    if (s->page == PAGE_HOME) {
+    if (s->page == PAGE_HOME || s->page == PAGE_TIME)
         draw_home_shortcuts(layout, cr, s, row, accent);
+    if (s->page == PAGE_HOME) {
         if (s->auto_sliders) {
             draw_auto_sliders(layout, cr, s, accent, alpha);
         } else {
@@ -1963,7 +1984,7 @@ int island_view_notice_hit(const IslandScene *s, double x, double y)
 {
     if (!s->notification_center || s->app_name || !island_view_contains(s, x, y))
         return 0;
-    if (s->page == PAGE_HOME)
+    if (s->page == PAGE_HOME || s->page == PAGE_TIME)
         return home_slot_hit(s, HEADER_BELL, x, y) ? 1 : 0;
     x -= s->x;
     y -= s->y;
@@ -2282,7 +2303,7 @@ static double source_list_alpha(const IslandScene *s)
 
 int island_view_source_hit(const IslandScene *s, double x, double y)
 {
-    if (s->app_name || !s->sources_open || s->time_open || s->page != PAGE_HOME ||
+    if (s->app_name || !s->sources_open || s->page != PAGE_HOME ||
         !island_view_contains(s, x, y))
         return -1;
     const double alpha = source_list_alpha(s);
@@ -2438,6 +2459,7 @@ static void draw_source_list(PangoLayout *layout, cairo_t *cr, const IslandScene
 }
 
 static const char *const time_modes[] = {"Đếm ngược", "Bấm giờ", "Pomodoro", "Lịch hẹn"};
+static const char *const time_modes_en[] = {"Countdown", "Stopwatch", "Pomodoro", "Agenda"};
 
 typedef struct {
     double left, width, tab_top, card_top, card_height, actions_top;
@@ -2477,21 +2499,18 @@ static gboolean time_rect(double x, double y, double left, double top, double w,
 
 int island_view_time_hit(const IslandScene *s, double x, double y)
 {
-    if (s->app_name || s->sources_open || s->page != PAGE_HOME ||
-        (!s->time_tools && !s->agenda_enabled) ||
+    if (s->app_name || s->sources_open || !island_view_page_enabled(s, PAGE_TIME))
+        return -1;
+    if (s->page == PAGE_HOME)
+        return home_slot_hit(s, HEADER_TIME, x, y) ? 0 : -1;
+    if (s->page != PAGE_TIME || s->expansion < .85 || notch_page_progress(s) < .85 ||
         !island_view_contains(s, x, y))
         return -1;
-    if (!s->time_open)
-        return home_slot_hit(s, HEADER_TIME, x, y) ? 0 : -1;
-    x -= s->x;
+    x -= s->x + island_view_page_offset(s);
     y -= s->y;
-    const double alpha = source_list_alpha(s);
-    if (alpha < .12)
+    const double alpha = notch_header_alpha(s);
+    if (alpha < .12 || y < NOTCH_HEADER)
         return -1;
-    const SourceList header = source_list(s);
-    if (fabs(x - source_button_x(header, 0)) <= SOURCE_BUTTON_WIDTH / 2 &&
-        fabs(y - header.title_y) <= SOURCE_BUTTON_HALF)
-        return 1;
     const TimePanel g = time_panel(s);
     if (g.count > 1 && time_control_alpha(s, alpha, g.tab_top + 25) >= .12) {
         const double step = g.width / g.count;
@@ -2595,8 +2614,7 @@ static void draw_compact_timer(PangoLayout *layout, cairo_t *cr, const IslandSce
     time_clock_mark(cr, left + 7, cy - 4, 6, accent, alpha);
     timer_digits(layout, cr, s, left + 15, cy - 4, digit_width,
                  s->timer_seconds < 3600 ? 14 : 12, alpha);
-    const char *status = s->display_kind == ORBIT_DISPLAY_TIMER
-        ? display_timer_status(s) : timer_status(s);
+    const char *status = display_timer_status(s);
     text(layout, cr, status, left + 20 + digit_width, cy - 4,
          w - 20 - digit_width, 10, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_RIGHT, 0xc3ccc6, alpha);
     timer_progress_track(cr, s, left, cy + 7, w, accent, alpha);
@@ -2606,6 +2624,8 @@ static const char *agenda_heading(const IslandScene *s)
 {
     if (s->agenda_heading && *s->agenda_heading)
         return s->agenda_heading;
+    if (s->page == PAGE_TIME && !notice_vi())
+        return s->agenda_holidays ? "Holidays" : "Today";
     return s->agenda_holidays ? "Ngày lễ" : "Hôm nay";
 }
 
@@ -2615,6 +2635,7 @@ static void agenda_details(PangoLayout *layout, cairo_t *cr, const IslandScene *
 {
     const gboolean has_status = s->agenda_status && *s->agenda_status;
     const gboolean has_next = s->agenda_next && *s->agenda_next;
+    const gboolean vi = s->page != PAGE_TIME || notice_vi();
     guint shown = 0;
     if (s->agenda_holidays && has_status) {
         text(layout, cr, s->agenda_status, x, y, w, 11, PANGO_WEIGHT_MEDIUM,
@@ -2633,10 +2654,12 @@ static void agenda_details(PangoLayout *layout, cairo_t *cr, const IslandScene *
     }
     if (!shown && !(s->agenda_holidays && has_next))
         text(layout, cr, has_status ? s->agenda_status :
-             s->agenda_holidays ? "Không có ngày lễ" : "Không có sự kiện",
+             s->agenda_holidays ? (vi ? "Không có ngày lễ" : "No holidays") :
+             (vi ? "Không có sự kiện" : "No events"),
              x, y, w, 11, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xb5bfba, alpha);
     if (has_next || (shown && !s->agenda_holidays))
-        text(layout, cr, has_next ? s->agenda_next : "Không còn sự kiện sắp tới",
+        text(layout, cr, has_next ? s->agenda_next :
+             (vi ? "Không còn sự kiện sắp tới" : "No upcoming events"),
              x, y + (s->agenda_holidays ? shown : 3) * step, w, 11, PANGO_WEIGHT_SEMIBOLD,
              PANGO_ALIGN_LEFT, has_next ? accent : 0xb5bfba, alpha);
 }
@@ -2644,24 +2667,21 @@ static void agenda_details(PangoLayout *layout, cairo_t *cr, const IslandScene *
 static void draw_time_panel(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                             unsigned accent)
 {
-    const double alpha = source_list_alpha(s);
-    if (alpha <= 0)
+    const double alpha = notch_header_alpha(s);
+    if (alpha <= 0 || !island_view_page_enabled(s, PAGE_TIME))
         return;
-    const SourceList header = source_list(s);
-    draw_source_notch_header(cr, s, accent, alpha);
-    time_clock_mark(cr, header.left + 8, header.title_y, 7.5, accent, alpha);
-    text(layout, cr, "Thời gian", header.left + 24, header.title_y,
-         header.right - header.left - SOURCE_BUTTON_WIDTH - 34, 16,
-         PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
-    source_list_button(cr, header, 0, accent, alpha);
-
+    const gboolean vi = notice_vi();
     const TimePanel g = time_panel(s);
+    text(layout, cr, vi ? "Thời gian" : "Time", g.left, 59, g.width, 16,
+         PANGO_WEIGHT_BOLD, PANGO_ALIGN_LEFT, 0xf4efe6, alpha);
+
     if (g.count > 1) {
         const double step = g.width / g.count;
         const double a = time_control_alpha(s, alpha, g.tab_top + 25);
         for (int i = 0; i < g.count; ++i) {
             const int mode = i + g.first;
-            time_button(layout, cr, time_modes[mode], g.left + i * step, g.tab_top,
+            time_button(layout, cr, vi ? time_modes[mode] : time_modes_en[mode],
+                        g.left + i * step, g.tab_top,
                         step - 4, 25, mode == g.mode, accent, a);
         }
     }
@@ -2685,18 +2705,19 @@ static void draw_time_panel(PangoLayout *layout, cairo_t *cr, const IslandScene 
     cairo_fill(cr);
     timer_digits(layout, cr, s, cx - 68, cy - 5, 136, 24, a);
     if (timer_adjustable(s, g.mode)) {
-        time_button(layout, cr, "−1 phút", cx - 119, cy - 16, 50, 28, FALSE, accent, a);
-        time_button(layout, cr, "+1 phút", cx + 69, cy - 16, 50, 28, FALSE, accent, a);
+        time_button(layout, cr, vi ? "−1 phút" : "−1 min", cx - 119, cy - 16, 50, 28, FALSE, accent, a);
+        time_button(layout, cr, vi ? "+1 phút" : "+1 min", cx + 69, cy - 16, 50, 28, FALSE, accent, a);
     } else {
-        text(layout, cr, timer_status(s), cx + 69, cy - 5, g.width / 2 - 79, 10,
+        text(layout, cr, display_timer_status(s), cx + 69, cy - 5, g.width / 2 - 79, 10,
              PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, 0xb5bfba, a);
     }
     timer_progress_track(cr, s, cx - 58, g.card_top + g.card_height - 10, 116, accent, a);
     const double controls = time_control_alpha(s, alpha, g.actions_top + 28);
-    time_button(layout, cr, s->timer_running ? "Tạm dừng" :
-                s->timer_active && !s->timer_done ? "Tiếp tục" : "Bắt đầu",
+    time_button(layout, cr, s->timer_running ? (vi ? "Tạm dừng" : "Pause") :
+                s->timer_active && !s->timer_done ? (vi ? "Tiếp tục" : "Resume") :
+                (vi ? "Bắt đầu" : "Start"),
                 cx - 101, g.actions_top, 118, 28, TRUE, accent, controls);
-    time_button(layout, cr, "Đặt lại", cx + 25, g.actions_top, 76, 28, FALSE, accent, controls);
+    time_button(layout, cr, vi ? "Đặt lại" : "Reset", cx + 25, g.actions_top, 76, 28, FALSE, accent, controls);
 }
 
 static double notch_compact_y(const IslandScene *s)
@@ -3284,7 +3305,7 @@ static gboolean display_row_visible(const IslandScene *s)
 {
     return s->display_available && s->page == PAGE_HOME && s->width >= 408 &&
         s->height >= DISPLAY_ROW_Y + DISPLAY_ROW_HEIGHT && s->expansion >= .85 &&
-        !s->app_name && !s->sources_open && !s->time_open;
+        !s->app_name && !s->sources_open;
 }
 
 static cairo_rectangle_t display_button_bounds(const IslandScene *s, int index)
@@ -3495,7 +3516,7 @@ typedef struct {
 static double quick_header_alpha(const IslandScene *s)
 {
     if (!s->quick || !s->quick->enabled[4] || s->page != PAGE_QUICK ||
-        s->width < 260 || s->app_name || s->sources_open || s->time_open)
+        s->width < 260 || s->app_name || s->sources_open)
         return 0;
     return notch_header_alpha(s) * notch_page_progress(s);
 }
@@ -3649,7 +3670,7 @@ static gboolean quick_camera_enabled(const IslandQuick *q, int action)
 int island_view_quick_action(const IslandScene *s, double x, double y)
 {
     if (!s->quick || s->page != PAGE_QUICK || s->expansion < .85 || s->width < 260 ||
-        s->app_name || s->sources_open || s->time_open ||
+        s->app_name || s->sources_open ||
         !island_view_contains(s, x, y) || notch_page_progress(s) < .85)
         return -1;
     const IslandQuick *q = s->quick;
@@ -4173,6 +4194,8 @@ static void notch_page_body(PangoLayout *layout, cairo_t *cr, const IslandScene 
         quick_page(layout, cr, s, accent);
     } else if (s->page == PAGE_NOTIFICATIONS) {
         notice_page(layout, cr, s, accent);
+    } else if (s->page == PAGE_TIME) {
+        draw_time_panel(layout, cr, s, accent);
     } else if (s->panel) {
         island_panel_draw(cr, s->panel, s->page == PAGE_CALENDAR, s->width, accent);
     }
@@ -4418,7 +4441,6 @@ static void draw_expanded_notice(cairo_t *cr, const IslandScene *s, unsigned acc
 static gboolean cover_home_visible(const IslandScene *s)
 {
     return s->page == PAGE_HOME && !s->app_name && !s->sources_open &&
-        !(s->time_open && (s->time_tools || s->agenda_enabled)) &&
         !s->demo_media && s->media.has_player;
 }
 
@@ -4466,7 +4488,8 @@ static void draw_interactive_content(cairo_t *cr, const IslandScene *s, unsigned
 void island_view_draw(cairo_t *cr, const IslandScene *scene)
 {
     IslandScene fallback;
-    if (scene->page_transition && !island_view_page_enabled(scene, scene->page)) {
+    if ((scene->page_transition || scene->page == PAGE_TIME) &&
+        !island_view_page_enabled(scene, scene->page)) {
         fallback = *scene;
         fallback.page = fallback.previous_page = PAGE_HOME;
         fallback.hover_button = (cairo_rectangle_t){0};
@@ -4536,9 +4559,6 @@ static void draw_scene_content(cairo_t *cr, const IslandScene *scene, unsigned a
     PangoLayout *layout = pango_cairo_create_layout(cr);
     if (scene->app_name) {
         draw_app_banner(layout, cr, scene, accent);
-    } else if (scene->time_open && scene->page == PAGE_HOME &&
-               (scene->time_tools || scene->agenda_enabled)) {
-        draw_time_panel(layout, cr, scene, accent);
     } else if (scene->sources_open && scene->page == PAGE_HOME) {
         draw_source_list(layout, cr, scene, accent);
     } else {
@@ -4875,7 +4895,7 @@ static IslandHit notch_hit(const IslandScene *s, double surface_x, double surfac
 IslandHit island_view_hit(const IslandScene *scene, double x, double y,
                           double *fraction)
 {
-    if (scene->app_name || scene->sources_open || scene->time_open ||
+    if (scene->app_name || scene->sources_open ||
         !island_view_contains(scene, x, y) || scene->page != PAGE_HOME)
         return ISLAND_HIT_BODY;
     if (scene->auto_sliders) {
@@ -4941,21 +4961,17 @@ static gboolean time_button_at(const IslandScene *s, int hit, cairo_rectangle_t 
 {
     if (hit == 0)
         return home_slot_bounds(s, HEADER_TIME, out);
-    if (hit == 1) {
-        const SourceList g = source_list(s);
-        return button_center(out, source_button_x(g, 0), g.title_y,
-                             SOURCE_BUTTON_WIDTH, 2 * SOURCE_BUTTON_HALF);
-    }
     if (hit < 2)
         return FALSE;
     const TimePanel g = time_panel(s);
+    const double offset = island_view_page_offset(s);
     if (hit <= 5) {
         const int mode = hit - 2;
         const double step = g.width / g.count;
         return mode != g.mode &&
-            button_bounds(out, g.left + (mode - g.first) * step, g.tab_top, step - 4, 25);
+            button_bounds(out, g.left + (mode - g.first) * step + offset, g.tab_top, step - 4, 25);
     }
-    const double cx = s->width / 2;
+    const double cx = s->width / 2 + offset;
     if (hit <= 7)
         return button_bounds(out, cx + (hit == 6 ? -101 : 25), g.actions_top,
                              hit == 6 ? 118 : 76, 28);
@@ -5060,7 +5076,7 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
     if (notice)
         return notice_button_at(s, notice, bounds);
     const int time = island_view_time_hit(s, x, y);
-    if (time >= 0 || (s->time_open && (s->time_tools || s->agenda_enabled)))
+    if (time >= 0)
         return time_button_at(s, time, bounds);
     if (s->sources_open)
         return source_button_at(s, island_view_source_hit(s, x, y), bounds);
@@ -5076,13 +5092,15 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
         if (page == s->page)
             return FALSE;
         if (page == PAGE_CALENDAR) {
+            if (s->page == PAGE_TIME)
+                return home_slot_bounds(s, HEADER_CALENDAR, bounds);
             const double left = NOTCH_CALENDAR_X + island_view_page_offset(s);
             return button_bounds(bounds, left, NOTCH_COVER_Y,
                                  notch_calendar_end(s) - NOTCH_CALENDAR_X, 130);
         }
         return home_slot_bounds(s, page == PAGE_HOME ? HEADER_HOME : HEADER_SHELF, bounds);
     }
-    if (s->page == PAGE_QUICK)
+    if (s->page == PAGE_QUICK || s->page == PAGE_TIME)
         return FALSE;
     const double local_x = x - s->x, local_y = y - s->y;
     if (s->page != PAGE_HOME) {
