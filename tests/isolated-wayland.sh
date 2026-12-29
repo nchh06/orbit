@@ -35,6 +35,8 @@ if [[ $1 == settings ]]; then
         { echo "Settings requires usable /dev/udmabuf for software EGL" >&2; exit 1; }
     graphics_env=(KWIN_COMPOSE=O2 KWIN_RENDER_NODES= LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless)
     graphics_mounts=(--dev-bind /dev/udmabuf /dev/udmabuf --tmpfs /sys)
+    graphics_mounts+=(--ro-bind "$PWD/src/settings_theme.c" /src/settings_theme.c
+                      --ro-bind "$PWD/src/settings_theme.h" /src/settings_theme.h)
     deadline=(--kill-after=5s 75s)
 else
     render=
@@ -117,6 +119,9 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
             echo "Settings requires a private sandbox, private bus and no GPU nodes" >&2
             exit 1
         fi
+        cc -std=c17 -Wall -Wextra -Wpedantic -Werror -I/src /tests/settings_theme.c \
+            /src/settings_theme.c $(pkg-config --cflags --libs gtk4) -o /tmp/theme-test
+        G_DEBUG=fatal-warnings /tmp/theme-test
         exec python3 -B /tests/settings_window.py
     elif [[ $1 == smart-display ]]; then
         unset ISLAND_TEST_SOAK
