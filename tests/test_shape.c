@@ -933,14 +933,14 @@ static void check_button_highlight(void)
     s.audio.has_input = TRUE;
     CHECK(!island_view_button_at(&s, s.x + 576, s.y + 21, NULL));
 
-    s.time_open = TRUE;
-    CHECK(island_view_button_at(&s, s.x + s.width - 43,
-                                s.y + 59, NULL));
+    s.page = PAGE_TIME;
+    CHECK(!island_view_button_at(&s, s.x + s.width - 43, s.y + 59, NULL));
     CHECK(island_view_button_at(&s, s.x + s.width / 2 + 90, s.y + 135, NULL));
-    CHECK(!island_view_button_at(&s, s.x + 118, header, NULL)); /* Modal. */
+    CHECK(island_view_button_at(&s, s.x + 40, header, NULL));
+    CHECK(!island_view_button_at(&s, s.x + 66, header, NULL)); /* Current page. */
     s.timer_running = TRUE;
     CHECK(!island_view_button_at(&s, s.x + s.width / 2 + 90, s.y + 135, NULL));
-    s.time_open = FALSE;
+    s.page = PAGE_HOME;
     s.sources_open = TRUE;
     CHECK(island_view_button_at(&s, s.x + 60, s.y + 97, NULL));
     CHECK(!island_view_button_at(&s, s.x + 60, s.y + 97 + 19, NULL));
@@ -1222,7 +1222,8 @@ static void check_time_controls(void)
                 for (int x = trigger_x - 16; x <= trigger_x + 16; ++x) {
                     if (island_view_time_hit(&s, x, y) != 0)
                         continue;
-                    CHECK(!island_view_nav_hit(&s, x, y, NULL));
+                    IslandPage target;
+                    CHECK(island_view_nav_hit(&s, x, y, &target) && target == PAGE_TIME);
                     CHECK(island_view_hit(&s, x, y, NULL) == ISLAND_HIT_BODY);
                 }
             }
@@ -1236,30 +1237,30 @@ static void check_time_controls(void)
         s.sources_open = FALSE;
         s.page = PAGE_SHELF;
         CHECK(island_view_time_hit(&s, trigger_x, trigger_y) == -1);
-        s.page = PAGE_HOME;
-        s.time_open = TRUE;
+        s.page = PAGE_TIME;
         const int cx = s.x + s.width / 2, card_y = s.y + 135;
         const int control_y = s.y + 182;
         const int close_x = s.x + s.width - 43;
         const int close_y = s.y + 59;
-        CHECK(island_view_time_hit(&s, close_x, close_y) == 1);
+        CHECK(island_view_time_hit(&s, close_x, close_y) == -1);
         CHECK(island_view_time_hit(&s, cx - 45, control_y) == 6);
         CHECK(island_view_time_hit(&s, cx + 60, control_y) == 7);
         CHECK(island_view_time_hit(&s, cx - 90, card_y) == 8);
         CHECK(island_view_time_hit(&s, cx + 90, card_y) == 9);
-        CHECK(!island_view_nav_hit(&s, s.x + 40, s.y + 21, NULL));
+        IslandPage target;
+        CHECK(island_view_nav_hit(&s, s.x + 40, s.y + 21, &target) && target == PAGE_HOME);
         CHECK(island_view_hit(&s, cx, control_y, NULL) == ISLAND_HIT_BODY);
-        cairo_surface_t *idle_modal = render_scene(&s);
+        cairo_surface_t *idle = render_scene(&s);
         s.timer_active = TRUE; /* A paused timer cannot be adjusted. */
         CHECK(island_view_time_hit(&s, cx + 90, card_y) == -1);
         CHECK(island_view_time_hit(&s, cx - 45, control_y) == 6);
-        cairo_surface_t *paused_modal = render_scene(&s);
-        CHECK(region_changes(idle_modal, paused_modal, cx - 118, card_y - 15,
+        cairo_surface_t *paused = render_scene(&s);
+        CHECK(region_changes(idle, paused, cx - 118, card_y - 15,
                              cx - 69, card_y + 10) > 50);
-        CHECK(region_changes(idle_modal, paused_modal, cx - 100, control_y - 8,
+        CHECK(region_changes(idle, paused, cx - 100, control_y - 8,
                              cx + 17, control_y + 8) > 25);
-        cairo_surface_destroy(idle_modal);
-        cairo_surface_destroy(paused_modal);
+        cairo_surface_destroy(idle);
+        cairo_surface_destroy(paused);
         s.timer_active = FALSE;
         s.time_mode = 1;
         CHECK(island_view_time_hit(&s, cx - 90, card_y) == -1);
@@ -1273,7 +1274,7 @@ static void check_time_controls(void)
         CHECK(island_view_time_hit(&s, cx - 45, control_y) == -1);
         s.time_tools = FALSE;
         CHECK(island_view_time_hit(&s, cx + 1.5 * tab_width, tab_y) == -1);
-        s.time_open = FALSE;
+        s.page = PAGE_HOME;
         CHECK(island_view_time_hit(&s, trigger_x, trigger_y) == 0);
 
         if (wide) {
@@ -1302,6 +1303,76 @@ static void check_time_controls(void)
             cairo_surface_destroy(unconnected);
         }
     }
+}
+
+static void check_time_navigation(void)
+{
+    const IslandPanel panel = {0};
+    const IslandQuick quick = {.enabled = {TRUE}};
+    IslandScene s = {
+        .x = 13, .y = 8, .width = 440, .height = 256, .radius = 28,
+        .expansion = 1, .round_top = TRUE, .hide_border = TRUE, .page_progress = 1,
+        .page = PAGE_TIME, .panel = &panel, .quick = &quick,
+        .time_tools = TRUE, .agenda_enabled = TRUE, .notification_center = TRUE,
+        .timer_seconds = 174, .timer_running = TRUE, .timer_active = TRUE, .timer_progress = .42,
+        .expanded_clock = "18:42",
+    };
+    const IslandPage order[] = {PAGE_HOME, PAGE_SHELF, PAGE_CALENDAR,
+                                PAGE_NOTIFICATIONS, PAGE_QUICK, PAGE_TIME};
+    for (guint i = 0; i < G_N_ELEMENTS(order); ++i)
+        CHECK(island_view_page_at(&s, i) == order[i]);
+    const int x[] = {40, 92, 118, 144, 170};
+    IslandPage target;
+    for (guint i = 0; i < G_N_ELEMENTS(x); ++i) {
+        cairo_rectangle_t b;
+        CHECK(island_view_nav_hit(&s, s.x + x[i], s.y + 21, &target) && target == order[i]);
+        CHECK(island_view_button_at(&s, s.x + x[i], s.y + 21, &b));
+        CHECK(b.x + b.width / 2 == x[i]);
+    }
+    CHECK(!island_view_nav_hit(&s, s.x + 66, s.y + 21, NULL));
+    CHECK(island_view_time_hit(&s, s.x + 66, s.y + 21) == -1);
+    s.no_calendar = TRUE;
+    CHECK(island_view_nav_hit(&s, s.x + 118, s.y + 21, &target) && target == PAGE_NOTIFICATIONS);
+    CHECK(!island_view_nav_hit(&s, s.x + 170, s.y + 21, NULL));
+    s.no_calendar = FALSE;
+
+    const double left = 28, y = s.y + 89;
+    s.page_transition = TRUE;
+    s.previous_page = PAGE_HOME;
+    s.page_progress = .5;
+    CHECK(island_view_time_hit(&s, s.x + left + 120, y) == -1);
+    CHECK(island_view_nav_hit(&s, s.x + 40, s.y + 21, &target) && target == PAGE_HOME);
+    s.page_progress = .8;
+    const double slide = island_view_page_offset(&s);
+    CHECK(slide > 0);
+    cairo_rectangle_t b;
+    CHECK(island_view_button_at(&s, s.x + left + 120 + slide, y, &b));
+    CHECK(island_view_time_hit(&s, s.x + left + 120 + slide, y) == 3);
+    CHECK(fabs(b.x - (left + 96 + slide)) < .001);
+
+    /* Timer data changes only the sliding body, not the header or silhouette. */
+    cairo_surface_t *moving = render_scene(&s);
+    s.timer_seconds = 173;
+    cairo_surface_t *updated = render_scene(&s);
+    CHECK(region_changes(moving, updated, s.x, s.y, s.x + s.width, s.y + 40) == 0);
+    CHECK(region_changes(moving, updated, s.x + 150, s.y + 105, s.x + 290, s.y + 160) > 20);
+    CHECK(alpha_at(updated, s.x, s.y) == 0 && alpha_at(updated, s.x + 439, s.y + 255) == 0);
+    cairo_surface_destroy(updated);
+    cairo_surface_destroy(moving);
+
+    s.page = PAGE_NOTIFICATIONS;
+    s.previous_page = PAGE_TIME;
+    s.page_progress = .45;
+    CHECK(island_view_time_hit(&s, s.x + left + 120, y) == -1);
+    s.app_name = "Synthetic";
+    cairo_surface_t *redacted = render_scene(&s);
+    s.timer_seconds = 120;
+    s.agenda_lines[0] = "Synthetic event";
+    cairo_surface_t *same = render_scene(&s);
+    CHECK(region_changes(redacted, same, s.x, s.y, s.x + s.width, s.y + s.height) == 0);
+    CHECK(!island_view_nav_hit(&s, s.x + 40, s.y + 21, NULL));
+    cairo_surface_destroy(same);
+    cairo_surface_destroy(redacted);
 }
 
 static void check_holiday_month(void)
@@ -1415,7 +1486,7 @@ static void check_holiday_agenda(void)
             .x = 11, .y = 6, .width = week ? 680 : 440,
             .height = 208, .radius = 28, .expansion = 1, .page_progress = 1,
             .panel = &panel, .agenda_enabled = TRUE, .agenda_holidays = TRUE,
-            .time_tools = !week, .time_open = !week, .time_mode = 3,
+            .time_tools = !week, .page = week ? PAGE_HOME : PAGE_TIME, .time_mode = 3,
             .agenda_status = " ", .agenda_next = " ", .agenda_lines = {" ", " "},
             .accent = 0x64edaf,
         };
@@ -1561,7 +1632,9 @@ static void check_app_banner(void)
     s.app_title = s.app_body = NULL;
     cairo_surface_t *redacted = render_scene(&s);
     s.app_action = FALSE;
-    s.demo_media = s.sources_open = s.time_open = TRUE;
+    s.demo_media = s.sources_open = TRUE;
+    s.page = PAGE_TIME;
+    s.time_tools = TRUE;
     cairo_surface_t *same_redacted = render_scene(&s);
     CHECK(region_changes(redacted, same_redacted, 0, 0, width, 86) == 0);
     int identity = 0;
@@ -1575,7 +1648,8 @@ static void check_app_banner(void)
     cairo_surface_destroy(same_redacted);
     cairo_surface_destroy(redacted);
 
-    s.demo_media = s.sources_open = s.time_open = FALSE;
+    s.demo_media = s.sources_open = s.time_tools = FALSE;
+    s.page = PAGE_HOME;
     s.audio_feedback = ISLAND_AUDIO_FEEDBACK_NONE;
     s.system_notice = NULL;
     const int compact = 248, button = compact - 30;
@@ -2055,7 +2129,7 @@ static void check_expanded_clock(void)
         {"shelf", PAGE_SHELF, FALSE, FALSE, FALSE, FALSE, TRUE, 0},
         {"shelf-drag", PAGE_SHELF, FALSE, TRUE, FALSE, FALSE, TRUE, 0},
         {"notifications", PAGE_NOTIFICATIONS, FALSE, FALSE, FALSE, FALSE, TRUE, 0},
-        {"time-tools", PAGE_HOME, TRUE, FALSE, TRUE, FALSE, TRUE, 0},
+        {"time-tools", PAGE_TIME, TRUE, FALSE, TRUE, FALSE, TRUE, 0},
         {"sources", PAGE_HOME, TRUE, FALSE, FALSE, TRUE, TRUE, 0},
     };
     for (int narrow = 0; narrow <= 1; ++narrow) {
@@ -2078,7 +2152,7 @@ static void check_expanded_clock(void)
                 .notification_center = TRUE, .quick = &(IslandQuick){.enabled = {TRUE}}, .notices = notices,
                 .notice_count = G_N_ELEMENTS(notices), .notice_unread = 1,
                 .sources = sources, .source_count = G_N_ELEMENTS(sources), .tab_sources = TRUE,
-                .sources_open = cases[i].sources, .time_open = cases[i].time,
+                .sources_open = cases[i].sources,
                 .has_brightness = TRUE, .screen_percent = 72,
                 .auto_sliders = cases[i].auto_sliders, .slider_kind = cases[i].slider_kind,
                 .slider_progress = cases[i].slider_kind ? 1 : 0,
@@ -2579,9 +2653,9 @@ static void check_home_shortcuts(void)
     s.sources_open = TRUE;
     CHECK(!island_view_quick_hit(&s, quick, y));
     s.sources_open = FALSE;
-    s.time_open = TRUE;
-    CHECK(!island_view_quick_hit(&s, quick, y));
-    s.time_open = FALSE;
+    s.page = PAGE_TIME;
+    CHECK(island_view_quick_hit(&s, quick, y));
+    s.page = PAGE_HOME;
     s.app_name = "Orbit";
     CHECK(!island_view_quick_hit(&s, quick, y));
     s.app_name = NULL;
@@ -2877,7 +2951,7 @@ static void check_display_row(void)
         IslandScene guarded = s;
         if (i == 0) guarded.page = PAGE_NOTIFICATIONS;
         if (i == 1) guarded.sources_open = TRUE;
-        if (i == 2) guarded.time_open = TRUE;
+        if (i == 2) guarded.page = PAGE_TIME;
         if (i == 3) guarded.app_name = "Orbit";
         if (i == 4) guarded.expansion = .5;
         if (i == 5) guarded.height = 208;
@@ -3065,6 +3139,7 @@ int main(void)
     check_media_extras();
     check_source_list();
     check_time_controls();
+    check_time_navigation();
     check_holiday_month();
     check_calendar_details();
     check_holiday_agenda();

@@ -9,7 +9,7 @@
 #include "island_panel.h"
 #include "island_quick.h"
 
-typedef enum { PAGE_HOME, PAGE_CALENDAR, PAGE_SHELF, PAGE_NOTIFICATIONS, PAGE_QUICK } IslandPage;
+typedef enum { PAGE_HOME, PAGE_CALENDAR, PAGE_SHELF, PAGE_NOTIFICATIONS, PAGE_QUICK, PAGE_TIME } IslandPage;
 
 enum { ISLAND_NOTICE_ROWS = 3, ISLAND_NOTICE_ACTIONS = 8 };
 
@@ -94,7 +94,7 @@ typedef struct {
     double page_progress; /* Linear: 0 outgoing, 1 settled. */
     gboolean page_transition; /* An expanded page switch is in progress. */
     IslandPage page;
-    IslandPage page_order[5]; /* Complete permutation, or all zero for the default. */
+    IslandPage page_order[6]; /* Complete permutation, or all zero for the default. */
     const IslandPanel *panel;
     /* Banner replaces all other content; NULL title and body show only identity. */
     const char *app_name, *app_title, *app_body;
@@ -117,7 +117,7 @@ typedef struct {
     gboolean tab_sources, sources_open, sources_loading;
     const IslandSourceRow *sources;
     int source_count, source_offset; /* Offset is the absolute index of the first row. */
-    gboolean time_open, time_tools, agenda_enabled;
+    gboolean time_tools, agenda_enabled;
     gboolean timer_active, timer_running, timer_done, timer_break;
     int time_mode; /* 0 countdown, 1 stopwatch, 2 Pomodoro, 3 agenda. */
     int timer_mode, timer_seconds; /* Active timer mode, or selected timer if idle. */
@@ -153,7 +153,7 @@ void island_view_draw(cairo_t *cr, const IslandScene *scene);
 gboolean island_view_cover_hit(const IslandScene *s, double x, double y);
 /* Absolute row index, or -1 (ignore), -2 (close), -3 (previous), -4 (next). */
 int island_view_source_hit(const IslandScene *s, double x, double y);
-/* Surface coordinates: -1 ignore, 0 open, 1 close, 2–5 modes, 6 toggle,
+/* Surface coordinates: -1 ignore, 0 open, 2–5 modes, 6 toggle,
  * 7 reset, 8 minus one minute, 9 plus one minute. */
 int island_view_time_hit(const IslandScene *s, double x, double y);
 /* Surface coordinates; 0 means no control. Secondary codes are NOTICE_ACTION + i*8 + index. */

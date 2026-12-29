@@ -1015,7 +1015,6 @@ static void test_notification_center(void)
     apply_geometry(&p, p.target);
     click_notice(&p, 1);
     g_assert_cmpint(p.scene.page, ==, PAGE_NOTIFICATIONS);
-    g_assert_false(p.scene.time_open);
     apply_geometry(&p, p.target);
     g_assert_cmpfloat(p.scene.height, ==, VIEW_HEIGHT);
     g_assert_true(scroll_volume(NULL, 0, 1, &p));
@@ -2005,8 +2004,24 @@ static void test_brightness_control(void)
     g_rmdir(root);
 }
 
+static void click_time_navigation(Preview *p, IslandPage target)
+{
+    const double x = p->scene.x + (target == PAGE_TIME ? 66 : 40);
+    const double y = p->scene.y + 21;
+    IslandPage page;
+    g_assert_true(island_view_nav_hit(&p->scene, x, y, &page));
+    g_assert_cmpint(page, ==, target);
+    drag_begin(NULL, x, y, p);
+    g_assert_true(p->expanded);
+    g_assert_cmpint(p->scene.page, ==, target);
+    apply_geometry(p, p->target);
+}
+
 static void click_time(Preview *p, int action)
 {
+    g_assert_cmpint(p->scene.page, ==, PAGE_TIME);
+    if (p->page_started)
+        sample_page(p, p->page_started + G_USEC_PER_SEC);
     IslandScene scene = scene_now(p);
     for (int y = 0; y < scene.height; ++y)
         for (int x = 0; x < scene.width; ++x)
@@ -2040,8 +2055,7 @@ static void test_button_hover(void)
         p.no_button_hover = TRUE;
         pointer_move(NULL, bell, p.scene.y + 22, &p);
         g_assert_null(gtk_widget_get_cursor(p.area));
-        click_time(&p, 0);
-        g_assert_true(p.scene.time_open);
+        click_time_navigation(&p, PAGE_TIME);
         g_assert_cmpint(p.press_started, ==, 0);
         p.no_button_hover = FALSE;
         click_time(&p, 9);
@@ -2071,8 +2085,15 @@ static void test_time_tools(void)
         island_timer_init(&p.timer, 5, 25, 5);
         set_expanded(&p, TRUE);
         apply_geometry(&p, p.target);
-        click_time(&p, 0);
-        g_assert_true(p.scene.time_open);
+        const double home_width = p.scene.width;
+        click_time_navigation(&p, PAGE_TIME);
+        g_assert_cmpfloat(p.scene.width, ==, home_width);
+        g_assert_cmpfloat(p.scene.height, ==, VIEW_HEIGHT);
+        const double old_close_x = p.scene.x + p.scene.width - 43;
+        const double old_close_y = p.scene.y + 59;
+        g_assert_cmpint(island_view_time_hit(&p.scene, old_close_x, old_close_y), ==, -1);
+        drag_begin(NULL, old_close_x, old_close_y, &p);
+        g_assert_cmpint(p.scene.page, ==, PAGE_TIME);
         click_time(&p, 9);
         g_assert_cmpint(scene_now(&p).timer_seconds, ==, 360);
         click_time(&p, 3);
@@ -2084,14 +2105,23 @@ static void test_time_tools(void)
         click_time(&p, 7);
         click_time(&p, 2);
         click_time(&p, 6);
-        click_time(&p, 1);
-        g_assert_false(p.scene.time_open);
+        g_assert_true(scene_now(&p).timer_running);
+        const gint64 started = p.timer.modes[0].started_us;
+        click_time_navigation(&p, PAGE_HOME);
+        g_assert_true(pointer_inside(&p));
+        g_assert_cmpint(p.timer.modes[0].started_us, ==, started);
+        const gint64 later = started + 17 * G_USEC_PER_SEC;
+        update_timers(&p, later);
+        const IslandTimerSnapshot countdown = island_timer_snapshot(&p.timer, 0, later);
+        g_assert_true(countdown.running);
+        g_assert_cmpint(countdown.seconds, ==, 343);
+        g_assert_null(p.scene.expanded_notice);
         set_expanded(&p, FALSE);
         apply_geometry(&p, p.target);
         g_assert_true(scene_now(&p).timer_active);
         p.no_timer_progress = TRUE;
         g_assert_false(scene_now(&p).timer_running);
-        update_timers(&p, g_get_monotonic_time() + 361 * G_USEC_PER_SEC);
+        update_timers(&p, started + 360 * G_USEC_PER_SEC);
         g_assert_cmpstr(p.scene.system_notice, ==, "Hết giờ");
         if (p.notice_window)
             gtk_window_destroy(p.notice_window);
@@ -2124,30 +2154,46 @@ static void auto_close_preview(Preview *p)
 
 static void test_context_timer(void)
 {
+    enum { HOVER, GENERIC_OPEN, COMPACT_CLICK };
     for (int mode = 0; mode < 3; ++mode) {
-        for (int hover = 0; hover <= 1; ++hover) {
-            Preview p;
-            init_preview(&p, MOTION_DYNAMIC);
-            p.scene.time_tools = TRUE;
-            island_timer_init(&p.timer, 5, 25, 5);
-            const gint64 now = g_get_monotonic_time();
-            island_timer_action(&p.timer, mode, 6, now - 23 * G_USEC_PER_SEC);
-            island_timer_action(&p.timer, mode, 6, now);
-            p.target = target_geometry(&p, (IslandMediaSnapshot){0});
-            const IslandScene before = scene_now(&p);
-            g_assert_cmpint(before.timer_mode, ==, mode);
-            g_assert_true(before.timer_active);
-            g_assert_false(before.timer_running);
+        for (int running = 0; running <= 1; ++running) {
+            for (int trigger = HOVER; trigger <= COMPACT_CLICK; ++trigger) {
+                Preview p;
+                init_preview(&p, MOTION_DYNAMIC);
+                p.scene.time_tools = TRUE;
+                island_timer_init(&p.timer, 5, 25, 5);
+                const gint64 now = g_get_monotonic_time();
+                island_timer_action(&p.timer, mode, 6, now - 23 * G_USEC_PER_SEC);
+                if (!running)
+                    island_timer_action(&p.timer, mode, 6, now);
+                p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+                const IslandScene before = scene_now(&p);
+                g_assert_cmpint(before.timer_mode, ==, mode);
+                g_assert_true(before.timer_active);
+                g_assert_cmpint(before.timer_running, ==, running);
 
-            open_from_compact(&p, hover);
-            const IslandScene after = scene_now(&p);
-            g_assert_cmpint(after.page, ==, PAGE_HOME);
-            g_assert_true(after.time_open);
-            g_assert_cmpint(after.time_mode, ==, mode);
-            g_assert_true(after.timer_active);
-            g_assert_false(after.timer_running);
-            g_assert_cmpint(after.timer_seconds, ==, before.timer_seconds);
-            clear_preview(&p);
+                if (trigger == GENERIC_OPEN)
+                    open_compact(&p);
+                else
+                    open_from_compact(&p, trigger == HOVER);
+                g_assert_true(p.expanded);
+                const IslandScene after = scene_now(&p);
+                g_assert_cmpint(after.page, ==, trigger == COMPACT_CLICK ? PAGE_TIME : PAGE_HOME);
+                if (trigger == COMPACT_CLICK)
+                    g_assert_cmpint(after.time_mode, ==, mode);
+                g_assert_cmpint(after.timer_mode, ==, mode);
+                g_assert_true(after.timer_active);
+                g_assert_cmpint(after.timer_running, ==, running);
+                if (!running)
+                    g_assert_cmpint(after.timer_seconds, ==, before.timer_seconds);
+                if (trigger == COMPACT_CLICK && running) {
+                    auto_close_preview(&p);
+                    open_from_compact(&p, TRUE);
+                    g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+                    g_assert_true(scene_now(&p).timer_running);
+                }
+                clear_preview(&p);
+            }
         }
     }
 }
@@ -2165,14 +2211,13 @@ static void test_context_hidden_timer(void)
     g_assert_false(scene_now(&p).timer_active);
     open_from_compact(&p, TRUE);
     g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
-    g_assert_false(p.scene.time_open);
 
     auto_close_preview(&p);
     update_timers(&p, now + 60 * G_USEC_PER_SEC);
     g_assert_cmpstr(p.scene.system_notice, ==, "Hết giờ");
     g_assert_false(scene_now(&p).timer_active);
     open_from_compact(&p, FALSE);
-    g_assert_true(p.scene.time_open);
+    g_assert_cmpint(p.scene.page, ==, PAGE_TIME);
     g_assert_cmpint(p.scene.time_mode, ==, 0);
     g_assert_true(scene_now(&p).timer_done);
     clear_preview(&p);
@@ -2264,26 +2309,33 @@ static void test_resume_pages(void)
     g_assert_false(audio.snapshot.input_muted);
     g_assert_cmpint(p.slider_target, ==, 0);
 
-    show_page(&p, PAGE_HOME);
-    if (p.page_started)
-        sample_page(&p, p.page_started + G_USEC_PER_SEC);
-    apply_geometry(&p, p.target);
-    click_time(&p, 0);
     const int modes[] = {1, 3};
     for (guint i = 0; i < G_N_ELEMENTS(modes); ++i) {
+        click_time_navigation(&p, PAGE_TIME);
+        g_assert_true(p.scene.page_transition);
+        g_assert_cmpint(p.scene.previous_page, ==, PAGE_HOME);
         click_time(&p, 2 + modes[i]);
         auto_close_preview(&p);
         open_from_compact(&p, TRUE);
         g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
-        g_assert_true(p.scene.time_open);
+        click_time_navigation(&p, PAGE_TIME);
         g_assert_cmpint(p.scene.time_mode, ==, modes[i]);
+        sample_page(&p, p.page_started + G_USEC_PER_SEC);
+        click_time_navigation(&p, PAGE_HOME);
+        g_assert_true(p.scene.page_transition);
+        g_assert_cmpint(p.scene.previous_page, ==, PAGE_TIME);
+        sample_page(&p, p.page_started + G_USEC_PER_SEC);
     }
+    click_time_navigation(&p, PAGE_TIME);
+    g_assert_true(key_pressed(NULL, GDK_KEY_Escape, 0, 0, &p));
+    g_assert_false(p.expanded);
+    g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
     clear_preview(&p);
 }
 
 static void test_resume_fallback(void)
 {
-    enum { EXPLICIT_CLOSE, NO_RESUME, DISABLED_PAGE, TIMER_WINS, NO_CONTEXT };
+    enum { EXPLICIT_CLOSE, NO_RESUME, DISABLED_PAGE, ACTIVE_TIMER, NO_CONTEXT };
     for (int reason = EXPLICIT_CLOSE; reason <= NO_CONTEXT; ++reason) {
         Preview p;
         init_preview(&p, MOTION_DYNAMIC);
@@ -2297,16 +2349,19 @@ static void test_resume_fallback(void)
         }
         if (reason == DISABLED_PAGE)
             p.scene.no_file_shelf = TRUE;
-        if (reason == TIMER_WINS || reason == NO_CONTEXT) {
+        if (reason == ACTIVE_TIMER || reason == NO_CONTEXT) {
             p.scene.time_tools = TRUE;
             island_timer_init(&p.timer, 5, 25, 5);
             island_timer_action(&p.timer, 2, 6, g_get_monotonic_time());
             g_assert_true(scene_now(&p).timer_running);
         }
-        open_from_compact(&p, TRUE);
-        g_assert_cmpint(p.scene.page, ==, reason == NO_CONTEXT ? PAGE_SHELF : PAGE_HOME);
-        g_assert_cmpint(p.scene.time_open, ==, reason == TIMER_WINS);
-        if (reason == TIMER_WINS) {
+        open_from_compact(&p, reason != NO_CONTEXT);
+        const gboolean resume_shelf = reason == ACTIVE_TIMER || reason == NO_CONTEXT;
+        g_assert_cmpint(p.scene.page, ==, resume_shelf ? PAGE_SHELF : PAGE_HOME);
+        if (reason == ACTIVE_TIMER) {
+            auto_close_preview(&p);
+            open_from_compact(&p, FALSE);
+            g_assert_cmpint(p.scene.page, ==, PAGE_TIME);
             g_assert_cmpint(p.scene.time_mode, ==, 2);
             g_assert_true(scene_now(&p).timer_running);
         }
@@ -2327,17 +2382,16 @@ static void test_offline_holidays(void)
         set_expanded(&p, TRUE);
         apply_geometry(&p, p.target);
         g_assert_true(scene_now(&p).agenda_holidays);
-        click_time(&p, 0);
+        click_time_navigation(&p, PAGE_TIME);
         if (p.scene.time_tools)
             click_time(&p, 5);
         IslandScene scene = scene_now(&p);
-        g_assert_true(scene.time_open);
+        g_assert_cmpint(scene.page, ==, PAGE_TIME);
         g_assert_cmpint(scene.time_mode, ==, 3);
         g_assert_nonnull(scene.agenda_lines[0]);
         g_assert_nonnull(scene.agenda_next);
         g_assert_null(scene.agenda_status);
-        click_time(&p, 1);
-        g_assert_false(p.scene.time_open);
+        click_time_navigation(&p, PAGE_HOME);
         island_agenda_free(p.agenda);
         clear_preview(&p);
     }
@@ -3119,11 +3173,21 @@ static void test_page_order(void)
     init_preview(&p, MOTION_OFF);
     p.scene.quick = &p.tools.view;
     p.scene.notification_center = TRUE;
-    g_assert_cmpint(island_view_page_at(&p.scene, 1), ==, PAGE_SHELF);
+    const IslandPage default_order[] = {
+        PAGE_HOME, PAGE_SHELF, PAGE_CALENDAR, PAGE_NOTIFICATIONS, PAGE_QUICK, PAGE_TIME
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(default_order); ++i)
+        g_assert_cmpint(island_view_page_at(&p.scene, i), ==, default_order[i]);
     g_assert_false(parse_page_order(&p.scene, "quick,shelf"));
     g_assert_false(parse_page_order(&p.scene, "quick,shelf,calendar,home,home"));
     g_assert_false(parse_page_order(&p.scene, "quick,shelf,calendar,home,unknown"));
+    g_assert_false(parse_page_order(&p.scene, "quick,shelf,calendar,home,time"));
     g_assert_true(parse_page_order(&p.scene, "calendar,home,quick,notifications,shelf"));
+    const IslandPage legacy_order[] = {
+        PAGE_CALENDAR, PAGE_HOME, PAGE_QUICK, PAGE_NOTIFICATIONS, PAGE_SHELF, PAGE_TIME
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(legacy_order); ++i)
+        g_assert_cmpint(island_view_page_at(&p.scene, i), ==, legacy_order[i]);
     g_assert_true(parse_page("calendar", &p.default_page));
     open_compact(&p);
     g_assert_cmpint(p.scene.page, ==, PAGE_CALENDAR);
@@ -3160,7 +3224,14 @@ static void test_page_order(void)
     g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
     finish_swipe(&p, TRUE);
     g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
+    p.scene.time_tools = TRUE;
+    finish_swipe(&p, TRUE);
+    g_assert_cmpint(p.scene.page, ==, PAGE_TIME);
+    finish_swipe(&p, TRUE);
+    g_assert_cmpint(p.scene.page, ==, PAGE_TIME);
     p.swipe_x = 65;
+    finish_swipe(&p, TRUE);
+    g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
     finish_swipe(&p, TRUE);
     g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
     set_expanded(&p, FALSE);
@@ -3172,6 +3243,18 @@ static void test_page_order(void)
     p.tools.view.enabled[5] = TRUE;
     open_compact(&p);
     g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+
+    g_assert_true(parse_page_order(&p.scene, "home,time,quick,calendar,notifications,shelf"));
+    g_assert_false(parse_page_order(&p.scene, "home,time,quick,calendar,notifications,time"));
+    const IslandPage custom_order[] = {
+        PAGE_HOME, PAGE_TIME, PAGE_QUICK, PAGE_CALENDAR, PAGE_NOTIFICATIONS, PAGE_SHELF
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(custom_order); ++i)
+        g_assert_cmpint(island_view_page_at(&p.scene, i), ==, custom_order[i]);
+    apply_geometry(&p, p.target);
+    p.swipe_x = -60;
+    finish_swipe(&p, TRUE);
+    g_assert_cmpint(p.scene.page, ==, PAGE_TIME);
     clear_preview(&p);
 }
 
@@ -3179,6 +3262,12 @@ static void test_swipe_direction(void)
 {
     Preview p;
     init_preview(&p, MOTION_DYNAMIC);
+    p.scene.time_tools = TRUE;
+    island_timer_init(&p.timer, 5, 25, 5);
+    island_timer_action(&p.timer, 0, 6, g_get_monotonic_time());
+    p.target = target_geometry(&p, (IslandMediaSnapshot){0});
+    apply_geometry(&p, p.target);
+    g_assert_true(scene_now(&p).timer_running);
     p.swipe_x = 80;
     p.swipe_y = 55;
     finish_swipe(&p, TRUE);
@@ -3188,6 +3277,8 @@ static void test_swipe_direction(void)
     g_assert_false(p.expanded);
     finish_swipe(&p, TRUE);
     g_assert_true(p.expanded);
+    g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
+    g_assert_true(scene_now(&p).timer_running);
     p.swipe_y = -55;
     finish_swipe(&p, TRUE);
     g_assert_false(p.expanded);

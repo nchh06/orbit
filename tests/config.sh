@@ -97,6 +97,11 @@ allow_noctalia_handoff = true"
 notification_backend = \"mirror\"
 allow_noctalia_handoff = true"
     config_case invalid-motion 2 "motion = \"wrong\""
+    config_case legacy-page-order 0 "page_order = \"quick,calendar,shelf,home,notifications\""
+    config_case time-page 0 "default_page = \"time\"
+page_order = \"home,time,shelf,calendar,notifications,quick\""
+    config_case incomplete-page-order 2 "page_order = \"home,time,shelf,calendar,quick\""
+    config_case duplicate-time-page 2 "page_order = \"home,time,shelf,calendar,quick,time\""
     config_case cli-motion-wins 0 "motion = \"wrong\"" --motion smooth
     config_case cli-inline-wins 0 "offset_y = -1" --offset-y=0
     config_case config-is-not-a-command 0 "game_apps = \"--allow-noctalia-handoff\""
