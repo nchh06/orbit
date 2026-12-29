@@ -38,6 +38,8 @@ if [[ $1 == settings ]]; then
     graphics_mounts+=(--ro-bind "$PWD/src/settings_theme.c" /src/settings_theme.c
                       --ro-bind "$PWD/src/settings_font.c" /src/settings_font.c
                       --ro-bind "$PWD/src/settings_font.h" /src/settings_font.h
+                      --ro-bind "$PWD/src/settings_preview.c" /src/settings_preview.c
+                      --ro-bind "$PWD/src/settings_preview.h" /src/settings_preview.h
                       --ro-bind "$PWD/src/settings_theme.h" /src/settings_theme.h)
     deadline=(--kill-after=5s 75s)
 else
@@ -131,7 +133,7 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
         cp /build/Geist.ttf /tmp/font-test/Geist.ttf
         G_DEBUG=fatal-warnings /tmp/font-check bundled
         cc -std=c17 -Wall -Wextra -Wpedantic -Werror -I/src /tests/settings_theme.c \
-            /src/settings_theme.c $(pkg-config --cflags --libs gtk4) -o /tmp/theme-test
+            /src/settings_theme.c /src/settings_preview.c $(pkg-config --cflags --libs gtk4) -lm -o /tmp/theme-test
         G_DEBUG=fatal-warnings /tmp/theme-test
         exec python3 -B /tests/settings_window.py
     elif [[ $1 == smart-display ]]; then

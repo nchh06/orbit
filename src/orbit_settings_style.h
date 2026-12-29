@@ -52,7 +52,8 @@
     theme " scrollbar { background: transparent; }" \
     theme " scrollbar slider { background: alpha(" muted ", .45); border: 0; box-shadow: none; }" \
     theme " scrollbar slider:hover { background: " muted "; }" \
-    theme " :focus-visible { outline: 2px solid " accent "; outline-offset: 2px; }" \
+    theme " button:focus-visible, " theme " checkbutton:focus-visible, " theme " switch:focus-visible," \
+    theme " row:focus-visible { outline: 2px solid " accent "; outline-offset: 1px; }" \
     theme " entry:focus-within, " theme " searchentry:focus-within { border-color: " accent "; }" \
     theme " .orbit-banner { background: mix(" panel ", " error ", .10); border-color: " error "; }" \
     theme " label.error, " theme " .orbit-status.error, " theme " .orbit-status.error label { color: " error "; }" \
