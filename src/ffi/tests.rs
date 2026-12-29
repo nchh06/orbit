@@ -154,3 +154,79 @@ fn glib_releases_callback_data_on_completion_and_cancellation() {
         assert_eq!(Arc::strong_count(&counts), 1);
     }
 }
+
+#[test]
+fn native_parser_accepts_catalog_defaults_and_checks_control_limits() {
+    use crate::config::settings::{self, Domain, Kind};
+    let mut defaults = vec![OsString::from("orbit")];
+    for item in settings::all() {
+        let name = item.name();
+        let check = |value: &str, expected| {
+            let arg = format!("--{name}={value}");
+            let result = check_reload(vec!["orbit".into(), arg.clone().into()]);
+            assert_eq!(result.is_ok(), expected, "{arg}: {:?}", result.err());
+        };
+        let default = match item.kind {
+            Kind::Bool => continue, // Omission is the native default in either polarity.
+            Kind::Range(default, min, max) => {
+                assert!((min..=max).contains(&default), "{name}");
+                for limit in [min, max] {
+                    check(&limit.to_string(), true);
+                }
+                check(&(i64::from(min) - 1).to_string(), false);
+                check(&(i64::from(max) + 1).to_string(), false);
+                default.to_string()
+            }
+            Kind::Numbers(default, values) => {
+                assert!(values.contains(&default), "{name}");
+                for value in values {
+                    check(&value.to_string(), true);
+                }
+                check("1", false);
+                default.to_string()
+            }
+            Kind::Text(default, domain) => {
+                match domain {
+                    Domain::Choice(values) => {
+                        assert!(default.is_none_or(|s| values.contains(&s)), "{name}");
+                        for value in values {
+                            check(value, true);
+                        }
+                        check("invalid", false);
+                    }
+                    Domain::Color => {
+                        check("#112233", true);
+                        check("12345", false);
+                    }
+                    Domain::Pages => {
+                        check("home,time,shelf,calendar,quick,notifications", true);
+                        check("home,time", false);
+                    }
+                    Domain::Connector => {
+                        check("DP-1", true);
+                        check("../DP-1", false);
+                    }
+                    Domain::Font => {
+                        check(&"x".repeat(128), true);
+                        check(&"x".repeat(129), false);
+                    }
+                    Domain::Alerts => {
+                        check("none", true);
+                        check("unknown", false);
+                    }
+                    Domain::Csv => check("one,two", true),
+                }
+                let Some(value) = default else { continue };
+                value.to_owned()
+            }
+        };
+        defaults.push(format!("--{name}={default}").into());
+    }
+    let implicit = check_reload(vec!["orbit".into()]).unwrap();
+    let explicit = check_reload(defaults).unwrap();
+    assert_eq!(implicit.background_rgb, explicit.background_rgb);
+    assert_eq!(implicit.accent_rgb, explicit.accent_rgb);
+    assert_eq!(implicit.background_opacity, explicit.background_opacity);
+    assert_eq!(implicit.notch_border, explicit.notch_border);
+    assert_eq!(implicit.volume_step, explicit.volume_step);
+}

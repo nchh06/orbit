@@ -1,0 +1,476 @@
+use super::*;
+
+pub(super) const ITEMS: &[Setting] = &[
+    setting(
+        Group::General,
+        "reserve-space",
+        Bool,
+        &[],
+        ["Reserve screen space", "Chừa chỗ trên màn hình"],
+        [
+            "Keep ordinary windows below Orbit’s top strip.",
+            "Giữ các cửa sổ thông thường bên dưới dải trên cùng của Orbit.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "offset-y",
+        // Reserving space lowers the native limit by CLOCK_HEIGHT.
+        Range(45, 0, i32::MAX),
+        &["reserve_space"],
+        ["Top offset", "Khoảng cách từ mép trên"],
+        [
+            "Set the gap between Orbit and the top edge of the screen in logical pixels.",
+            "Đặt khoảng cách từ Orbit đến mép trên màn hình, tính bằng pixel logic.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "monitor-mode",
+        Text(
+            Some("auto"),
+            Domain::Choice(&["auto", "fixed", "pointer", "all"]),
+        ),
+        &[],
+        ["Monitor mode", "Chế độ chọn màn hình"],
+        [
+            "Choose a monitor automatically, prefer a fixed monitor, follow the pointer, or show Orbit on all monitors.",
+            "Tự chọn màn hình, ưu tiên một màn hình cố định, theo con trỏ hoặc hiện Orbit trên mọi màn hình.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "monitor-connector",
+        Text(None, Domain::Connector),
+        &["monitor_mode"],
+        ["Monitor connector", "Tên cổng màn hình"],
+        [
+            "Enter a connector name such as DP-1 for Fixed mode. If it’s unavailable, Orbit picks another screen.",
+            "Nhập tên cổng như DP-1 cho chế độ Cố định. Nếu không dùng được cổng đó, Orbit chọn màn hình khác.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "no-resume-page",
+        Bool,
+        &[],
+        ["Resume last page", "Mở lại trang trước"],
+        [
+            "Return to the last page after automatic collapse. The Time page returns to Home instead.",
+            "Mở lại trang trước sau khi Orbit tự thu gọn. Nếu đang ở trang Thời gian, Orbit sẽ về Trang chủ.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "page-order",
+        Text(
+            Some("home,shelf,calendar,notifications,quick,time"),
+            Domain::Pages,
+        ),
+        &[],
+        ["Page order", "Thứ tự trang"],
+        [
+            "Set the swipe order. Page shortcuts follow it, except Home and Time stay in place.",
+            "Đặt thứ tự trang khi vuốt. Các lối tắt cũng đổi theo, riêng Trang chủ và Thời gian giữ nguyên vị trí.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "default-page",
+        Text(
+            Some("home"),
+            Domain::Choice(&[
+                "home",
+                "shelf",
+                "calendar",
+                "notifications",
+                "quick",
+                "time",
+            ]),
+        ),
+        &[],
+        ["Default page", "Trang mặc định"],
+        [
+            "Open this page when neither the compact content nor the last page takes priority. If unavailable, open Home.",
+            "Mở trang này khi nội dung thu gọn hoặc trang trước không được ưu tiên. Nếu trang không khả dụng, mở Trang chủ.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "no-expanded-clock",
+        Bool,
+        &[],
+        ["Clock in expanded view", "Đồng hồ khi mở rộng"],
+        [
+            "Show the time in the center of the expanded header.",
+            "Hiện giờ ở giữa phần đầu của khung mở rộng.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "notch-border",
+        Bool,
+        &[],
+        ["Bar border", "Viền thanh"],
+        [
+            "Draw a border around the Orbit bar.",
+            "Vẽ viền quanh thanh Orbit.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "no-battery",
+        Bool,
+        &[],
+        ["Battery indicator", "Chỉ báo pin"],
+        [
+            "Show the battery level in Orbit without changing battery alerts.",
+            "Hiện mức pin trong Orbit mà không đổi cài đặt cảnh báo pin.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "shadow",
+        Bool,
+        &[],
+        ["Soft shadow", "Bóng đổ nhẹ"],
+        [
+            "Draw a soft shadow behind Orbit.",
+            "Thêm bóng đổ nhẹ phía sau Orbit.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "ui-scale",
+        Range(100, 85, 120),
+        &[],
+        ["Interface scale", "Tỉ lệ giao diện"],
+        [
+            "Resize Orbit by a percentage without changing its reserved screen space.",
+            "Đổi kích thước Orbit theo phần trăm mà không đổi phần màn hình đã chừa.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "corner-radius",
+        Range(28, 0, 40),
+        &[],
+        ["Expanded corner radius", "Độ bo góc khi mở rộng"],
+        [
+            "Set the corner radius of expanded Orbit in pixels. Zero makes the corners square.",
+            "Đặt bán kính bo góc khi mở rộng Orbit, tính bằng pixel. Chọn 0 để góc vuông.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "background-opacity",
+        Range(100, 60, 100),
+        &[],
+        ["Background opacity", "Độ đục của nền"],
+        [
+            "Set how opaque the background is. At 100% it is fully opaque.",
+            "Đặt độ đục của nền. Ở mức 100%, nền không trong suốt.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "font-scale",
+        Range(100, 85, 120),
+        &[],
+        ["Text scale", "Tỉ lệ cỡ chữ"],
+        [
+            "Resize text by a percentage without scaling the entire interface.",
+            "Đổi cỡ chữ theo phần trăm mà không phóng to hay thu nhỏ toàn bộ giao diện.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "background-color",
+        Text(None, Domain::Color),
+        &[],
+        ["Background color", "Màu nền"],
+        [
+            "Set a background color such as #20242B. Orbit darkens bright colors.",
+            "Chọn màu nền, ví dụ #20242B. Orbit tự làm tối các màu sáng.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "accent-color",
+        Text(None, Domain::Color),
+        &[],
+        ["Accent color", "Màu nhấn"],
+        [
+            "Override the theme and album art accents. Orbit brightens dark colors.",
+            "Thay màu nhấn của chủ đề và màu lấy từ ảnh bìa. Orbit tự làm sáng các màu tối.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "font-family",
+        Text(None, Domain::Font),
+        &[],
+        ["Interface font", "Phông chữ giao diện"],
+        [
+            "Choose an installed font family. Leave it blank to use Orbit’s built-in choices.",
+            "Chọn một họ phông chữ đã cài. Để trống để dùng phông mặc định của Orbit.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "clock-font",
+        Text(None, Domain::Font),
+        &[],
+        ["Clock font", "Phông chữ đồng hồ"],
+        [
+            "Choose a separate font for the clock. Leave it blank to use the interface font or Orbit’s default.",
+            "Chọn phông riêng cho đồng hồ. Để trống để dùng phông giao diện hoặc phông mặc định của Orbit.",
+        ],
+    ),
+    setting(
+        Group::Appearance,
+        "font-weight",
+        Text(
+            Some("default"),
+            Domain::Choice(&["default", "normal", "medium", "bold"]),
+        ),
+        &[],
+        ["Text weight", "Độ đậm của chữ"],
+        [
+            "Keep Orbit’s text weights or use one weight for all text.",
+            "Giữ độ đậm mặc định của Orbit hoặc dùng cùng một độ đậm cho mọi chữ.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "motion",
+        Text(
+            Some("quick"),
+            Domain::Choice(&["quick", "smooth", "dynamic", "off"]),
+        ),
+        &[],
+        ["Motion style", "Kiểu chuyển động"],
+        [
+            "Choose how Orbit expands and collapses: Quick, Smooth, Dynamic, or Off.",
+            "Chọn cách Orbit mở rộng và thu gọn: Nhanh, Mượt, Linh hoạt hoặc Tắt.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "touchpad-gestures",
+        Bool,
+        &[],
+        ["Three-finger swipes", "Vuốt ba ngón"],
+        [
+            "With the pointer over Orbit, swipe down to open, up to close, or sideways to switch pages.",
+            "Khi con trỏ ở trên Orbit, vuốt xuống để mở, vuốt lên để thu gọn hoặc vuốt ngang để đổi trang.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-auto-open",
+        Bool,
+        &["motion"],
+        ["Open on hover", "Mở khi rê chuột"],
+        [
+            "In Dynamic mode, open Orbit by resting the pointer over it instead of clicking.",
+            "Ở chế độ Linh hoạt, giữ con trỏ trên Orbit để mở mà không cần bấm.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "hover-delay-ms",
+        Range(140, 0, 2000),
+        &["motion", "auto_open"],
+        ["Hover delay", "Thời gian chờ trước khi mở"],
+        [
+            "Wait this many milliseconds before opening on hover in Dynamic mode.",
+            "Chờ số mili giây này trước khi tự mở dưới con trỏ ở chế độ Linh hoạt.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-hover-preview",
+        Bool,
+        &["motion"],
+        ["Widen on hover", "Nới rộng khi rê chuột"],
+        [
+            "In Dynamic mode, widen the compact bar on hover, even if opening on hover is off.",
+            "Ở chế độ Linh hoạt, nới rộng thanh thu gọn khi rê chuột, kể cả khi đã tắt tự mở.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "hover-growth",
+        Range(6, 1, 18),
+        &["motion", "hover_preview"],
+        ["Extra width on hover", "Chiều rộng tăng thêm khi rê chuột"],
+        [
+            "Set how many pixels the compact bar gains on hover in Dynamic mode.",
+            "Đặt số pixel thanh thu gọn nới thêm khi rê chuột ở chế độ Linh hoạt.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "bounce",
+        Text(Some("medium"), Domain::Choice(&["low", "medium", "high"])),
+        &["motion"],
+        ["Opening bounce", "Độ nảy khi mở"],
+        [
+            "Set how much Orbit bounces when it opens in Dynamic mode.",
+            "Chỉnh độ nảy khi Orbit mở ở chế độ Linh hoạt.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "collapse-delay-ms",
+        Range(250, 0, 2000),
+        &[],
+        ["Auto-collapse delay", "Thời gian chờ thu gọn"],
+        [
+            "Wait this many milliseconds after the pointer leaves before collapsing.",
+            "Chờ số mili giây này sau khi con trỏ rời Orbit rồi mới thu gọn.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-page-transition",
+        Bool,
+        &["motion"],
+        ["Page transitions", "Hiệu ứng chuyển trang"],
+        [
+            "Fade or slide between pages when motion is enabled.",
+            "Làm mờ hoặc trượt khi đổi trang nếu chuyển động đang bật.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-context-open",
+        Bool,
+        &[],
+        [
+            "Open the page for compact content",
+            "Mở trang theo nội dung thu gọn",
+        ],
+        [
+            "When expanding, give the current compact content priority over the last or default page.",
+            "Khi mở rộng, ưu tiên nội dung đang hiện trên thanh thu gọn thay vì trang trước hay trang mặc định.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-button-hover",
+        Bool,
+        &[],
+        ["Button feedback", "Phản hồi của nút"],
+        [
+            "Highlight buttons, show a hand cursor, and give feedback when you press them.",
+            "Làm nổi bật nút, đổi con trỏ thành hình bàn tay và hiện phản hồi khi bấm.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-auto-sliders",
+        Bool,
+        &[],
+        ["Reveal sliders on hover", "Hiện thanh trượt khi rê chuột"],
+        [
+            "Reveal volume and brightness tracks on hover in expanded Home. Turn off to keep them visible.",
+            "Hiện thanh âm lượng và độ sáng khi rê chuột trên Trang chủ mở rộng. Tắt để luôn hiện các thanh này.",
+        ],
+    ),
+    setting(
+        Group::Motion,
+        "no-scroll-volume",
+        Bool,
+        &[],
+        ["Scroll to change volume", "Cuộn để chỉnh âm lượng"],
+        [
+            "Scroll over the volume control in expanded Home, or over the compact bar in Dynamic mode.",
+            "Cuộn trên nút chỉnh âm lượng ở Trang chủ mở rộng hoặc trên thanh thu gọn ở chế độ Linh hoạt.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "no-hide-fullscreen",
+        Bool,
+        &[],
+        ["Hide in fullscreen", "Ẩn khi toàn màn hình"],
+        [
+            "On Hyprland, hide Orbit on screens with a fullscreen window, apart from allowed alerts.",
+            "Trên Hyprland, ẩn Orbit ở màn hình có cửa sổ toàn màn hình, trừ các cảnh báo được phép.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "no-hide-games",
+        Bool,
+        &[],
+        ["Hide during games", "Ẩn khi chơi game"],
+        [
+            "On Hyprland, hide Orbit on screens with a detected game, even if the game isn’t fullscreen.",
+            "Trên Hyprland, ẩn Orbit ở màn hình có game được nhận diện, kể cả khi game không chạy toàn màn hình.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "game-apps",
+        Text(None, Domain::Csv),
+        &["hide_games"],
+        ["Additional game windows", "Cửa sổ game bổ sung"],
+        [
+            "Enter additional window classes to treat as games, separated by commas.",
+            "Nhập các lớp cửa sổ cần nhận diện thêm là game, phân cách bằng dấu phẩy.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "hide-exceptions",
+        Text(None, Domain::Csv),
+        &["hide_fullscreen", "hide_games"],
+        ["Exceptions to automatic hiding", "Ngoại lệ khi tự ẩn"],
+        [
+            "Enter window classes that should not trigger fullscreen or game hiding, separated by commas.",
+            "Nhập các lớp cửa sổ không làm Orbit tự ẩn khi toàn màn hình hoặc chơi game, phân cách bằng dấu phẩy.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "game-allow",
+        Text(Some("battery,privacy,timer"), Domain::Alerts),
+        &["hide_games", "fullscreen_alerts"],
+        [
+            "Allowed alerts during games",
+            "Cảnh báo cho phép khi chơi game",
+        ],
+        [
+            "Choose which alert groups can appear above games while Orbit is hidden. Choose None to allow no groups.",
+            "Chọn nhóm cảnh báo được hiện trên game khi Orbit đang ẩn. Chọn Không có để chặn tất cả các nhóm.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "fullscreen-allow",
+        Text(Some("battery,privacy,timer"), Domain::Alerts),
+        &["hide_fullscreen", "fullscreen_alerts"],
+        [
+            "Allowed alerts in fullscreen",
+            "Cảnh báo cho phép khi toàn màn hình",
+        ],
+        [
+            "Choose which alert groups can appear above fullscreen windows while Orbit is hidden. Detected games use their own list.",
+            "Chọn nhóm cảnh báo được hiện trên cửa sổ toàn màn hình khi Orbit đang ẩn. Game được nhận diện dùng danh sách riêng.",
+        ],
+    ),
+    setting(
+        Group::Advanced,
+        "auto-restart",
+        Bool,
+        &[],
+        ["Retry on failure", "Thử chạy lại khi gặp lỗi"],
+        [
+            "Restart after exit code 1, up to three times per minute. Leave off if another service manages restarts.",
+            "Chạy lại nếu Orbit thoát với mã 1, tối đa ba lần mỗi phút. Tắt nếu đã có dịch vụ khác tự chạy lại Orbit.",
+        ],
+    ),
+];

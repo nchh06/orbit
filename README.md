@@ -103,7 +103,7 @@ make rust
 
 `make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Start it with `./build/rust/orbit --motion dynamic`. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
 
-Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. When adding a user setting, update the option list in `src/config.rs` as well as the C option table.
+Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. When adding a user setting, update the C option table in `src/main.c` and the matching catalog entry under `src/config/settings/`. Include English and Vietnamese labels and descriptions. Run `cargo test --locked` to check that the catalog matches the native options.
 
 ## Control a running overlay
 
