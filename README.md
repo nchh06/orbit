@@ -128,6 +128,14 @@ For a Hyprland shortcut, replace `/absolute/path/to/orbit` with the full path to
 bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
 ```
 
+## Navigate the Time page
+
+In builds from source after 0.2.0, click the clock icon on Home to open **Time**. Use the icons at the top to return Home or switch pages without stopping the timer. Moving the pointer away and back won't reopen Time just because a timer is running. Click the compact timer to open it directly when context opening is enabled.
+
+![Time in 0.2.0 with a close button (left) and the new Time page with navigation shortcuts (right), using sample data](docs/images/time-navigation.png)
+
+For touchpad navigation, `--page-order` accepts `home,shelf,calendar,notifications,quick,time`. Existing five-page lists still work: Orbit adds `time` at the end. To open Time by default, use `--default-page time` or set `default_page = "time"` in the Rust build.
+
 ## Choose what Orbit shows when compact
 
 In the **Rust build**, open **Home** and click a card in the bottom row. **Preview** shows what you picked while Home stays open. Move the pointer away to see the compact card. No keyboard shortcut is needed. Scrolling still controls volume where it did before.
