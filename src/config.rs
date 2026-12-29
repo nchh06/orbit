@@ -7,8 +7,6 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
 pub(crate) mod settings;
-// Compiled now; the Settings window will be the first non-test caller.
-#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) mod storage;
 use settings::Kind;
 #[cfg(test)]

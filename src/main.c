@@ -3402,6 +3402,15 @@ static void dispatch_press(double x, double y, Preview *p)
     /* Header spacing and visibility depend on the current audio devices. */
     const IslandScene scene = scene_now(p);
 #ifdef ORBIT_RUST_ENTRY
+    if (p->expanded && island_view_settings_hit(&scene, x, y)) {
+        char *argv[] = { "/proc/self/exe", "settings", NULL };
+        g_autoptr(GError) error = NULL;
+        if (g_spawn_async(NULL, argv, NULL, G_SPAWN_DEFAULT, NULL, NULL, NULL, &error))
+            set_expanded(p, FALSE);
+        else
+            g_warning("Cannot open Orbit Settings: %s", error->message);
+        return;
+    }
     const int choice = island_view_display_hit(&scene, x, y);
     if (choice >= 0) {
         change_display(p, choice);
@@ -3722,6 +3731,20 @@ static gboolean stop_loop(gpointer data)
     return G_SOURCE_CONTINUE;
 }
 
+#ifdef ORBIT_RUST_ENTRY
+static gboolean settings_tooltip(GtkWidget *area, int x, int y, gboolean keyboard,
+                                 GtkTooltip *tooltip, Preview *p)
+{
+    if (keyboard || !p->expanded || area != p->area)
+        return FALSE;
+    const IslandScene scene = scene_now(p);
+    if (!island_view_settings_hit(&scene, x / zoom(p), y / zoom(p)))
+        return FALSE;
+    gtk_tooltip_set_text(tooltip, island_view_settings_label());
+    return TRUE;
+}
+#endif
+
 static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonitor *monitor,
                         int offset, gboolean reserve_space)
 {
@@ -3743,6 +3766,10 @@ static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonit
         gtk_layer_set_monitor(window, monitor);
     gtk_widget_set_size_request(area, width, height);
     gtk_window_set_child(window, area);
+#ifdef ORBIT_RUST_ENTRY
+    gtk_widget_set_has_tooltip(area, TRUE);
+    g_signal_connect(area, "query-tooltip", G_CALLBACK(settings_tooltip), p);
+#endif
     GtkEventController *motion = gtk_event_controller_motion_new();
     g_signal_connect(motion, "enter", G_CALLBACK(pointer_enter), p);
     g_signal_connect(motion, "motion", G_CALLBACK(pointer_enter), p);
@@ -4383,6 +4410,9 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     g_autoptr(GOptionContext) options = g_option_context_new(NULL);
     g_option_context_set_summary(options,
         "Control Orbit on this Wayland display: orbit toggle|expand|collapse|status|quit|reload\n"
+#ifdef ORBIT_RUST_ENTRY
+        "Open Orbit Settings: orbit settings\n"
+#endif
         "TOML reload requires a running Rust build.\n"
         "Run without a command to start the overlay.");
     if (checked)
