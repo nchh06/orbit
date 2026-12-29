@@ -154,7 +154,7 @@ In the **Rust build from current source** (GTK 4.12 or later), click the gear on
 
 ![Orbit Settings in light mode with illustrations of the bar with and without a border](docs/images/settings.png)
 
-Browse the nine categories or search by name or TOML key. Use the language menu to switch between English and Vietnamese without losing edits. [See the Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
+Browse the nine categories or search by name or TOML key. Use the language menu to switch between English and Vietnamese without losing edits. [General in dark mode](docs/images/settings-general.png) · [Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
 
 Open **⋯ → Window theme** to choose **System** (the default), **Light** or **Dark**. System follows your desktop’s color preference, falling back to the GTK theme. The choice takes effect immediately and is saved separately in `$XDG_STATE_HOME/orbit/settings-theme` (usually `~/.local/state/orbit/settings-theme`). It changes only the Settings window, not the overlay or your desktop.
 
@@ -162,7 +162,7 @@ Changes stay in the draft until you save. Resetting removes overrides so Orbit c
 
 If Orbit cannot read the file, the controls show defaults and stay disabled. Correct `config.toml` in a text editor and choose **Reload file**. Settings does not follow symbolic links in the configuration path.
 
-Saving does not restart Orbit. Changes take effect on the next launch, subject to command-line overrides. For supported changes, you can [reload settings manually](#reload-settings-without-restarting).
+**Save changes** writes the file without changing the running overlay. For example, choose **Appearance → With border**, save, then run `orbit reload` to see the outline on the bar. **Reload file** does the reverse: it reads the file into the Settings window. If any changes require a restart, [reload](#reload-settings-without-restarting) applies none of them. Settings take effect on the next launch unless overridden by command-line options.
 
 ## Save your settings
 
