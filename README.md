@@ -101,7 +101,7 @@ make rust
 ./build/rust/orbit --help
 ```
 
-`make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Start it with `./build/rust/orbit --motion dynamic`. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
+`make rust` uses Cargo and `cc` to compile the same C17 overlay. It puts the executable, both helpers, `Geist.ttf` and its [license](assets/fonts/OFL.txt) in `build/rust/`. Keep these files together. Start Orbit with `./build/rust/orbit --motion dynamic`. `cargo build --release --locked` alone builds the executable without staging the helpers or font. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
 
 Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. Cargo also compiles `src/orbit_settings.c` for the Settings window. When adding a user setting, update the C option table in `src/main.c` and the matching catalog entry under `src/config/settings/`. Include English and Vietnamese labels and descriptions. Run `cargo test --locked` to check that the catalog matches the native options.
 
@@ -154,9 +154,11 @@ In the **Rust build from current source** (GTK 4.12 or later), click the gear on
 
 ![Orbit Settings in light mode with illustrations of the bar with and without a border](docs/images/settings.png)
 
-Browse the nine categories or search by name or TOML key. Use the language menu to switch between English and Vietnamese without losing edits. [General in dark mode](docs/images/settings-general.png) · [Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
+Browse the tabs and **More**, or search all nine categories by name or TOML key. The illustrations use sample data and don’t show the current state of your desktop. Use the language menu to switch between English and Vietnamese without losing edits. [General in dark mode](docs/images/settings-general.png) · [Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
 
-Open **⋯ → Window theme** to choose **System** (the default), **Light** or **Dark**. System follows your desktop’s color preference, falling back to the GTK theme. The choice takes effect immediately and is saved separately in `$XDG_STATE_HOME/orbit/settings-theme` (usually `~/.local/state/orbit/settings-theme`). It changes only the Settings window, not the overlay or your desktop.
+To change **only the Settings window**, open **⋯ → [Settings appearance](docs/images/settings-theme.png)**. Choose **System** (the default), **Light** or **Dark**, then pick Obsidian, Midnight (the default), Graphite, Aurora or Nord. System follows your desktop’s color preference, falling back to the GTK theme. The window updates immediately. Orbit remembers the mode and palette in `settings-theme` and `settings-palette` under `$XDG_STATE_HOME/orbit/` (usually `~/.local/state/orbit/`). These choices don’t change the bar or your configuration draft.
+
+Settings uses the bundled Geist font on supported Linux builds with Pango 1.56.4 or newer. If it can’t load the font, it uses locally available fonts. Orbit doesn’t install fonts on your desktop.
 
 Changes stay in the draft until you save. Resetting removes overrides so Orbit can use its defaults. Saving an existing file keeps its previous contents in `config.toml.bak` beside it. If another editor changed the file, review those changes before reloading: reloading discards your draft.
 
