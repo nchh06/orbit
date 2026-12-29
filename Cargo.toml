@@ -9,6 +9,7 @@ publish = false
 libc = "0.2"
 serde = "1"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "std"] }
+toml_edit = { version = "0.24", default-features = false, features = ["parse", "display"] }
 
 [build-dependencies]
 cc = "1.2"
