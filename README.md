@@ -152,9 +152,11 @@ The compact bar changes width to fit the card. **Performance** shows available C
 
 In the **Rust build from current source** (GTK 4.12 or later), click the gear on Home or run `./build/rust/orbit settings`. The window works even if the overlay is stopped. Opening it again brings back the same draft. The 0.2.0 release and C-only builds do not include this window.
 
-![Orbit Settings showing the General category with sample preferences](docs/images/settings.png)
+![Orbit Settings in light mode with illustrations of the bar with and without a border](docs/images/settings.png)
 
-Browse the nine categories or search for a setting by name or TOML key. Use the **EN** or **VI** menu at the top left to switch languages without losing edits. This changes only the window language. [See the Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
+Browse the nine categories or search by name or TOML key. Use the language menu to switch between English and Vietnamese without losing edits. [See the Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
+
+Open **⋯ → Window theme** to choose **System** (the default), **Light** or **Dark**. System follows your desktop’s color preference, falling back to the GTK theme. The choice takes effect immediately and is saved separately in `$XDG_STATE_HOME/orbit/settings-theme` (usually `~/.local/state/orbit/settings-theme`). It changes only the Settings window, not the overlay or your desktop.
 
 Changes stay in the draft until you save. Resetting removes overrides so Orbit can use its defaults. Saving an existing file keeps its previous contents in `config.toml.bak` beside it. If another editor changed the file, review those changes before reloading: reloading discards your draft.
 
