@@ -1,26 +1,27 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="assets/icons/orbit-readme-dark.svg">
-    <img src="assets/icons/orbit-readme-light.svg" width="72" alt="">
-  </picture>
-  <br>Orbit
-</h1>
-
-<p align="center">A compact clock and music player that opens into a control panel for your Wayland desktop.</p>
+![Orbit — Music, timers and tools for your Wayland desktop](docs/images/readme/hero.png)
 
 <p align="center">
-  <a href="https://github.com/nchh06/orbit/releases/tag/v0.2.0">Download 0.2.0</a> ·
-  <a href="#build">Build from source</a> ·
-  <a href="#open-orbit-settings">Settings</a> ·
-  <a href="docs/guide.md">User guide</a> ·
-  <a href="#troubleshooting">Troubleshooting</a>
+  <a href="https://github.com/nchh06/orbit/releases/tag/v0.2.0"><img src="docs/images/readme/Release.svg" alt="Release: v0.2.0"></a>
+  <a href="#build"><img src="docs/images/readme/Linux.svg" alt="Linux: Wayland"></a>
+  <a href="#build"><img src="docs/images/readme/Built.svg" alt="Built with: GTK 4"></a>
+  <a href="#license"><img src="docs/images/readme/License.svg" alt="License: GPL 3.0+"></a>
 </p>
 
-![Orbit at the top of the screen showing the clock, current track and expanded playback controls with sample data](docs/images/orbit-preview.png)
+<p align="center">
+  <a href="#run-the-linux-x86-64-build"><b>Download</b></a>　·　<a href="#build">Build from source</a>　·　<a href="#open-orbit-settings">Settings</a>　·　<a href="docs/guide.md">User guide</a>
+</p>
 
-Point at the clock or track to open **Home**. Skip a song, start a timer, check your calendar or put files on the shelf. Move the pointer away to collapse Orbit. In the Rust build, you can [pin a compact view](docs/guide.md#choose-what-orbit-shows-when-compact) for the rest of your session.
+**Orbit** sits at the top of your screen. Hover over the clock or the current track to open Home. Move away and Orbit folds back into a small bar.
 
-Orbit runs on **Linux with Wayland and layer-shell**. Hyprland is the primary target. Following the pointer across displays, game detection and fullscreen rules use Hyprland’s IPC. Orbit runs on its own, without Noctalia.
+| 🎧 Music | ⏱️ Time | 📂 Shelf |
+| --- | --- | --- |
+| Pause a track, skip ahead or jump to your favorite part. | Start a timer or check your calendar without leaving your app. | Drop files here and drag them out when you need them. |
+
+## Get started
+
+Orbit runs on **Linux with Wayland and layer-shell**. Hyprland is the primary target. You don’t need Noctalia. Display tracking, game detection and fullscreen rules use Hyprland’s IPC.
+
+**Want the Settings window?** [Build with Rust and C17](#build-with-rust-and-c17). The 0.2.0 download uses a TOML file instead.
 
 | Choose a build | Compact view | Preferences |
 | --- | --- | --- |
