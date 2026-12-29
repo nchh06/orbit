@@ -14,7 +14,7 @@ Orbit is a GTK4 overlay for Wayland desktops with layer-shell support. It shows 
 | Choose a compact card or reload settings without restarting | [Build with Rust and C17](#build-with-rust-and-c17). This version reads [TOML settings](#save-your-settings). |
 | Build without Rust | [Build with C17](#build). Compact content switches automatically. |
 
-Orbit runs without Noctalia. Hyprland is the primary target. There is no separate Settings window yet. Open Quick Tools from Home for device controls.
+Orbit runs without Noctalia. Hyprland is the primary target. Use [Orbit Settings](#open-orbit-settings) for saved preferences and Quick Tools for device controls.
 
 [Control commands](#control-a-running-overlay) · [Compact cards](#choose-what-orbit-shows-when-compact) · [Privacy](#privacy) · [Contributing](CONTRIBUTING.md)
 
@@ -103,7 +103,7 @@ make rust
 
 `make rust` uses Cargo and `cc` to compile the same C17 overlay, then puts the executable and both helpers in `build/rust/`. Start it with `./build/rust/orbit --motion dynamic`. `cargo build --release --locked` alone builds the executable without staging the helpers. Both builds use the same display lock, so stop the other instance before launching either one on your desktop.
 
-Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. When adding a user setting, update the C option table in `src/main.c` and the matching catalog entry under `src/config/settings/`. Include English and Vietnamese labels and descriptions. Run `cargo test --locked` to check that the catalog matches the native options.
+Rust reads the settings and applies command-line overrides. C validates the resulting options before starting GTK and still handles the event loop and rendering. Both builds use `native/sources.txt` and `native/packages.txt`. Cargo also compiles `src/orbit_settings.c` for the Settings window. When adding a user setting, update the C option table in `src/main.c` and the matching catalog entry under `src/config/settings/`. Include English and Vietnamese labels and descriptions. Run `cargo test --locked` to check that the catalog matches the native options.
 
 ## Control a running overlay
 
@@ -148,9 +148,23 @@ The compact bar changes width to fit the card. **Performance** shows available C
 
 **Notifications** shows only the unread count. If a pinned source disappears, Orbit uses Auto until it returns. Critical battery warnings and timer alerts can still appear. Ordinary app banners are hidden while a choice is active; notification history and Do Not Disturb keep their usual behavior.
 
+## Open Orbit Settings
+
+In the **Rust build from current source** (GTK 4.12 or later), click the gear on Home or run `./build/rust/orbit settings`. The window works even if the overlay is stopped. Opening it again brings back the same draft. The 0.2.0 release and C-only builds do not include this window.
+
+![Orbit Settings showing the General category with sample preferences](docs/images/settings.png)
+
+Browse the nine categories or search for a setting by name or TOML key. Use the **EN** or **VI** menu at the top left to switch languages without losing edits. This changes only the window language. [See the Vietnamese interface](docs/images/settings-vi.png) · [Find the gear on Home](docs/images/settings-shortcut.png)
+
+Changes stay in the draft until you save. Resetting removes overrides so Orbit can use its defaults. Saving an existing file keeps its previous contents in `config.toml.bak` beside it. If another editor changed the file, review those changes before reloading: reloading discards your draft.
+
+If Orbit cannot read the file, the controls show defaults and stay disabled. Correct `config.toml` in a text editor and choose **Reload file**. Settings does not follow symbolic links in the configuration path.
+
+Saving does not restart Orbit. Changes take effect on the next launch, subject to command-line overrides. For supported changes, you can [reload settings manually](#reload-settings-without-restarting).
+
 ## Save your settings
 
-**Requires the Rust build of Orbit 0.2.0**, either downloaded or built from source. The C-only build does not read TOML.
+**Requires a Rust build of Orbit 0.2.0 or later.** The C-only build does not read TOML.
 
 Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to reserve space at the top of the screen and hide playback messages while keeping media controls:
 
@@ -199,7 +213,7 @@ ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native
 
 The three notification tests start private D-Bus sessions. `test-activation` uses a fake app and a simulated portal relay, not a browser or your desktop portal. To check that actions still work after 5 seconds, 30 seconds and 5 minutes, run `ORBIT_TEST_PERSISTENCE_SECONDS=300 ./build/test-notifications -p /notifications/persistence-300s`. The normal run skips that case.
 
-The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus-run-session`. Audio tests use PipeWire, PipeWire Pulse, WirePlumber and `pactl` with a silent virtual sink. Wayland tests require virtual KWin and an accessible DRM render node. The Native test uses Python with PyGObject, `pw-cli` and a private PipeWire server. It checks startup with local DND, duplicate launches, reconnection and shutdown without a shell plugin.
+The wrappers target a merged `/usr` Linux layout. They need Bubblewrap and `dbus-run-session`. Audio tests use PipeWire, PipeWire Pulse, WirePlumber and `pactl` with a silent virtual sink. Wayland tests require virtual KWin. The Settings test uses software EGL with `/dev/udmabuf` and Python with PyGObject. Other modes use an accessible DRM render node. The Native test uses Python with PyGObject, `pw-cli` and a private PipeWire server. It checks startup with local DND, duplicate launches, reconnection and shutdown without a shell plugin.
 
 If `/usr/bin/noctalia` is installed, run `bash tests/isolated-wayland.sh handoff` to verify that a private Noctalia instance regains notification ownership after Orbit exits or is killed.
 
@@ -218,11 +232,12 @@ bash tests/compare-cli.sh build/orbit build/rust/orbit
 bash tests/isolated-wayland.sh control
 bash tests/isolated-wayland.sh control rust
 bash tests/isolated-wayland.sh smart-display
+bash tests/isolated-wayland.sh settings rust
 bash tests/isolated-wayland.sh regression rust
 ORBIT_SOAK_ROUNDS=1 bash tests/isolated-wayland.sh native rust
 ```
 
-The CLI comparison checks exit codes and shared output, excluding the Rust-only `--check-config` help entry. The regression wrapper runs the shared C interaction tests, then launches the Rust executable 16 times to check expansion and collapse with the clock and simulated music across all four motion settings. The Native test uses a temporary configuration file in an isolated home directory. Add `rust` to the `handoff` command above to test notification ownership with that executable.
+The CLI comparison checks exit codes and shared output, excluding the Rust-only `settings` and `--check-config` help entries. The regression wrapper runs the shared C interaction tests, then launches the Rust executable 16 times to check expansion and collapse with the clock and simulated music across all four motion settings. The Native test uses a temporary configuration file in an isolated home directory. Add `rust` to the `handoff` command above to test notification ownership with that executable.
 
 ## Privacy
 
