@@ -9,7 +9,7 @@ mod tests;
 
 #[repr(C)]
 #[derive(Default)]
-struct OrbitLiveOptions {
+pub(crate) struct OrbitLiveOptions {
     background_rgb: u32,
     accent_rgb: u32,
     background_opacity: c_int,
@@ -61,7 +61,7 @@ fn with_argv(
     Some(call(argc, argv.as_mut_ptr()))
 }
 
-fn check_reload(args: Vec<OsString>) -> Result<OrbitLiveOptions, String> {
+pub(crate) fn check_reload(args: Vec<OsString>) -> Result<OrbitLiveOptions, String> {
     let mut options = OrbitLiveOptions::default();
     let mut error = [0_u8; 2048];
     let status = with_argv(args.into_iter(), |argc, argv| {
