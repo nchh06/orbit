@@ -128,6 +128,14 @@ impl Draft {
         !self.edits.is_empty()
     }
 
+    pub fn only_reloadable_edits(&self) -> bool {
+        self.is_dirty()
+            && self
+                .edits
+                .keys()
+                .all(|key| settings::is_live(&key.replace('_', "-")))
+    }
+
     pub fn discard(&mut self) {
         self.edits.clear();
     }

@@ -12,6 +12,8 @@ typedef struct {
 int orbit_settings_count(void *ctx);
 int orbit_settings_row(void *ctx, int index, int vi, OrbitSettingRow *out);
 int orbit_settings_dirty(void *ctx);
+/* Describes this draft, not the state or CLI overrides of a running overlay. */
+int orbit_settings_only_reloadable(void *ctx);
 int orbit_settings_writable(void *ctx);
 /* Empty string = no error. Copy before next action. */
 const char *orbit_settings_error(void *ctx, int vi);

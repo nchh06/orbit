@@ -8,7 +8,7 @@
 
 enum { GROUP_COUNT = 9, NARROW_WIDTH = 720 };
 enum { AUTO_LANG, VI_LANG, EN_LANG };
-enum { NO_NOTICE, SAVED, RELOADED, READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR };
+enum { NO_NOTICE, SAVED, SAVED_RELOADABLE, RELOADED, READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR };
 enum { CONFIRM_GROUP, CONFIRM_ALL, CONFIRM_DISCARD, CONFIRM_RELOAD, CONFIRM_CLOSE };
 
 typedef struct Settings Settings;
@@ -232,8 +232,13 @@ static void update_state(Settings *ui)
         text = editable ? problem_title(ui) : tr(ui, "Read-only", "Chỉ đọc");
         icon = "dialog-warning-symbolic";
     } else if (changed) {
-        text = tr(ui, "Unsaved changes", "Có thay đổi chưa lưu");
+        text = tr(ui, "Unsaved changes · The bar hasn’t changed",
+                  "Chưa lưu · Thanh Orbit chưa thay đổi");
         icon = "document-edit-symbolic";
+    } else if (ui->notice == SAVED_RELOADABLE) {
+        text = tr(ui, "Saved · Run “orbit reload” to update the running bar",
+                  "Đã lưu · Chạy “orbit reload” để cập nhật thanh Orbit đang chạy");
+        icon = "emblem-ok-symbolic";
     } else if (ui->notice == SAVED) {
         text = tr(ui, "Saved · Takes effect next time Orbit starts",
                   "Đã lưu · Có hiệu lực khi mở lại Orbit");
@@ -664,7 +669,7 @@ static void add_border(Settings *ui, Field *field)
     GtkWidget *title = wrapped(row.label, "orbit-section-title");
     gtk_widget_set_hexpand(title, TRUE);
     gtk_box_append(GTK_BOX(head), title);
-    GtkWidget *legend = wrapped(tr(ui, "Illustration", "Hình minh họa"), "orbit-choice-legend");
+    GtkWidget *legend = wrapped(tr(ui, "Illustration only", "Chỉ minh họa"), "orbit-choice-legend");
     style(legend, "dim-label");
     gtk_box_append(GTK_BOX(head), legend);
     GtkWidget *options = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
@@ -1090,6 +1095,7 @@ static gboolean save_draft(Settings *ui)
     }
     if (!orbit_settings_dirty(ui->ctx))
         return TRUE;
+    const gboolean reloadable = orbit_settings_only_reloadable(ui->ctx);
     if (!orbit_settings_action(ui->ctx, SETTINGS_SAVE, 0, NULL)) {
         notice(ui, SAVE_ERROR, TRUE);
         update_state(ui);
@@ -1101,7 +1107,7 @@ static gboolean save_draft(Settings *ui)
         announce(ui->banner_title, gtk_label_get_text(GTK_LABEL(ui->banner_title)), TRUE);
         return FALSE;
     }
-    notice(ui, SAVED, FALSE);
+    notice(ui, reloadable ? SAVED_RELOADABLE : SAVED, FALSE);
     render_page(ui, FALSE);
     announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), FALSE);
     return TRUE;
