@@ -756,7 +756,10 @@ static void preview_measure(GtkWidget *widget, GtkOrientation orientation, int f
         *minimum = 0;
         *natural = PREVIEW_H;
     } else {
-        *minimum = *natural = MIN(PREVIEW_W, for_size)*PREVIEW_H/PREVIEW_W;
+        /* The side column may receive less than its natural width. Let the
+         * drawing scale down without imposing a full-height minimum. */
+        *natural = MIN(PREVIEW_W, for_size) * PREVIEW_H / PREVIEW_W;
+        *minimum = MIN(*natural, 360);
     }
     *min_baseline = *nat_baseline = -1;
 }
