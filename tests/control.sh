@@ -190,6 +190,13 @@ if [[ ${1:-} == rust ]]; then
     expect_error 'invalid TOML'
     expect_status expanded
 
+    # Both enabling and explicitly disabling the bar border must be reloadable.
+    replace_server_config 'notch_border = true' 'background_color = "#334466"'
+    expect_reload
+    replace_server_config 'notch_border = false' 'accent_color = "#77ddcc"'
+    expect_reload
+    expect_server_pid
+
     # Launch --motion dynamic must mask the file's motion setting.
     replace_server_config 'background_opacity = 80' 'volume_step = 9' 'motion = "off"'
     expect_reload
