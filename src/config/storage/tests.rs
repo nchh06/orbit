@@ -64,6 +64,41 @@ fn set_offset(draft: &mut Draft, offset: i64) {
 }
 
 #[test]
+fn every_preference_survives_reopening_even_when_its_parent_is_off() {
+    use settings::Domain;
+
+    let dir = TempDir::new();
+    let mut draft = Draft::open(dir.config()).unwrap();
+    let mut expected = BTreeMap::new();
+    for item in settings::all() {
+        let key = item.name().replace('-', "_");
+        let value = match item.kind {
+            Kind::Bool => Value::from(matches!(key.as_str(), "webcam_mic" | "native_sound")),
+            Kind::Range(default, ..) | Kind::Numbers(default, _) => Value::from(i64::from(default)),
+            Kind::Text(default, domain) => Value::from(match domain {
+                Domain::Connector => "DP-1",
+                Domain::Color => "#6C55DF",
+                Domain::Font => "Test Sans",
+                Domain::Csv => "example",
+                Domain::Choice(options) => default.unwrap_or(options[0]),
+                Domain::Alerts | Domain::Pages => default.unwrap(),
+            }),
+        };
+        draft.set(&key, value.clone()).unwrap();
+        expected.insert(key, value.to_string());
+    }
+    assert_eq!(expected.len(), 141);
+    assert_missing(&dir.config());
+    draft.save().unwrap();
+    drop(draft);
+    let reopened = Draft::open(dir.config()).unwrap();
+    for (key, value) in expected {
+        assert_eq!(reopened.get(&key).unwrap().to_string(), value, "{key}");
+    }
+    assert!(!reopened.is_dirty());
+}
+
+#[test]
 fn missing_config_stays_absent_until_first_save_with_private_modes() {
     let dir = TempDir::new();
     let parent = dir.0.join("orbit");

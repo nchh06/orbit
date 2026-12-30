@@ -25,6 +25,8 @@ static const char *const css_rules[] = {
     ".orbit-window .orbit-card > separator { margin: 0 18px; }"
     ".orbit-window .orbit-row { padding: 11px 18px; min-height: 37px; }"
     ".orbit-window .orbit-row-title { font-size: .94em; font-weight: 610; }"
+    ".orbit-window .orbit-dependency-reason { color: @orbit_app_muted; font-size: .86em; font-weight: 550; }"
+    ".orbit-window .orbit-dependent-control:disabled { opacity: .6; }"
     ".orbit-window .dim-label, .orbit-window .orbit-theme-intro { font-size: .86em; opacity: 1; color: @orbit_app_muted; }"
     ".orbit-window .orbit-status { padding: 9px 28px; color: @orbit_app_muted; }"
     ".orbit-window .orbit-card separator, .orbit-window .orbit-menu separator { background: alpha(@orbit_app_line,.74); min-height: 1px; }"
