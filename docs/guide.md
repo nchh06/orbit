@@ -51,6 +51,8 @@ bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
 
 **Requires a Rust build of Orbit 0.2.0 or later.** The C-only build does not read TOML.
 
+With the current Rust source build, run `./build/rust/orbit settings` to edit a draft. In **General**, drag a page to change its position, pick a number or use `Alt` + `↑` / `↓`. In **Bar appearance**, click a color swatch to pick a color or enter a hex value such as `#6C55DF`. **Choose** updates the draft. **Cancel** leaves the color unchanged. Click **Save** to write the draft to disk. Orbit backs up the previous file as `config.toml.bak`.
+
 Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to reserve space at the top of the screen and hide playback messages while keeping media controls:
 
 ```toml
@@ -77,9 +79,13 @@ Notifications remain off by default. To enable Native notifications, set `app_no
 
 ### Reload settings without restarting
 
-Save `config.toml`, then run `orbit reload` (or `./build/rust/orbit reload` from the repository root). You can reload `background_color`, `accent_color`, `background_opacity`, `notch_border`, and `volume_step`. The running Rust instance reads the same config location it used at startup, and its original command-line overrides still win.
+In **Orbit Settings**, click **Save**. Orbit writes the file, then asks the bar on this Wayland display to apply it. **Saved and applied** means the bar confirmed the update. If the bar is not running, it reads your changes the next time it starts. If you edited `config.toml` in a text editor, run `orbit reload` (or `./build/rust/orbit reload`) yourself.
 
-If the file is invalid or a changed setting needs a restart, Orbit reports the error and applies **none** of the changes. To apply only the supported changes, undo the edits that require a restart and rerun `reload`. A successful reload leaves running timers, the in-memory Shelf, and notification history in place. Changing the notification backend, monitor layout, or motion mode still requires a restart. The C-only build can send commands to a running Rust instance but cannot read TOML itself.
+If Settings cannot confirm the update, check that both processes use the same version and configuration path. For example, a systemd service and a terminal can have different `XDG_CONFIG_HOME` values. Settings skips the automatic reload when the paths differ. The `orbit reload` command always reloads the running bar’s file.
+
+The current source build can apply colors, opacity, fonts, the border, scale, corner radius, top offset, reserved space, motion, page order, the expanded clock, volume and brightness steps, and several alert and media options without restarting. The 0.2.0 download supports live changes only to `notch_border`, `accent_color`, `background_color`, `background_opacity` and `volume_step`. The running instance reads the configuration path it used at startup. Command-line options still override the file.
+
+If the file is invalid or any change needs a restart, Orbit applies **none** of the changes. For example, changing the notification backend or monitor mode requires a restart. Run `orbit reload` to see which settings are blocking the update. Undo those changes and save again, or restart Orbit when ready. A live update preserves timers, Shelf items and notification history. A restart can clear in-memory state. The C-only build can send commands to a running Rust instance but cannot read TOML itself.
 
 ## Launcher files
 

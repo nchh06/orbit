@@ -92,11 +92,13 @@ Click the [gear on Home](docs/images/settings-shortcut.png) or run the following
 
 [Bar appearance](docs/images/settings.png) · [Settings themes](docs/images/settings-theme.png) · [Tiếng Việt](docs/images/settings-vi.png)
 
-Search by label or TOML key across nine categories. **Bar appearance** controls the overlay. **Settings appearance** changes only this window, immediately. Choose a palette and follow the system color scheme or select light or dark mode. Orbit keeps these choices in `settings-theme` and `settings-palette` under `$XDG_STATE_HOME/orbit/` (usually `~/.local/state/orbit/`), separate from the TOML file. Settings loads Geist privately with Pango 1.56.4 or newer and falls back to local fonts otherwise.
+Search by label or TOML key across nine categories. **Bar appearance** controls the overlay. **Settings appearance** changes only this window. Choose one of five palettes and follow the system color scheme or select light or dark mode.
+
+Use the language menu at the top to choose English, Vietnamese or the system default. The window remembers your language, mode and palette immediately, without **Save**. It keeps them in `settings-language`, `settings-theme` and `settings-palette` under `$XDG_STATE_HOME/orbit/` (usually `~/.local/state/orbit/`), separate from the TOML file. Settings loads Geist privately with Pango 1.56.4 or newer and falls back to local fonts otherwise.
 
 **Save** writes `~/.config/orbit/config.toml` and backs up an existing file as `config.toml.bak`. If you set `XDG_CONFIG_HOME` to an absolute path, look under `$XDG_CONFIG_HOME/orbit/` instead. Saving does not restart Orbit.
 
-For example, turn on the bar border, save, then run `./build/rust/orbit reload`. This works for colors, opacity, the border and volume step. If any other setting changed, Orbit applies nothing until you restart or undo the other edits. **⋮ → Reload file** reads the file back into the editor and discards your draft. See [TOML examples and reload rules](docs/guide.md#save-your-settings).
+Turn on the bar border and click **Save**. Settings asks the running bar to apply your changes and shows **Saved and applied** when Orbit confirms. If any change needs a restart, Orbit keeps the file but applies none of the changes yet. **⋮ → Reload file** reads the file back into the editor and discards your draft. See [TOML examples and reload rules](docs/guide.md#save-your-settings).
 
 ### Optional launcher entry
 
