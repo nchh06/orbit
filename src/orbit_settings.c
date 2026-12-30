@@ -26,8 +26,9 @@ typedef struct {
     Settings *ui;
     int index, group, min, max, kind;
     char *key, *haystack, *pending, *rejected[2];
-    GtkWidget *layout, *control, *error;
-    gboolean full_width;
+    GtkWidget *layout, *control, *reason, *error;
+    GtkEventController *focus;
+    gboolean full_width, finishing_edit;
     char **choices;
 } Field;
 
@@ -233,11 +234,39 @@ static const char *problem_title(const Settings *ui)
     return tr(ui, "Couldn’t save changes", "Không lưu được thay đổi");
 }
 
+static void update_field_access(Field *field, gboolean editable)
+{
+    if (!field->layout)
+        return;
+    Settings *ui = field->ui;
+    /* GTK owns a copy of the label text; don't retain a pointer into Rust. */
+    g_autofree char *reason = editable && !field->pending && !field->finishing_edit
+        ? g_strdup(orbit_settings_reason(ui->ctx, field->index, ui->vi)) : NULL;
+    const gboolean locked = reason && *reason;
+    GtkWidget *visual = gtk_widget_get_last_child(field->layout);
+    if (g_strcmp0(gtk_label_get_text(GTK_LABEL(field->reason)), locked ? reason : "") != 0)
+        gtk_label_set_text(GTK_LABEL(field->reason), locked ? reason : "");
+    if (locked != gtk_widget_get_visible(field->reason)) {
+        gtk_widget_set_visible(field->reason, locked);
+        if (locked) {
+            style(visual, "orbit-dependent-control");
+            gtk_accessible_update_relation(GTK_ACCESSIBLE(field->control),
+                GTK_ACCESSIBLE_RELATION_DESCRIBED_BY, field->reason, NULL, -1);
+        } else {
+            gtk_widget_remove_css_class(visual, "orbit-dependent-control");
+            gtk_accessible_reset_relation(GTK_ACCESSIBLE(field->control), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY);
+        }
+    }
+    gtk_widget_set_sensitive(visual, editable && !locked);
+}
+
 static void update_state(Settings *ui)
 {
     const gboolean editable = writable(ui);
     const gboolean changed = dirty(ui);
     const gboolean problem = notice_is_error(ui);
+    for (int i = 0; i < ui->count; i++)
+        update_field_access(&ui->fields[i], editable);
     const char *text, *icon;
     if (problem) {
         text = editable ? problem_title(ui) : tr(ui, "Read-only", "Chỉ đọc");
@@ -419,8 +448,25 @@ static void set_field(Field *field, const char *raw)
             }
         }
     }
+    if (!field->pending && field->focus &&
+        gtk_event_controller_focus_contains_focus(GTK_EVENT_CONTROLLER_FOCUS(field->focus))) {
+        /* A valid prefix can make a corrected field inactive again. Let the
+         * user finish typing before restoring its lock on focus leave. */
+        const char *reason = orbit_settings_reason(ui->ctx, field->index, ui->vi);
+        field->finishing_edit = reason && *reason;
+    }
     field_error(field);
     update_state(ui);
+}
+
+static void field_focus_left(GtkEventControllerFocus *controller, gpointer data)
+{
+    Field *field = data;
+    if (field->focus != GTK_EVENT_CONTROLLER(controller) || !field->finishing_edit)
+        return;
+    field->finishing_edit = FALSE;
+    if (field->layout && gtk_widget_get_root(field->layout))
+        update_field_access(field, writable(field->ui));
 }
 
 static void entry_changed(GtkEditable *editable, gpointer data)
@@ -434,41 +480,13 @@ static void switch_changed(GObject *widget, GParamSpec *property, gpointer data)
     set_field(data, gtk_switch_get_active(GTK_SWITCH(widget)) ? "true" : "false");
 }
 
-/* Search must still surface the connector even outside Fixed mode. */
-static void update_connector(Settings *ui)
-{
-    gboolean fixed = FALSE;
-    Field *connector = NULL;
-    for (int i = 0; i < ui->count; i++) {
-        Field *field = &ui->fields[i];
-        if (!field->layout)
-            continue;
-        if (g_str_equal(field->key, "monitor_mode")) {
-            OrbitSettingRow row = {0};
-            fixed = orbit_settings_row(ui->ctx, i, ui->vi, &row) && g_strcmp0(row.value, "fixed") == 0;
-        } else if (g_str_equal(field->key, "monitor_connector")) {
-            connector = field;
-        }
-    }
-    if (connector) {
-        gboolean show = fixed || ui->searching || connector->pending;
-        GtkWidget *divider = gtk_widget_get_prev_sibling(connector->layout);
-        if (GTK_IS_SEPARATOR(divider))
-            gtk_widget_set_visible(divider, show);
-        gtk_widget_set_visible(connector->layout, show);
-    }
-}
-
 static void choice_changed(GObject *widget, GParamSpec *property, gpointer data)
 {
     (void)property;
     Field *field = data;
     guint selected = gtk_drop_down_get_selected(GTK_DROP_DOWN(widget));
-    if (selected != GTK_INVALID_LIST_POSITION) {
+    if (selected != GTK_INVALID_LIST_POSITION)
         set_field(field, field->choices[selected]);
-        if (g_str_equal(field->key, "monitor_mode"))
-            update_connector(field->ui);
-    }
 }
 
 static void segment_changed(GtkToggleButton *button, gpointer data)
@@ -477,8 +495,6 @@ static void segment_changed(GtkToggleButton *button, gpointer data)
         return;
     Field *field = data;
     set_field(field, g_object_get_data(G_OBJECT(button), "orbit-token"));
-    if (g_str_equal(field->key, "monitor_mode"))
-        update_connector(field->ui);
 }
 
 static GtkWidget *make_choice(Field *field, const OrbitSettingRow *row, const char *value)
@@ -582,6 +598,9 @@ static void add_field(Settings *ui, Field *field, GtkWidget *card)
         gtk_box_append(GTK_BOX(labels), wrapped(detail, "dim-label"));
     else
         gtk_widget_set_tooltip_text(labels, row.description);
+    field->reason = wrapped(NULL, "orbit-dependency-reason");
+    gtk_widget_set_visible(field->reason, FALSE);
+    gtk_box_append(GTK_BOX(labels), field->reason);
     field->error = wrapped(NULL, "error");
     gtk_box_append(GTK_BOX(labels), field->error);
 
@@ -605,7 +624,11 @@ static void add_field(Settings *ui, Field *field, GtkWidget *card)
     accessible_label(field->control, name);
     describe(field->control, detail ? detail : row.description);
     GtkWidget *visual = hybrid_control(field);
-    gtk_widget_set_sensitive(visual, writable(ui));
+    if (row.kind == 1 || row.kind == 3) {
+        field->focus = gtk_event_controller_focus_new();
+        g_signal_connect(field->focus, "leave", G_CALLBACK(field_focus_left), field);
+        gtk_widget_add_controller(visual, field->focus);
+    }
     gtk_box_append(GTK_BOX(field->layout), visual);
     layout_field(field);
     field_error(field);
@@ -718,12 +741,17 @@ static void clear_search_clicked(GtkButton *button, gpointer data)
 
 static void render_page(Settings *ui, gboolean from_top)
 {
+    for (int i = 0; i < ui->count; i++) {
+        Field *field = &ui->fields[i];
+        field->focus = NULL;
+        field->finishing_edit = FALSE;
+    }
     GtkWidget *child;
     while ((child = gtk_widget_get_first_child(ui->page)) != NULL)
         gtk_box_remove(GTK_BOX(ui->page), child);
     for (int i = 0; i < ui->count; i++) {
         Field *field = &ui->fields[i];
-        field->layout = field->control = field->error = NULL;
+        field->layout = field->control = field->reason = field->error = NULL;
         field->full_width = FALSE;
         g_clear_pointer(&field->choices, g_strfreev);
     }
@@ -814,7 +842,6 @@ static void render_page(Settings *ui, gboolean from_top)
         if (order && card)
             add_field(ui, order, section_card(ui->page, tr(ui, "Swipe navigation", "Thứ tự vuốt")));
     }
-    update_connector(ui);
     update_navigation(ui);
     update_state(ui);
     if (from_top)
@@ -961,10 +988,6 @@ static void focus_field(Settings *ui, Field *field)
         clear_search(ui);
         render_page(ui, TRUE);
     }
-    if (field->layout && !gtk_widget_get_visible(field->layout)) {
-        gtk_widget_set_visible(field->layout, TRUE);
-        gtk_widget_set_visible(gtk_widget_get_prev_sibling(field->layout), TRUE);
-    }
     if (field->control && GTK_IS_BOX(field->control)) {
         for (GtkWidget *child = gtk_widget_get_first_child(field->control); child;
              child = gtk_widget_get_next_sibling(child)) {
@@ -983,10 +1006,20 @@ static Field *error_field(Settings *ui)
     const char *message = ui->details[0];
     if (!message)
         return NULL;
+    /* The native diagnostics can name multiple keys. Monitor mode is a
+     * choice here, and revoking handoff always resolves its prerequisite error. */
+    const char *preferred = strstr(message, "--monitor-mode") && strstr(message, "--monitor-connector")
+        ? "monitor-connector"
+        : strstr(message, "--allow-noctalia-handoff requires") ? "allow-noctalia-handoff" : NULL;
     for (int i = 0; i < ui->count; i++) {
         Field *field = &ui->fields[i];
         if (!field->key || !*field->key)
             continue;
+        if (preferred) {
+            if (key_is(field, preferred))
+                return field;
+            continue;
+        }
         g_autofree char *dash = g_strdup(field->key);
         g_autofree char *underscore = g_strdup(field->key);
         g_strdelimit(dash, "_", '-');
