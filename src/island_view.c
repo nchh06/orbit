@@ -1265,6 +1265,20 @@ static gboolean notch_battery_visible(const IslandScene *s)
     return s->show_battery && s->battery_percent >= 0 && s->battery_percent <= 100;
 }
 
+static double settings_x(const IslandScene *s)
+{
+    /* Use the gap between audio and the battery, or the trailing slot when
+     * there is no battery. Neither fixed nor auto-revealed tracks reach it. */
+    return s->width - (notch_battery_visible(s) ? 105 : 32);
+}
+
+static double settings_alpha(const IslandScene *s)
+{
+    if (!s->display_available || s->page != PAGE_HOME || s->app_name || s->sources_open)
+        return 0;
+    return notch_header_alpha(s) * ease(.76, .90, s->expansion);
+}
+
 /* Keep the audio row stationary, with more padding when the battery is shown. */
 static double notch_audio_right(const IslandScene *s)
 {
@@ -1434,6 +1448,12 @@ gboolean island_view_shelf_hit(const IslandScene *s, double x, double y)
 gboolean island_view_quick_hit(const IslandScene *s, double x, double y)
 {
     return s->expansion >= .85 && home_slot_hit(s, HEADER_QUICK, x, y);
+}
+
+gboolean island_view_settings_hit(const IslandScene *s, double x, double y)
+{
+    return s->expansion >= .85 && settings_alpha(s) >= .5 &&
+        notch_header_hit(s, x, y, settings_x(s));
 }
 
 static gboolean rect_hit(cairo_rectangle_t r, double x, double y)
@@ -1774,6 +1794,35 @@ static void draw_home_shortcuts(PangoLayout *layout, cairo_t *cr, const IslandSc
         notch_nav_mark(cr, PAGE_CALENDAR, row.x[HEADER_CALENDAR], y, 0xc8d0cb, alpha);
 }
 
+static void draw_settings_gear(cairo_t *cr, const IslandScene *s)
+{
+    const double alpha = settings_alpha(s);
+    if (alpha <= 0)
+        return;
+
+    const double x = settings_x(s), y = NOTCH_HEADER_Y;
+    const double step = G_PI / 4;
+    cairo_save(cr);
+    ink(cr, 0xc8d0cb, alpha);
+    cairo_set_line_width(cr, 1.35);
+    cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
+    cairo_new_sub_path(cr);
+    for (int i = 0; i < 8; ++i) {
+        const double angle = i * step - G_PI / 2;
+        for (int j = 0; j < 4; ++j) {
+            const gboolean tooth = j == 1 || j == 2;
+            const double radius = tooth ? 7.6 : 5.4;
+            const double a = angle + (j < 2 ? -1 : 1) * (tooth ? .18 : .24);
+            cairo_line_to(cr, x + radius * cos(a), y + radius * sin(a));
+        }
+    }
+    cairo_close_path(cr);
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x, y, 2.25, 0, 2 * G_PI);
+    cairo_stroke(cr);
+    cairo_restore(cr);
+}
+
 static void notch_header(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                          unsigned accent)
 {
@@ -1816,6 +1865,7 @@ static void notch_header(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
             audio_mark(cr, notch_mic_x(s), NOTCH_HEADER_Y, TRUE,
                        s->demo_media || s->audio.input_muted,
                        s->demo_media || s->audio.input_muted ? 0x858785 : 0xbec2bf, alpha);
+        draw_settings_gear(cr, s);
     }
     if (notch_battery_visible(s))
         notch_battery(layout, cr, s, alpha);
@@ -1871,6 +1921,11 @@ static gboolean notice_vi(void)
     const char *language = g_get_language_names()[0];
     return g_str_equal(language, "vi") || g_str_has_prefix(language, "vi_") ||
            g_str_has_prefix(language, "vi.") || g_str_has_prefix(language, "vi@");
+}
+
+const char *island_view_settings_label(void)
+{
+    return notice_vi() ? "Mở cài đặt" : "Open settings";
 }
 
 static int notice_inline(const IslandNoticeRow *row, NoticeList g)
@@ -5062,6 +5117,9 @@ gboolean island_view_button_at(const IslandScene *s, double x, double y, cairo_r
     if (!(s->expansion >= .85) || s->app_name || !isfinite(x) || !isfinite(y) ||
         !island_view_contains(s, x, y))
         return FALSE;
+    if (island_view_settings_hit(s, x, y))
+        return button_center(bounds, settings_x(s), NOTCH_HEADER_Y,
+                             2 * NOTCH_HEADER_HIT, 2 * NOTCH_HEADER_HIT);
     if (island_view_quick_hit(s, x, y))
         return home_slot_bounds(s, HEADER_QUICK, bounds);
     if (s->page == PAGE_QUICK) {

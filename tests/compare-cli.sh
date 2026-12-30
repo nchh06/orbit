@@ -28,7 +28,8 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 \
         /after/orbit "$@" >after.stdout 2>after.stderr || after=$?
         # Only the Rust entry point loads TOML. Compare all shared options.
         if [[ $name == help ]]; then
-            sed -i "/^  --check-config /d" before.stdout after.stdout
+            grep -qx "Open Orbit Settings: orbit settings" after.stdout
+            sed -i "/^  --check-config /d; /^Open Orbit Settings: orbit settings$/d" after.stdout
         fi
         if [[ $before != "$after" || $before != "$expected" ]]; then
             printf "%s: expected exit %s, got before=%s after=%s\n" \

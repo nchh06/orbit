@@ -186,17 +186,37 @@ if [[ ${1:-} == rust ]]; then
     [[ $reply == '(true,)' ]] || fail "expected a single true status boolean, got $reply"
 
     replace_server_config 'motion = ['
+    guard=(gdbus call --session --timeout 2 --dest "$control_name"
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadIfCurrent")
+    if reply=$("${guard[@]}" "$client_config_home/orbit/config.toml" 2>&1); then
+        fail 'accepted a different Settings file'
+    fi
+    [[ $reply == *'different configuration file'* ]] || fail "unexpected guard error: $reply"
     expect_exit 1 reload
     expect_error 'invalid TOML'
     expect_status expanded
+
+    # Both enabling and explicitly disabling the bar border must be reloadable.
+    replace_server_config 'notch_border = true' 'background_color = "#334466"'
+    reply=$("${guard[@]}" "$server_config") || fail 'matching Settings file rejected'
+    [[ $reply == '(true,)' ]] || fail "unexpected reload reply: $reply"
+    expect_reload
+    replace_server_config 'notch_border = false' 'accent_color = "#77ddcc"'
+    expect_reload
+    expect_server_pid
 
     # Launch --motion dynamic must mask the file's motion setting.
     replace_server_config 'background_opacity = 80' 'volume_step = 9' 'motion = "off"'
     expect_reload
 
-    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'reserve_space = true'
+    replace_server_config 'reserve_space = true' 'offset_y = 12' 'expanded_clock = false' \
+        'font_family = "Sans"' 'ui_scale = 115' 'shadow = true' 'corner_radius = 12' \
+        'page_order = "home,time,shelf,calendar,quick,notifications"' 'battery = false'
+    expect_reload
+    expect_server_pid
+    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'monitor_mode = "all"'
     expect_exit 1 reload
-    expect_error reserve_space
+    expect_error monitor_mode
     expect_error restart
     expect_status expanded
 

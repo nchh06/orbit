@@ -273,6 +273,10 @@ static void test_control_reload(void)
     g_assert_true(p.cover_accent);
 
     reject = FALSE;
+    p.notice_press.hit = NOTICE_ACTION;
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &p));
+    g_assert_cmpuint(p.scene.background_rgb, ==, 0);
+    p.notice_press.hit = 0;
     g_assert_null(control_command(ORBIT_RELOAD, &expanded, &p));
     g_assert_true(expanded);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0x01112233);
@@ -318,6 +322,40 @@ static void test_reload_validation(void)
     g_assert_cmpint(options.background_opacity, ==, 82);
     g_assert_cmpuint(options.accent_rgb, ==, 0x01112233);
     g_assert_cmpint(options.volume_step, ==, default_interaction.volume_step);
+}
+
+static void test_live_settings(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_DYNAMIC);
+    LiveSettings live = {0};
+    OrbitLiveOptions options = { .native = &live };
+    char error[256];
+    char *args[] = {"orbit", "--no-expanded-clock", "--motion=off", "--font-family=Test Sans",
+                    "--ui-scale=115", "--reserve-space", "--offset-y=0", "--shadow",
+                    "--brightness-step=10", "--page-order=time,home,calendar,shelf,quick,notifications", NULL};
+    g_assert_cmpint(orbit_check_reload(G_N_ELEMENTS(args) - 1, args, &options, error, sizeof error), ==, 0);
+    apply_live_options(&p, &options);
+    memset(&live, 0, sizeof live);
+    g_assert_null(p.scene.expanded_clock);
+    g_assert_cmpstr(p.scene.font_family, ==, "Test Sans");
+    g_assert_cmpint(p.scene.page_order[0], ==, PAGE_TIME);
+    g_assert_false(p.scene.dynamic_motion);
+    g_assert_false(p.tools.motion);
+    g_assert_true(p.scene.shadow);
+    g_assert_false(p.scene.round_top);
+    g_assert_true(p.shelf_edge);
+    g_assert_cmpint(p.ui_scale, ==, 115);
+    g_assert_cmpint(p.interaction.brightness_step, ==, 10);
+    char *defaults[] = {"orbit", NULL};
+    g_assert_cmpint(orbit_check_reload(1, defaults, &options, error, sizeof error), ==, 0);
+    apply_live_options(&p, &options);
+    g_assert_true(p.scene.expanded_clock == p.clock_time);
+    g_assert_null(p.scene.font_family);
+    g_assert_true(p.tools.motion);
+    g_assert_false(p.shelf_edge);
+    g_assert_cmpint(p.ui_scale, ==, 100);
+    clear_preview(&p);
 }
 
 #ifdef ORBIT_RUST_ENTRY
@@ -3591,6 +3629,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/control-command", test_control_command);
     g_test_add_func("/interaction/control-reload", test_control_reload);
     g_test_add_func("/interaction/reload-validation", test_reload_validation);
+    g_test_add_func("/interaction/live-settings", test_live_settings);
 #ifdef ORBIT_RUST_ENTRY
     g_test_add_func("/interaction/smart-display", test_smart_display);
 #endif

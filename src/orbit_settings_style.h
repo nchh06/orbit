@@ -1,0 +1,160 @@
+#pragma once
+
+/* Only the active window's palette is resolved by settings_theme.c. */
+static const char *const css_rules[] = {
+    ".orbit-window, .orbit-window label, .orbit-window button, .orbit-window text, .orbit-window entry {"
+    " font-family: 'Geist', 'Adwaita Sans', sans-serif; text-shadow: none; }"
+    ".orbit-window { background: @orbit_app_toolbar; color: @orbit_app_text; border-radius: 16px; }"
+    ".orbit-window.maximized, .orbit-window.fullscreen { border-radius: 0; }"
+    ".orbit-window label, .orbit-window image { color: inherit; }"
+    ".orbit-window .orbit-sidebar { background: @orbit_app_toolbar; }"
+    ".orbit-window .orbit-brand { font-size: 1.1em; font-weight: 700; }"
+    ".orbit-window .orbit-content { background: @orbit_app_canvas; margin: 0 10px 10px 0;"
+    " border-radius: 20px; border: 1px solid alpha(@orbit_app_line,.5); }"
+    ".orbit-window.orbit-narrow .orbit-content { margin: 0; border: none; }"
+    ".orbit-window .orbit-scene { margin: 24px 28px 0; border-radius: 16px; }"
+    ".orbit-window .orbit-header { padding: 24px; min-height: 118px; color: white; }"
+    ".orbit-window .orbit-caption { font-size: .73em; color: @orbit_app_muted; font-weight: 700;"
+    " letter-spacing: .1em; margin: 13px 21px 2px; }"
+    ".orbit-window.orbit-narrow .orbit-scene { margin: 10px 12px 0; }"
+    ".orbit-window.orbit-narrow .orbit-header, .orbit-window.orbit-short .orbit-header { min-height: 44px; padding: 9px; }"
+    ".orbit-window .orbit-title { font-size: 2.1em; font-weight: 695; letter-spacing: -.025em; }"
+    ".orbit-window .orbit-page { padding: 22px 28px 26px; }"
+    ".orbit-window .orbit-section-title { font-size: .77em; letter-spacing: .105em; font-weight: 700; color: @orbit_app_muted; margin-bottom: 12px; }"
+    ".orbit-window .orbit-card { background: @orbit_app_panel; border: 1px solid alpha(@orbit_app_line,.65); border-radius: 14px; }"
+    ".orbit-window .orbit-card > separator { margin: 0 18px; }"
+    ".orbit-window .orbit-row { padding: 11px 18px; min-height: 37px; }"
+    ".orbit-window .orbit-row-title { font-size: .94em; font-weight: 610; }"
+    ".orbit-window .dim-label, .orbit-window .orbit-theme-intro { font-size: .86em; opacity: 1; color: @orbit_app_muted; }"
+    ".orbit-window .orbit-status { padding: 9px 28px; color: @orbit_app_muted; }"
+    ".orbit-window .orbit-card separator, .orbit-window .orbit-menu separator { background: alpha(@orbit_app_line,.74); min-height: 1px; }"
+    ".orbit-window .orbit-banner { padding: 12px; border: 1px solid @orbit_app_error; border-radius: 10px; }"
+    ".orbit-window.orbit-narrow .orbit-title { font-size: 1.23em; }"
+    ".orbit-window.orbit-narrow .orbit-page, .orbit-window.orbit-narrow .orbit-status { padding: 12px; }"
+    ".orbit-window.orbit-narrow .orbit-narrow-search { padding: 0 4px; }",
+    ".orbit-window button, .orbit-window entry, .orbit-window searchentry { background: @orbit_app_input; color: @orbit_app_text;"
+    " box-shadow: none; border: 1px solid transparent; border-radius: 6px; min-height: 22px; padding: 1px 8px; font-size: .91em; }"
+    ".orbit-window button.image-button { min-width: 23px; padding: 1px 2px; }"
+    ".orbit-window .orbit-nav, .orbit-window .orbit-menu button { background: transparent; border: 1px solid transparent; }"
+    ".orbit-window .orbit-sidebar .orbit-nav { padding: 3px 10px; margin: 0 12px; min-height: 24px; border-radius: 9px; }"
+    ".orbit-window .orbit-sidebar .orbit-theme-nav { margin: 12px; background: @orbit_app_panel; }"
+    ".orbit-window .orbit-nav label { font-weight: 540; font-size: 1.01em; }"
+    ".orbit-window .orbit-nav.orbit-selected { background: mix(@orbit_app_toolbar,@orbit_app_text,.085); }"
+    ".orbit-window .orbit-nav.orbit-selected label { font-weight: 620; }"
+    ".orbit-window .orbit-nav-icon { color: @orbit_app_muted; }"
+    ".orbit-window .orbit-selected .orbit-nav-icon { color: @orbit_app_accent; }"
+    ".orbit-window .orbit-header button { background: rgba(16,16,25,.72); color: white; border-color: #ffffff30; }",
+    ".orbit-window .orbit-theme-choice { min-height: 32px; padding: 9px 14px; color: @orbit_app_text; }"
+    ".orbit-window .orbit-theme-choice radio { opacity: 0; min-height: 0; min-width: 0; margin: 0; padding: 0; border: 0; }"
+    ".orbit-window .orbit-theme-choice:checked, .orbit-window .orbit-theme-choice:hover { background: @orbit_app_wash; }"
+    ".orbit-window .orbit-theme-mark { color: @orbit_app_accent; }",
+    ".orbit-window entry placeholder, .orbit-window searchentry placeholder { color: @orbit_app_muted; }"
+    ".orbit-window entry text, .orbit-window searchentry text { color: inherit; }"
+    ".orbit-window entry text selection, .orbit-window searchentry text selection { background: @orbit_app_accent; color: @orbit_app_on_accent; }"
+    ".orbit-window popover > contents, .orbit-window popover > arrow { background: @orbit_app_panel; color: @orbit_app_text; border-color: @orbit_app_line; }"
+    ".orbit-window popover listview, .orbit-window popover list { background: @orbit_app_panel; color: @orbit_app_text; }"
+    ".orbit-window popover row:selected { background: @orbit_app_wash; color: @orbit_app_accent; }"
+    ".orbit-window button:hover:not(:disabled), .orbit-window .orbit-menu checkbutton:hover, .orbit-window popover row:hover { background: @orbit_app_wash; }"
+    ".orbit-window .orbit-save { padding: 2px 18px; font-weight: 600; }"
+    ".orbit-window button:disabled { color: @orbit_app_muted; opacity: .65; }"
+    ".orbit-window searchentry { background: mix(@orbit_app_toolbar,@orbit_app_text,.065); border-radius: 8px; min-height: 25px; }"
+    ".orbit-window .orbit-stepper entry { background: transparent; padding: 0 2px; font-weight: 560; }"
+    ".orbit-window switch { min-width: 36px; min-height: 20px; padding: 0; border-radius: 18px; }"
+    ".orbit-window switch slider { min-width: 18px; min-height: 18px; margin: 0; border: none; }"
+    ".orbit-window scale trough { min-height: 4px; border: none; }"
+    ".orbit-window scale slider { min-width: 16px; min-height: 16px; margin: -6px; border: none; }"
+    ".orbit-window .orbit-readout { color: @orbit_app_muted; font-size: .9em; font-weight: 550; }"
+    ".orbit-window .orbit-save:not(:disabled) { background: @orbit_app_accent; color: @orbit_app_on_accent; }"
+    ".orbit-window .orbit-save:hover:not(:disabled) { background: mix(@orbit_app_accent, @orbit_app_on_accent, .13); }",
+    ".orbit-window .orbit-swatch > button { min-width: 25px; padding: 1px 3px; }"
+    ".orbit-window popover.orbit-picker > contents { padding: 15px; border-radius: 17px;"
+    " box-shadow: 0 12px 35px alpha(black,.32); }"
+    ".orbit-window .orbit-picker .orbit-picker-title { font-size: 1.12em; font-weight: 720; letter-spacing: -.02em; }"
+    ".orbit-window .orbit-picker .orbit-picker-meta { font-family: monospace; font-size: .74em;"
+    " font-weight: 650; letter-spacing: .09em; color: @orbit_app_muted; }"
+    ".orbit-window .orbit-picker .orbit-picker-hex { font-family: monospace; font-weight: 600; min-height: 24px; }"
+    ".orbit-window .orbit-picker .orbit-picker-well { background: alpha(@orbit_app_text,.045);"
+    " border: 1px solid alpha(@orbit_app_text,.12); border-radius: 8px; padding: 6px; }"
+    ".orbit-window .orbit-picker .orbit-picker-gradient:focus-visible {"
+    " outline: 1px solid @orbit_app_text; outline-offset: 1px; border-radius: 6px; }"
+    ".orbit-window .orbit-picker button.orbit-picker-preset { background: transparent;"
+    " min-height: 23px; min-width: 23px; padding: 1px 2px; border-radius: 20px; }"
+    ".orbit-window .orbit-picker button.orbit-picker-preset:hover,"
+    ".orbit-window .orbit-picker button.orbit-picker-active { background: alpha(@orbit_app_text,.10);"
+    " border-color: alpha(@orbit_app_text,.32); }"
+    ".orbit-window .orbit-picker button.orbit-picker-cancel:not(:hover) { background: transparent; }"
+    ".orbit-window .orbit-picker .orbit-picker-choose { padding: 2px 18px; font-weight: 600; }"
+    ".orbit-window .orbit-picker .orbit-picker-choose:not(:disabled) { background: @orbit_app_accent; color: @orbit_app_on_accent; }"
+    ".orbit-window .orbit-picker .orbit-picker-choose:hover:not(:disabled) { background: mix(@orbit_app_accent,@orbit_app_on_accent,.13); }",
+    ".orbit-window scrollbar, .orbit-window scrollbar range, .orbit-window scrollbar trough {"
+    " background: transparent; border: none; box-shadow: none; min-width: 0; padding: 0; }"
+    ".orbit-window scrollbar.vertical slider { min-width: 4px; min-height: 38px; margin: 0 5px; padding: 0;"
+    " border: none; border-radius: 6px; background: alpha(@orbit_app_muted,.46); box-shadow: none; }"
+    ".orbit-window scrollbar.vertical:hover slider, .orbit-window scrollbar.vertical.dragging slider {"
+    " min-width: 7px; margin: 0 3px 0 4px; background: alpha(@orbit_app_muted,.75); }"
+    ".orbit-window button:focus-visible, .orbit-window checkbutton:focus-visible, .orbit-window switch:focus-visible,"
+    ".orbit-window row:focus-visible { outline: 2px solid @orbit_app_accent; outline-offset: 1px; }"
+    ".orbit-window entry:focus-within, .orbit-window searchentry:focus-within { border-color: @orbit_app_accent; }"
+    ".orbit-window .orbit-banner { background: mix(@orbit_app_panel, @orbit_app_error, .10); border-color: @orbit_app_error; }"
+    ".orbit-window label.error, .orbit-window .orbit-status.error, .orbit-window .orbit-status.error .dim-label { color: @orbit_app_error; }"
+    ".orbit-window entry.error, .orbit-window .error > button { border-color: @orbit_app_error; }",
+    ".orbit-window .orbit-menu .orbit-nav { background: transparent; border-color: transparent; }"
+    ".orbit-window .orbit-menu .orbit-nav.orbit-selected { background: @orbit_app_wash; }"
+    ".orbit-window .orbit-header button:hover:not(:disabled) { background: #363641; }"
+    ".orbit-window .orbit-palettes flowboxchild { padding: 0; background: transparent; }"
+    ".orbit-window .orbit-palettes .orbit-appearance-palette { background: @orbit_app_panel;"
+    " border: 1px solid @orbit_app_line; padding: 6px; border-radius: 12px; min-width: 106px; }"
+    ".orbit-window .orbit-palettes .orbit-appearance-palette:hover,"
+    ".orbit-window .orbit-palettes .orbit-appearance-palette:checked { background: @orbit_app_wash;"
+    " border-color: @orbit_app_accent; }"
+    ".orbit-window .orbit-thumbnail { border-radius: 8px; }"
+    ".orbit-window.orbit-graphite .orbit-card, .orbit-window.orbit-graphite .orbit-scene { border-radius: 5px; }"
+    ".orbit-window.orbit-graphite .orbit-row { padding: 9px 15px; }"
+    ".orbit-window.orbit-graphite .orbit-section-title { font-family: monospace; letter-spacing: .08em; }"
+    ".orbit-window.orbit-aurora .orbit-card { border-radius: 20px; background: linear-gradient(110deg,"
+    " @orbit_app_panel, mix(@orbit_app_panel,#44d2c4,.09)); }"
+    ".orbit-window.orbit-aurora .orbit-scene, .orbit-window.orbit-aurora .orbit-nav { border-radius: 20px; }"
+    ".orbit-window.orbit-nord .orbit-card { border: none; background: transparent; }"
+    ".orbit-window.orbit-nord .orbit-row { background: @orbit_app_panel; border-radius: 10px; border: 1px solid @orbit_app_line; }"
+    ".orbit-window.orbit-nord .orbit-card separator { background: transparent; min-height: 7px; }",
+    ".orbit-window .orbit-toolbar { padding: 8px 10px 0; }"
+    ".orbit-window .orbit-window-buttons button, .orbit-window .orbit-actions button {"
+    " background: transparent; color: @orbit_app_muted; border: none; padding: 3px 5px; font-size: .9em; }"
+    ".orbit-window .orbit-window-buttons button:hover,"
+    " .orbit-window .orbit-actions button:hover { background: @orbit_app_wash; color: @orbit_app_text; }"
+    ".orbit-window .orbit-segments button, .orbit-window .orbit-segments .orbit-appearance-mode {"
+    " border: none; border-radius: 5px; background: transparent; padding: 2px 9px; min-height: 20px; font-size: .86em; }"
+    ".orbit-window .orbit-order-row { border-radius: 8px; padding: 0 6px; min-height: 45px; }"
+    ".orbit-window .orbit-order-row:hover, .orbit-window .orbit-order-row:focus-within { background: @orbit_app_input; }"
+    ".orbit-window .orbit-grip { padding: 8px 2px; }"
+    ".orbit-window .orbit-grip image { color: @orbit_app_muted; }"
+    ".orbit-window .orbit-grip:focus-visible { outline: 2px solid @orbit_app_accent; outline-offset: -1px; }"
+    ".orbit-window .orbit-order-row.orbit-dragging { background: @orbit_app_wash; box-shadow: inset 0 0 0 1px @orbit_app_accent; }"
+    ".orbit-window .orbit-dragging .orbit-grip image { color: @orbit_app_accent; }"
+    ".orbit-window .orbit-order-row dropdown button { padding: 1px 6px; font-size: .9em; }",
+    ".orbit-window .hybrid-top { padding: 5px 10px 5px 18px; min-height: 32px; }"
+    ".orbit-window .orbit-window-buttons button.orbit-expand, .orbit-window .orbit-window-buttons button.orbit-close {"
+    " min-width: 30px; min-height: 30px; padding: 0; border-radius: 7px; -gtk-icon-size: 16px; }",
+    ".orbit-window .hybrid-top .orbit-search-slot searchentry { min-width: 135px; font-size: .86em; min-height: 23px; background: alpha(@orbit_app_text,.045); }",
+    ".orbit-window .hybrid-top searchentry:focus-within { background: @orbit_app_input; }",
+    ".orbit-window .orbit-row .dim-label { font-size: .83em; }",
+    ".orbit-window .hybrid-chrome { color: @orbit_app_accent; }",
+    ".orbit-window.orbit-obsidian .hybrid-chrome { color: #3889ff; }",
+    ".orbit-window .hybrid-native, .orbit-window .hybrid-native > button,"
+    " .orbit-window .hybrid-native > button:hover, .orbit-window .hybrid-native > button:checked,"
+    " .orbit-window .hybrid-native > button:checked:hover, .orbit-window switch.hybrid-native:checked,"
+    " .orbit-window .hybrid-native > checkbutton:checked, .orbit-window .hybrid-native > checkbutton:hover"
+    " { background: transparent; border: none; box-shadow: none; }",
+    ".orbit-window switch.hybrid-native slider, .orbit-window scale.hybrid-native trough,"
+    " .orbit-window dropdown.hybrid-native > button arrow, .orbit-window .orbit-stepper button image { opacity: 0; }",
+    ".orbit-window .hybrid-native.orbit-segments { padding: 0 2px; }",
+    ".orbit-window .hybrid-native.orbit-segments button, .orbit-window .hybrid-native.orbit-segments checkbutton { padding: 3px 11px; min-height: 22px; font-weight: 540; }",
+    ".orbit-window .hybrid-native.orbit-stepper button { min-width: 23px; padding: 0; }",
+    ".orbit-window .hybrid-native.orbit-stepper entry { min-height: 22px; padding: 0; font-size: .86em; }",
+    ".orbit-window .hybrid-native.orbit-stepper button:hover { background: alpha(@orbit_app_text,.08); }",
+    ".orbit-window scale.hybrid-native { padding: 0 9px; }",
+    ".orbit-window scale.hybrid-native:focus-visible { outline: 2px solid @orbit_app_accent; }",
+    ".orbit-window dropdown.hybrid-native > button { font-size: .86em; padding: 2px 8px 2px 13px; }",
+    ".orbit-window.orbit-narrow .hybrid-native.orbit-segments button, .orbit-window.orbit-narrow .hybrid-native.orbit-segments checkbutton { padding: 3px 5px; }",
+    NULL
+};

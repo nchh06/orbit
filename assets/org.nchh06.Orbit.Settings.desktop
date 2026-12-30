@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Orbit Settings
+Name[vi]=Cài đặt Orbit
+Comment=Configure Orbit
+Comment[vi]=Thay đổi cài đặt Orbit
+Exec=orbit settings
+TryExec=orbit
+Icon=org.nchh06.Orbit.Settings
+Terminal=false
+Categories=Settings;

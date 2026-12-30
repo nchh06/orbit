@@ -45,6 +45,8 @@ exec env -i PATH=/usr/bin HOME=/tmp/home XDG_CONFIG_HOME=/tmp/xdg-config LC_ALL=
     mkdir -p -- "${xdg_config%/*}" "${home_config%/*}"
 
     check missing-config 0
+    expect_exit settings-extra-argument 2 /orbit/orbit settings --smoke
+    grep -qx "Usage: orbit settings" orbit.stderr
     : > "$xdg_config"
     check empty-config 0
 

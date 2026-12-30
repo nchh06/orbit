@@ -188,13 +188,34 @@ fn reload_accepts_live_changes_and_removals() {
         );
         // The validated arguments came from one snapshot, even if the file
         // changes while native validation is in progress.
-        file.write("motion = 'off'");
+        file.write("motion = 'off'\nwebcam = true");
         Ok(17)
     });
     assert_eq!(result, Ok(17));
     assert_eq!(
         reload.check(Ok).unwrap_err(),
-        "Restart Orbit to apply changes to: motion."
+        "Restart Orbit to apply changes to: webcam."
+    );
+}
+
+#[test]
+fn saved_restart_change_blocks_later_live_edits_until_reverted() {
+    let file = ConfigFile::new("expanded_clock = true");
+    let (_, reload) = file.launch(&[]).unwrap();
+    let reload = reload.unwrap();
+    for color in ["#613583", "#112233"] {
+        file.write(&format!(
+            "background_color = '{color}'\nexpanded_clock = false\nwebcam = true"
+        ));
+        assert_eq!(
+            reload.check(Ok).unwrap_err(),
+            "Restart Orbit to apply changes to: webcam."
+        );
+    }
+    file.write("background_color = '#112233'\nexpanded_clock = false");
+    assert_eq!(
+        reload.check(Ok).unwrap(),
+        ["orbit", "--background-color=#112233", "--no-expanded-clock"]
     );
 }
 
@@ -236,10 +257,10 @@ fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
 
 #[test]
 fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
-    let file = ConfigFile::new("motion = 'smooth'\ncover_accent = true");
+    let file = ConfigFile::new("motion = 'smooth'\nwebcam = true");
     let (_, reload) = file.launch(&[]).unwrap();
     let reload = reload.unwrap();
-    file.write("motion = 'off'\nfont_family = 'private font'");
+    file.write("motion = 'off'\nfont_family = 'private font'\nmonitor_mode = 'all'");
     let diagnostic = "Native diagnostic — use --help.\n";
     assert_eq!(
         reload.check::<()>(|_| Err(diagnostic.into())).unwrap_err(),
@@ -247,7 +268,7 @@ fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
     );
     assert_eq!(
         reload.check(|_| Ok(())).unwrap_err(),
-        "Restart Orbit to apply changes to: cover_accent, font_family, motion."
+        "Restart Orbit to apply changes to: monitor_mode, webcam."
     );
 
     file.write("motion = 'private");
@@ -323,16 +344,24 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         .filter(|(_, s)| settings::is_live(s.name()))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(
-        live,
-        [
-            "accent_color",
-            "background_color",
-            "background_opacity",
-            "notch_border",
-            "volume_step"
-        ]
-    );
+    assert_eq!(live.len(), 62);
+    for key in [
+        "expanded_clock",
+        "offset_y",
+        "font_family",
+        "motion",
+        "page_order",
+    ] {
+        assert!(live.contains(&key), "{key}");
+    }
+    for key in [
+        "monitor_mode",
+        "notification_backend",
+        "webcam",
+        "persist_shelf",
+    ] {
+        assert!(!live.contains(&key), "{key}");
+    }
 }
 
 #[test]

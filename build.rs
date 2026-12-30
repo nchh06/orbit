@@ -34,6 +34,9 @@ fn main() {
         .warnings(true)
         .extra_warnings(true)
         .flag("-Wpedantic")
+        .file("src/orbit_settings.c")
+        .file("src/settings_font.c")
+        .file("src/settings_theme.c")
         .files(include_str!("native/sources.txt").split_whitespace());
     for flag in pkg_config("--cflags") {
         build.flag(flag);

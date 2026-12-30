@@ -165,6 +165,9 @@ gboolean island_view_banner_close_hit(const IslandScene *s, double x, double y);
 /* Expanded Home buttons at surface coordinates. */
 gboolean island_view_shelf_hit(const IslandScene *s, double x, double y);
 gboolean island_view_quick_hit(const IslandScene *s, double x, double y);
+gboolean island_view_settings_hit(const IslandScene *s, double x, double y);
+/* Localized accessible name for the Settings shortcut. */
+const char *island_view_settings_label(void);
 /* Surface coordinates: action index in IslandQuick.enabled, or -1. */
 int island_view_quick_action(const IslandScene *s, double x, double y);
 gboolean island_view_nav_hit(const IslandScene *s, double x, double y, IslandPage *page);

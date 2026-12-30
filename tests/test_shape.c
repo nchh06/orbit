@@ -2886,6 +2886,93 @@ static void check_notification_actions(void)
     puts("Notification center: inline/overflow hits, eight keyboard stops, focus ring and clock passed");
 }
 
+static void check_settings_shortcut(void)
+{
+    const IslandPanel panel = {0};
+    const IslandQuick tools = {.enabled = {TRUE}};
+    IslandScene s = {
+        .x = 13, .y = 17, .height = 256, .radius = 40, .expansion = 1,
+        .page_progress = 1, .panel = &panel, .quick = &tools,
+        .time_tools = TRUE, .notification_center = TRUE, .notice_unread = 32,
+        .expanded_clock = "18:42", .show_battery = TRUE,
+        .accent = 0x87ddc7, .has_brightness = TRUE, .screen_percent = 72,
+        .display_available = 1u << ORBIT_DISPLAY_AUTO,
+        .media = {.has_player = TRUE, .playing = TRUE, .title = "Synthetic track"},
+        .audio = {.output_volume = .68},
+    };
+    const int cy = s.y + 21;
+    for (int wide = 0; wide <= 1; ++wide) {
+        s.width = wide ? 680 : 440;
+        s.no_calendar = !wide;
+        for (int battery = 0; battery <= 1; ++battery) {
+            s.battery_percent = battery ? 100 : -1;
+            const int cx = s.x + s.width - (battery ? 105 : 32);
+            /* Check the entire target against every header audio layout. */
+            for (int flags = 0; flags < 32; ++flags) {
+                s.audio.has_input = !!(flags & 1);
+                s.audio.has_output = !!(flags & 2);
+                s.media.has_player = !!(flags & 4);
+                s.has_brightness = !!(flags & 8);
+                s.round_top = !!(flags & 16);
+                for (int slider = -1; slider <= 2; ++slider) {
+                    s.auto_sliders = slider >= 0;
+                    s.slider_kind = MAX(slider, 0);
+                    s.slider_progress = slider > 0;
+                    cairo_rectangle_t bounds;
+                    CHECK(island_view_button_at(&s, cx, cy, &bounds));
+                    CHECK(bounds.x == cx - s.x - 14 && bounds.y == 7);
+                    CHECK(bounds.width == 28 && bounds.height == 28);
+                    for (int dy = -14; dy <= 14; ++dy) {
+                        for (int dx = -14; dx <= 14; ++dx) {
+                            const double x = cx + dx, y = cy + dy;
+                            CHECK(island_view_settings_hit(&s, x, y));
+                            CHECK(island_view_hit(&s, x, y, NULL) == ISLAND_HIT_BODY);
+                            CHECK(island_view_slider_hover(&s, x, y) == 0);
+                        }
+                    }
+                    CHECK(!island_view_settings_hit(&s, cx + 15, cy));
+                    CHECK(!island_view_settings_hit(&s, cx, cy + 15));
+                }
+            }
+            /* Check that hover and press change only the new button's ink. */
+            cairo_surface_t *rest = render_scene(&s);
+            CHECK(island_view_button_at(&s, cx, cy, &s.hover_button));
+            cairo_surface_t *hover = render_scene(&s);
+            s.button_press = 1;
+            cairo_surface_t *pressed = render_scene(&s);
+            CHECK(region_changes(rest, hover, cx - 14, cy - 14, cx + 14, cy + 14) > 300);
+            CHECK(region_changes(hover, pressed, cx - 14, cy - 14, cx + 14, cy + 14) > 50);
+            CHECK(region_changes(hover, pressed, 0, 0, cx - 14, s.y + s.height) == 0);
+            CHECK(region_changes(hover, pressed, cx + 14, 0, s.x + s.width, s.y + s.height) == 0);
+            s.hover_button = (cairo_rectangle_t){0};
+            s.button_press = 0;
+            cairo_surface_destroy(pressed);
+            cairo_surface_destroy(hover);
+            cairo_surface_destroy(rest);
+        }
+    }
+
+    const int cx = s.x + s.width - 105;
+    CHECK(!island_view_settings_hit(&s, NAN, cy));
+    CHECK(!island_view_settings_hit(&s, cx, NAN));
+    for (int i = 0; i < 6; ++i) {
+        IslandScene hidden = s;
+        switch (i) {
+        case 0: hidden.display_available = 0; break;
+        case 1: hidden.expansion = 0; break;
+        case 2: hidden.page = PAGE_TIME; break;
+        case 3: hidden.sources_open = TRUE; break;
+        case 4: hidden.app_name = "Orbit"; break;
+        case 5: hidden.expansion = .84; break;
+        }
+        CHECK(!island_view_settings_hit(&hidden, cx, cy));
+        CHECK(!island_view_button_at(&hidden, cx, cy, NULL));
+    }
+    const gboolean vi = g_str_has_prefix(g_get_language_names()[0], "vi");
+    CHECK(strcmp(island_view_settings_label(), vi ? "Mở cài đặt" : "Open settings") == 0);
+    puts("Settings gear: Home only, isolated hits and hover/press at 440/680, localized name passed");
+}
+
 static void check_display_row(void)
 {
     const char *previews = g_getenv("ISLAND_DISPLAY_PREVIEW_DIR");
@@ -2935,7 +3022,11 @@ static void check_display_row(void)
     IslandScene old = s;
     old.display_available = 0;
     cairo_surface_t *without = render_scene(&old);
-    CHECK(region_changes(automatic, without, s.x, s.y, s.x + 440, s.y + 203) == 0);
+    /* The Settings shortcut is the only difference above the display row. */
+    CHECK(region_changes(automatic, without, s.x + 325, s.y + 11, s.x + 345, s.y + 31) > 55);
+    CHECK(region_changes(automatic, without, s.x, s.y, s.x + 325, s.y + 203) == 0);
+    CHECK(region_changes(automatic, without, s.x + 345, s.y, s.x + 440, s.y + 203) == 0);
+    CHECK(region_changes(automatic, without, s.x + 325, s.y + 31, s.x + 345, s.y + 203) == 0);
     CHECK(region_changes(automatic, without, s.x + 20, s.y + 222, s.x + 420, s.y + 250) > 800);
     cairo_surface_destroy(without);
     write_preview(s, previews, "home-auto.png");
@@ -3127,6 +3218,7 @@ int main(void)
     check_custom_colors();
     check_dynamic_content();
     check_display_selection();
+    check_settings_shortcut();
     check_display_row();
     check_performance_gauges();
     check_compact_volume();
