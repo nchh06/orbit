@@ -80,7 +80,27 @@ static const Interaction default_interaction = {
     .volume_feedback_ms = 1600, .brightness_step = 5, .damping = .79,
 };
 
+/* Only configuration data crosses the validation boundary. No pointers to
+ * the temporary parser, GTK objects or mutable session state are copied. */
+typedef struct LiveSettings {
+    Interaction interaction;
+    Motion motion;
+    IslandPage default_page, page_order[6];
+    char font_family[129], clock_font[129], font_weight[16], cover_shape[16];
+    int offset, ui_scale, corner_radius, font_scale, cover_scale, cover_radius;
+    int close_delay_ms, low_threshold;
+    gboolean reserve_space, shelf_edge, shadow, no_expanded_clock, no_resume_page;
+    gboolean no_page_transition, no_context_open, no_button_hover, auto_sliders;
+    gboolean no_month_slide, lunar_dates, no_shelf_add, no_shelf_paste;
+    gboolean no_timer_progress, no_timer_alerts, banner_hold, banner_close;
+    gboolean no_media_alerts, no_mic_level, no_device_alerts, no_audio_alerts, no_dnd_alerts;
+    gboolean no_shuffle_control, no_repeat_control, no_cover_transition, no_player_badge;
+    gboolean cover_zoom, cover_vinyl, blur_enabled, no_spectrum;
+    gboolean show_battery, no_power_alerts, no_low_battery;
+} LiveSettings;
+
 typedef struct {
+    char live_family[129], live_clock[129], live_weight[16], live_shape[16];
     GtkWindow *window;
     GtkWindow *notice_window;
     GtkWidget *area;
@@ -3853,12 +3873,183 @@ static gboolean output_busy(const Preview *p)
            p->tools.view.camera_on || p->tools.view.recording || p->tools.view.finalizing;
 }
 
+static void resize_canvas(Preview *p, GtkWindow *window, const LiveSettings *live)
+{
+    const int pad = p->scene.shadow ? SHADOW_PAD : 0;
+    const int width = ceil((viewport_width(&p->scene) + 2 * pad) * zoom(p));
+    const int height = ceil(((window == p->notice_window ? 86 : viewport_height(&p->scene)) + pad) * zoom(p));
+    gtk_layer_set_margin(window, GTK_LAYER_SHELL_EDGE_TOP, live->offset);
+    if (window != p->notice_window)
+        gtk_layer_set_exclusive_zone(window, live->reserve_space ? CLOCK_HEIGHT : 0);
+    gtk_window_set_default_size(window, width, height);
+    gtk_widget_set_size_request(gtk_window_get_child(window), width, height);
+}
+
+static void apply_settings(Preview *p, const LiveSettings *live)
+{
+    const gboolean radius_changed = p->corner_radius != live->corner_radius;
+    const gboolean blur_changed = p->blur_enabled != live->blur_enabled;
+    const gboolean motion_changed = p->motion != live->motion;
+    const gboolean resize = p->scene.dynamic_motion != (live->motion == MOTION_DYNAMIC) ||
+        p->ui_scale != live->ui_scale || p->scene.shadow != live->shadow ||
+        (p->window && (gtk_layer_get_margin(p->window, GTK_LAYER_SHELL_EDGE_TOP) != live->offset ||
+         gtk_layer_get_exclusive_zone(p->window) != (live->reserve_space ? CLOCK_HEIGHT : 0)));
+    if (motion_changed || live->interaction.no_auto_open ||
+        p->interaction.hover_delay_ms != live->interaction.hover_delay_ms)
+        g_clear_handle_id(&p->hover_id, g_source_remove);
+    if (motion_changed || live->interaction.no_hover_preview)
+        p->preview_hover = FALSE;
+    if (p->close_id && p->close_delay_ms != live->close_delay_ms) {
+        g_clear_handle_id(&p->close_id, g_source_remove);
+        p->close_id = g_timeout_add(live->close_delay_ms, close_later, p);
+    }
+    if ((!p->panel.no_shelf_add && live->no_shelf_add) ||
+        (!p->panel.no_shelf_paste && live->no_shelf_paste))
+        shelf_cancel_import(p);
+    if (p->pointer_present && p->ui_scale != live->ui_scale) {
+        p->pointer_x *= (double)p->ui_scale / live->ui_scale;
+        p->pointer_y *= (double)p->ui_scale / live->ui_scale;
+    }
+    p->interaction = live->interaction;
+    p->motion = live->motion;
+    p->default_page = live->default_page;
+    p->ui_scale = live->ui_scale;
+    p->corner_radius = live->corner_radius;
+    p->close_delay_ms = live->close_delay_ms;
+    p->low_threshold = live->low_threshold;
+    p->shelf_edge = live->shelf_edge;
+    p->no_expanded_clock = live->no_expanded_clock;
+    p->no_resume_page = live->no_resume_page;
+    p->no_page_transition = live->no_page_transition;
+    p->no_context_open = live->no_context_open;
+    p->no_button_hover = live->no_button_hover;
+    p->no_month_slide = live->no_month_slide;
+    p->no_timer_progress = live->no_timer_progress;
+    p->no_timer_alerts = live->no_timer_alerts;
+    p->banner_hold = live->banner_hold;
+    p->no_media_alerts = live->no_media_alerts;
+    p->no_mic_level = live->no_mic_level;
+    p->no_device_alerts = live->no_device_alerts;
+    p->no_audio_alerts = live->no_audio_alerts;
+    p->no_dnd_alerts = live->no_dnd_alerts;
+    p->no_shuffle_control = live->no_shuffle_control;
+    p->no_repeat_control = live->no_repeat_control;
+    p->no_cover_transition = live->no_cover_transition;
+    p->no_player_badge = live->no_player_badge;
+    p->cover_zoom = live->cover_zoom;
+    p->blur_enabled = live->blur_enabled;
+    p->no_spectrum = live->no_spectrum;
+    p->no_power_alerts = live->no_power_alerts;
+    p->no_low_battery = live->no_low_battery;
+    p->scene.font_scale = live->font_scale;
+    p->scene.cover_scale = live->cover_scale;
+    p->scene.cover_radius = live->cover_radius;
+    p->scene.shadow = live->shadow;
+    p->scene.auto_sliders = live->auto_sliders;
+    p->scene.banner_close = live->banner_close;
+    p->scene.cover_vinyl = live->cover_vinyl;
+    p->scene.show_battery = live->show_battery;
+    p->panel.lunar_dates = live->lunar_dates;
+    p->panel.no_shelf_add = live->no_shelf_add;
+    p->panel.no_shelf_paste = live->no_shelf_paste;
+    memcpy(p->scene.page_order, live->page_order, sizeof live->page_order);
+    g_strlcpy(p->live_family, live->font_family, sizeof p->live_family);
+    g_strlcpy(p->live_clock, live->clock_font, sizeof p->live_clock);
+    g_strlcpy(p->live_weight, live->font_weight, sizeof p->live_weight);
+    g_strlcpy(p->live_shape, live->cover_shape, sizeof p->live_shape);
+    p->scene.font_family = *p->live_family ? p->live_family : NULL;
+    p->scene.clock_font = *p->live_clock ? p->live_clock : NULL;
+    p->scene.font_weight = *p->live_weight ? p->live_weight : NULL;
+    p->scene.cover_shape = *p->live_shape ? p->live_shape : NULL;
+    p->scene.expanded_clock = p->no_expanded_clock ? NULL : p->clock_time;
+    p->scene.round_top = live->offset > 0;
+    p->scene.dynamic_motion = p->motion == MOTION_DYNAMIC;
+    p->scene.elastic_motion = p->motion == MOTION_SMOOTH || p->scene.dynamic_motion;
+    p->tools.motion = p->motion != MOTION_OFF;
+    p->tools.bounce = p->scene.dynamic_motion;
+    if (p->motion == MOTION_OFF) {
+        p->gauge_started = p->press_started = 0;
+        p->scene.display_gauges_animated = FALSE;
+        p->scene.button_press = 0;
+        if (p->slider_started)
+            sample_slider(p, g_get_monotonic_time());
+    }
+    if (!p->scene.cover_vinyl || p->motion == MOTION_OFF) {
+        p->spinning = FALSE;
+        p->spin_frame = 0;
+    }
+    if (!p->cover_zoom || p->motion == MOTION_OFF) {
+        p->zoom_started = 0;
+        p->zoom_target = p->scene.cover_hover = 0;
+    }
+    if (p->no_cover_transition || p->motion == MOTION_OFF) {
+        p->cover_started = 0;
+        g_clear_pointer(&p->scene.previous_cover, cairo_surface_destroy);
+    }
+    if (p->no_page_transition || p->motion == MOTION_OFF) {
+        p->page_started = 0;
+        p->scene.page_transition = FALSE;
+        p->scene.page_progress = 1;
+    }
+    if (p->no_month_slide || p->motion == MOTION_OFF) {
+        p->month_started = 0;
+        p->panel.slide_direction = 0;
+        p->panel.slide_progress = 1;
+    }
+    if (!p->scene.auto_sliders) {
+        p->slider_started = p->slider_target = p->context_slider = 0;
+        p->scene.slider_kind = p->scene.slider_progress = 0;
+    }
+    if (p->no_button_hover) {
+        p->scene.hover_button = (cairo_rectangle_t){0};
+        p->panel.hover_day = 0;
+        if (p->area)
+            gtk_widget_set_cursor_from_name(p->area, NULL);
+    }
+    if (!p->window)
+        return;
+    if (resize) {
+        resize_canvas(p, p->window, live);
+        for (GList *l = p->satellites; l; l = l->next)
+            resize_canvas(p, l->data, live);
+        if (p->notice_window)
+            resize_canvas(p, p->notice_window, live);
+    }
+    if (blur_changed && p->artwork)
+        artwork_changed(p);
+    if (!p->smoke && !p->scene.demo_media) {
+        const gboolean need_power = !p->no_power_alerts || p->scene.show_battery || !p->no_low_battery;
+        if (!need_power)
+            g_clear_handle_id(&p->power_id, g_source_remove);
+        else if (!p->power_id) {
+            check_power(p);
+            p->power_id = g_timeout_add_seconds(2, check_power, p);
+        }
+    }
+    /* Never interpret an in-flight easing curve as a spring or vice versa. */
+    IslandMediaSnapshot media = media_snapshot(p);
+    if (motion_changed || resize || radius_changed) {
+        p->animation_started = 0;
+        p->auto_closing = FALSE;
+        p->target = target_geometry(p, media);
+        p->music_target = compact_playing(&p->scene, media);
+        p->scene.music_progress = p->music_target;
+        apply_geometry(p, p->target);
+    }
+    retarget_geometry(p, media, 180000);
+    update_input_region(p);
+    update_slider(p);
+    update_button(p);
+}
+
 static void apply_live_options(Preview *p, const OrbitLiveOptions *options)
 {
     p->scene.background_rgb = options->background_rgb;
     p->scene.accent_rgb = options->accent_rgb;
     p->scene.surface_opacity = options->background_opacity / 100.0;
     p->scene.hide_border = !options->notch_border;
+    if (options->native)
+        apply_settings(p, options->native);
     p->interaction.volume_step = options->volume_step;
     if (p->cover_accent != options->cover_accent) {
         p->cover_accent = options->cover_accent;
@@ -3877,12 +4068,14 @@ static const char *control_command(OrbitCommand command, gboolean *expanded, gpo
     *expanded = p->expanded;
     if (command == ORBIT_STATUS)
         return NULL;
-    if (output_busy(p))
+    /* A notification release still uses the coordinates captured at press time. */
+    if (output_busy(p) || (command == ORBIT_RELOAD && p->notice_press.hit))
         return "Finish the current drag, gesture or camera session first.";
     if (command == ORBIT_RELOAD) {
         if (!p->reload)
             return "Reload requires the Rust build.";
-        OrbitLiveOptions options = {0};
+        LiveSettings native = {0};
+        OrbitLiveOptions options = { .native = &native };
         p->reload_error[0] = '\0';
         if (p->reload(p->reload_data, &options, p->reload_error, sizeof p->reload_error)) {
             p->reload_error[sizeof p->reload_error - 1] = '\0';
@@ -4566,7 +4759,62 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     p.scene.hide_border = !notch_border;
     p.scene.elastic_motion = p.motion == MOTION_SMOOTH || p.scene.dynamic_motion;
     if (checked) {
+        LiveSettings *live = checked->native;
+        if (live) {
+            *live = (LiveSettings) {
+                .offset = offset, .reserve_space = reserve_space,
+                .interaction = p.interaction,
+                .motion = p.motion,
+                .default_page = p.default_page,
+                .ui_scale = p.ui_scale,
+                .corner_radius = p.corner_radius,
+                .close_delay_ms = p.close_delay_ms,
+                .low_threshold = p.low_threshold,
+                .shelf_edge = p.shelf_edge,
+                .no_expanded_clock = p.no_expanded_clock,
+                .no_resume_page = p.no_resume_page,
+                .no_page_transition = p.no_page_transition,
+                .no_context_open = p.no_context_open,
+                .no_button_hover = p.no_button_hover,
+                .no_month_slide = p.no_month_slide,
+                .no_timer_progress = p.no_timer_progress,
+                .no_timer_alerts = p.no_timer_alerts,
+                .banner_hold = p.banner_hold,
+                .no_media_alerts = p.no_media_alerts,
+                .no_mic_level = p.no_mic_level,
+                .no_device_alerts = p.no_device_alerts,
+                .no_audio_alerts = p.no_audio_alerts,
+                .no_dnd_alerts = p.no_dnd_alerts,
+                .no_shuffle_control = p.no_shuffle_control,
+                .no_repeat_control = p.no_repeat_control,
+                .no_cover_transition = p.no_cover_transition,
+                .no_player_badge = p.no_player_badge,
+                .cover_zoom = p.cover_zoom,
+                .blur_enabled = p.blur_enabled,
+                .no_spectrum = p.no_spectrum,
+                .no_power_alerts = p.no_power_alerts,
+                .no_low_battery = p.no_low_battery,
+                .font_scale = p.scene.font_scale,
+                .cover_scale = p.scene.cover_scale,
+                .cover_radius = p.scene.cover_radius,
+                .shadow = p.scene.shadow,
+                .auto_sliders = p.scene.auto_sliders,
+                .banner_close = p.scene.banner_close,
+                .cover_vinyl = p.scene.cover_vinyl,
+                .show_battery = p.scene.show_battery,
+                .lunar_dates = p.panel.lunar_dates,
+                .no_shelf_add = p.panel.no_shelf_add,
+                .no_shelf_paste = p.panel.no_shelf_paste,
+            };
+            G_STATIC_ASSERT(sizeof live->page_order == sizeof p.scene.page_order);
+            memcpy(live->page_order, p.scene.page_order, sizeof live->page_order);
+            g_strlcpy(live->font_family, family ? family : "", sizeof live->font_family);
+            g_strlcpy(live->clock_font, clock_font ? clock_font : "", sizeof live->clock_font);
+            g_strlcpy(live->font_weight, weight ? weight : "", sizeof live->font_weight);
+            g_strlcpy(live->cover_shape, shape ? shape : "", sizeof live->cover_shape);
+        }
         *checked = (OrbitLiveOptions) {
+            .native = live,
             .background_rgb = p.scene.background_rgb,
             .accent_rgb = p.scene.accent_rgb,
             .background_opacity = opacity,

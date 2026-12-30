@@ -28,6 +28,54 @@ static char *bus_name(const char *display, GError **error)
     return key ? g_strconcat(INTERFACE ".d", key, NULL) : NULL;
 }
 
+static gboolean no_owner(const GError *error)
+{
+    return g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
+           g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER);
+}
+
+/* Match config_path in config.rs, including its fallback for relative XDG paths.
+ * Never open a path supplied by a D-Bus caller. */
+static char *config_file(void)
+{
+    const char *xdg = g_getenv("XDG_CONFIG_HOME");
+    if (xdg && g_path_is_absolute(xdg))
+        return g_build_filename(xdg, "orbit", "config.toml", NULL);
+    const char *home = g_getenv("HOME");
+    return home && g_path_is_absolute(home)
+        ? g_build_filename(home, ".config", "orbit", "config.toml", NULL) : NULL;
+}
+
+gboolean orbit_control_reload_async(GDBusConnection *bus, const char *display,
+                                    GAsyncReadyCallback callback, gpointer data)
+{
+    if (!bus || !display || !*display)
+        return FALSE;
+    g_autofree char *name = bus_name(display, NULL);
+    g_autofree char *file = config_file();
+    if (!name || !file || !g_utf8_validate(file, -1, NULL))
+        return FALSE;
+    g_dbus_connection_call(bus, name, OBJECT_PATH, INTERFACE, "ReloadIfCurrent",
+        g_variant_new("(s)", file), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, callback, data);
+    return TRUE;
+}
+
+OrbitApplyResult orbit_control_reload_finish(GDBusConnection *bus, GAsyncResult *result)
+{
+    g_autoptr(GError) error = NULL;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, result, &error);
+    /* The boolean is the bar's expanded state, not a success flag. */
+    if (reply)
+        return ORBIT_APPLY_CONFIRMED;
+    if (no_owner(error))
+        return ORBIT_APPLY_NOT_RUNNING;
+    if (g_dbus_error_strip_remote_error(error) &&
+        g_str_has_prefix(error->message, "Restart Orbit to apply changes to:"))
+        return ORBIT_APPLY_RESTART;
+    return ORBIT_APPLY_UNCONFIRMED;
+}
+
 int orbit_control_send(int argc, char **argv)
 {
     OrbitCommand command;
@@ -42,8 +90,7 @@ int orbit_control_send(int argc, char **argv)
         INTERFACE, "Command", g_variant_new("(s)", argv[1]), G_VARIANT_TYPE("(b)"),
         G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, &error) : NULL;
     if (!reply) {
-        if (g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_SERVICE_UNKNOWN) ||
-            g_error_matches(error, G_DBUS_ERROR, G_DBUS_ERROR_NAME_HAS_NO_OWNER))
+        if (no_owner(error))
             g_printerr("Orbit is not running on this display. Start Orbit first.\n");
         else {
             g_dbus_error_strip_remote_error(error);
@@ -72,12 +119,20 @@ static void handle_command(GDBusConnection *bus, const char *sender, const char 
                            const char *interface, const char *method, GVariant *args,
                            GDBusMethodInvocation *call, gpointer data)
 {
-    (void)bus; (void)sender; (void)path; (void)interface; (void)method;
+    (void)bus; (void)sender; (void)path; (void)interface;
     OrbitControl *control = data;
     const char *name;
     OrbitCommand command;
     g_variant_get(args, "(&s)", &name);
-    if (!parse_command(name, &command)) {
+    if (g_str_equal(method, "ReloadIfCurrent")) {
+        g_autofree char *file = config_file();
+        if (g_strcmp0(name, file) != 0) {
+            g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR,
+                G_DBUS_ERROR_FAILED, "Orbit is using a different configuration file.");
+            return;
+        }
+        command = ORBIT_RELOAD;
+    } else if (!parse_command(name, &command)) {
         g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR,
             G_DBUS_ERROR_INVALID_ARGS, "Unknown Orbit command");
         return;
@@ -104,6 +159,8 @@ OrbitControl *orbit_control_start(const char *display, OrbitDispatch dispatch, g
     g_autoptr(GDBusConnection) bus = name ? g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &error) : NULL;
     g_autoptr(GDBusNodeInfo) info = bus ? g_dbus_node_info_new_for_xml(
         "<node><interface name='" INTERFACE "'><method name='Command'>"
+        "<arg type='s' direction='in'/><arg type='b' direction='out'/>"
+        "</method><method name='ReloadIfCurrent'>"
         "<arg type='s' direction='in'/><arg type='b' direction='out'/>"
         "</method></interface></node>", &error) : NULL;
     g_autofree OrbitControl *control = g_new0(OrbitControl, 1);

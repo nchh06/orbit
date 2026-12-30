@@ -16,6 +16,7 @@ pub(crate) struct OrbitLiveOptions {
     notch_border: c_int,
     cover_accent: c_int,
     volume_step: c_int,
+    native: *mut c_void,
 }
 
 type OrbitReload =
@@ -62,7 +63,14 @@ fn with_argv(
 }
 
 pub(crate) fn check_reload(args: Vec<OsString>) -> Result<OrbitLiveOptions, String> {
-    let mut options = OrbitLiveOptions::default();
+    validate_reload(args, ptr::null_mut())
+}
+
+fn validate_reload(args: Vec<OsString>, native: *mut c_void) -> Result<OrbitLiveOptions, String> {
+    let mut options = OrbitLiveOptions {
+        native,
+        ..Default::default()
+    };
     let mut error = [0_u8; 2048];
     let status = with_argv(args.into_iter(), |argc, argv| {
         // SAFETY: the C validator borrows argv and these writable outputs
@@ -120,7 +128,10 @@ unsafe extern "C" fn reload_callback(
     }
     // SAFETY: run lends the reload state to C until its event loop returns.
     let reload = unsafe { &*ctx.cast::<Reload>() };
-    match std::panic::catch_unwind(|| reload.check(check_reload)) {
+    // SAFETY: C initializes the scratch pointer and owns its storage until
+    // this callback returns. The caller ignores the snapshot on failure.
+    let native = unsafe { (*options).native };
+    match std::panic::catch_unwind(|| reload.check(|args| validate_reload(args, native))) {
         Ok(Ok(live)) => {
             // SAFETY: C provides writable storage for the result and error.
             unsafe {

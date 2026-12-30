@@ -75,9 +75,9 @@ fn reload_hint_requires_a_nonempty_draft_with_only_live_keys() {
     draft.set("background_opacity", 85.into()).unwrap();
     draft.set("volume_step", 7.into()).unwrap();
     assert!(draft.only_reloadable_edits());
-    set_offset(&mut draft, 10);
+    draft.set("webcam", true.into()).unwrap();
     assert!(!draft.only_reloadable_edits());
-    draft.reset("offset_y").unwrap();
+    draft.reset("webcam").unwrap();
     assert!(draft.only_reloadable_edits());
     draft.save().unwrap();
     assert!(!draft.only_reloadable_edits());
