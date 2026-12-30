@@ -6,6 +6,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::process::ExitCode;
 use toml_edit::Value;
 
+mod availability;
 #[cfg(test)]
 mod tests;
 
@@ -291,6 +292,16 @@ extern "C" fn orbit_settings_writable(ctx: *mut c_void) -> c_int {
 extern "C" fn orbit_settings_error(ctx: *mut c_void, vi: c_int) -> *const c_char {
     callback(ctx, c"Settings unavailable".as_ptr(), |w| {
         w.error[usize::from(vi != 0)].as_ptr()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn orbit_settings_reason(ctx: *mut c_void, index: c_int, vi: c_int) -> *const c_char {
+    callback(ctx, c"".as_ptr(), |w| {
+        w.controls
+            .get(index as usize)
+            .map_or(c"", |control| w.reason(control, usize::from(vi != 0)))
+            .as_ptr()
     })
 }
 

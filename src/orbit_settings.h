@@ -11,6 +11,8 @@ typedef struct {
  * 2 dropdown (comma-separated choices), 3 text. Empty value means unset. */
 int orbit_settings_count(void *ctx);
 int orbit_settings_row(void *ctx, int index, int vi, OrbitSettingRow *out);
+/* Empty when editable; otherwise a localized explanation, valid until mutation. */
+const char *orbit_settings_reason(void *ctx, int index, int vi);
 int orbit_settings_dirty(void *ctx);
 /* Describes this draft, not the state or CLI overrides of a running overlay. */
 int orbit_settings_writable(void *ctx);
