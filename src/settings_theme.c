@@ -1,5 +1,6 @@
 #define _POSIX_C_SOURCE 200809L
 #include "settings_theme.h"
+#include "settings_hybrid.h"
 #include "orbit_settings_style.h"
 
 #include <fcntl.h>
@@ -25,24 +26,24 @@ typedef struct {
 
 static const Colors colors[N_PALETTES][2] = {
     [OBSIDIAN] = {
-        { "#f7f7f8", "#fcfcfd", "#ffffff", "#ffffff", "#d7d7d8", "#111114", "#5b5b5d", "#222228", "#e1e1e2", "#ffffff", "#993d29" },
-        { "#111113", "#1b1b1c", "#1f1f21", "#1e1e20", "#323234", "#fefefe", "#b2b2b3", "#ededef", "#28282a", "#0e1016", "#ffb3a3" },
+        { "#f5f5f6", "#ebebed", "#ffffff", "#e9e9ec", "#d4d4d7", "#19191b", "#59595f", "#29292e", "#e5e5e8", "#ffffff", "#993d29" },
+        { "#0e0f11", "#000000", "#18191c", "#28292d", "#292a2e", "#f5f6f8", "#a3a6ae", "#ededf1", "#292a2e", "#131315", "#ffb3a3" },
     },
     [MIDNIGHT] = {
-        { "#f4f7ff", "#fcfdff", "#ffffff", "#ffffff", "#d4d7e0", "#111522", "#5a5d69", "#3458cb", "#e0e6fa", "#ffffff", "#993d29" },
-        { "#151926", "#10131c", "#1b202f", "#151926", "#303545", "#f5f6fc", "#b3bbcd", "#a5bcff", "#232b40", "#0e1016", "#ffb3a3" },
+        { "#f1f4ff", "#e6ebfc", "#fbfaff", "#e8edfc", "#d3daf0", "#181e33", "#505d79", "#3654b9", "#e1e7ff", "#ffffff", "#993d29" },
+        { "#151926", "#10131c", "#1b202f", "#252b3c", "#303545", "#f5f6fc", "#b3bbcd", "#a5bcff", "#232b40", "#111521", "#ffb3a3" },
     },
     [GRAPHITE] = {
-        { "#f8f6fc", "#fdfcff", "#ffffff", "#ffffff", "#d8d6dd", "#171421", "#5f5c67", "#7146b8", "#eae4f5", "#ffffff", "#993d29" },
-        { "#18181b", "#212124", "#262629", "#252528", "#38373b", "#f9f7ff", "#b1b0b6", "#a78bfa", "#272432", "#0e1016", "#ffb3a3" },
+        { "#f3eef9", "#ece5f4", "#fefbff", "#eee6f6", "#ddcfe9", "#261b35", "#655572", "#7043a4", "#ecdefc", "#ffffff", "#993d29" },
+        { "#201d27", "#16151b", "#2a2633", "#393344", "#40384e", "#faf7ff", "#bfb5d0", "#cfafff", "#392c4a", "#1c1427", "#ffb3a3" },
     },
     [AURORA] = {
-        { "#f2faf7", "#fbfefd", "#ffffff", "#ffffff", "#d2dad8", "#0f181a", "#586061", "#007566", "#d9ece8", "#ffffff", "#993d29" },
-        { "#101817", "#1a2120", "#1e2625", "#1d2524", "#303837", "#f4fefc", "#abb4b3", "#5eead4", "#182e2b", "#0e1016", "#ffb3a3" },
+        { "#e9f8f3", "#d8efe9", "#fafffd", "#e1f2ec", "#c2e3d8", "#102923", "#42645c", "#00675a", "#d1f3e8", "#ffffff", "#993d29" },
+        { "#102122", "#091718", "#192e2e", "#233c39", "#2c4744", "#edfffa", "#a7c7c0", "#7bdec7", "#1b433c", "#09201c", "#ffb3a3" },
     },
     [NORD] = {
-        { "#ebf1f6", "#f8fbfd", "#ffffff", "#ffffff", "#cdd3d9", "#171e28", "#5b626a", "#2d627c", "#d7e2e9", "#ffffff", "#993d29" },
-        { "#242933", "#2d323b", "#31363f", "#30353e", "#42464f", "#f7fbfc", "#b3b8bc", "#88c0d0", "#2e3943", "#0e1016", "#ffb3a3" },
+        { "#e8f1f8", "#d6e6f2", "#f8fcff", "#e0edf6", "#c5d9ea", "#1a2b40", "#4b6175", "#255b74", "#d5eaf8", "#ffffff", "#993d29" },
+        { "#283244", "#1d2737", "#334155", "#263446", "#49596d", "#f5fbff", "#bbcadb", "#a3d9ed", "#364e63", "#132338", "#ffb3a3" },
     },
 };
 
@@ -50,13 +51,13 @@ typedef struct {
     GtkWindow *window;
     GtkWidget *page, *intro, *mode_heading, *palette_heading, *warning;
     GtkWidget *mode_labels[N_MODES], *mode_choices[N_MODES];
-    GtkWidget *palette_choices[N_PALETTES];
+    GtkWidget *palette_choices[N_PALETTES], *captions[N_PALETTES], *banner;
     GDBusConnection *bus;
     GCancellable *portal_read;
     GtkCssProvider *css;
     GdkDisplay *display;
     guint subscription, scheme;
-    int mode, palette;
+    int mode, palette, displayed;
     gboolean received_signal, mode_failed, palette_failed;
 } Theme;
 
@@ -87,6 +88,21 @@ static gboolean store_choice(const char *file, const char *value)
            g_mkdir_with_parents(dir, 0700) == 0 &&
            !g_file_test(path, G_FILE_TEST_IS_SYMLINK) &&
            g_file_set_contents_full(path, value, -1, G_FILE_SET_CONTENTS_CONSISTENT, 0600, NULL);
+}
+
+static const char *const language_names[N_LANGUAGES] = {
+    [AUTO_LANG] = "system", [VI_LANG] = "vi", [EN_LANG] = "en"
+};
+
+SettingsLanguage settings_language_load(void)
+{
+    return load_choice("settings-language", language_names, N_LANGUAGES, AUTO_LANG);
+}
+
+gboolean settings_language_store(SettingsLanguage language)
+{
+    return (guint)language < N_LANGUAGES &&
+           store_choice("settings-language", language_names[language]);
 }
 
 static gboolean gtk_dark(GtkSettings *settings)
@@ -132,6 +148,8 @@ static void style_page(Theme *theme, gboolean dark)
     gtk_css_provider_load_from_string(theme->css, css->str);
 }
 
+#include "settings_scenes.h"
+
 static void apply(Theme *theme)
 {
     GtkWidget *window = GTK_WIDGET(theme->window);
@@ -139,6 +157,13 @@ static void apply(Theme *theme)
     if (theme->mode == SYSTEM)
         dark = theme->scheme == 1 || (theme->scheme != 2 && gtk_dark(gtk_widget_get_settings(window)));
     style_page(theme, dark);
+    if (theme->displayed != theme->palette) {
+        theme->displayed = theme->palette;
+        g_object_set_data(G_OBJECT(theme->banner), "orbit-picture", NULL);
+        gtk_widget_remove_css_class(theme->banner, "orbit-missing-picture");
+        gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(theme->banner), draw_scene,
+                                       GINT_TO_POINTER(theme->palette), NULL);
+    }
     g_auto(GStrv) existing = gtk_widget_get_css_classes(window);
     g_autoptr(GPtrArray) classes = g_ptr_array_new();
     for (char **item = existing; item && *item; item++) {
@@ -251,6 +276,7 @@ static void theme_free(gpointer data)
     g_clear_object(&theme->portal_read);
     g_clear_object(&theme->bus);
     g_object_unref(theme->page);
+    g_object_unref(theme->banner);
     g_free(theme);
 }
 
@@ -265,29 +291,8 @@ static GtkWidget *label(const char *text, const char *style)
     return widget;
 }
 
-static void swatches(GtkDrawingArea *area, cairo_t *cr, int width, int height, gpointer data)
-{
-    (void)area; (void)width;
-    int palette = GPOINTER_TO_INT(data);
-    const char *chips[] = { colors[palette][1].canvas, colors[palette][1].accent, colors[palette][0].canvas };
-    for (int i = 0; i < 3; i++) {
-        GdkRGBA color;
-        gdk_rgba_parse(&color, chips[i]);
-        gdk_cairo_set_source_rgba(cr, &color);
-        const double x = 3 + 15*i, y = (height - 13)/2.0;
-        cairo_new_sub_path(cr);
-        cairo_arc(cr,x+11,y+2,2,-G_PI_2,0);
-        cairo_arc(cr,x+11,y+11,2,0,G_PI_2);
-        cairo_arc(cr,x+2,y+11,2,G_PI_2,G_PI);
-        cairo_arc(cr,x+2,y+2,2,G_PI,3*G_PI_2);
-        cairo_close_path(cr);
-        cairo_fill(cr);
-    }
-}
-
 static void build_choices(Theme *theme, GtkWidget *card, gboolean is_mode)
 {
-    const char *const icons[] = {"video-display-symbolic", "weather-clear-symbolic", "weather-clear-night-symbolic"};
     const int count = is_mode ? N_MODES : N_PALETTES;
     GtkWidget **choices = is_mode ? theme->mode_choices : theme->palette_choices;
     static const int palette_order[] = {MIDNIGHT, OBSIDIAN, GRAPHITE, AURORA, NORD};
@@ -298,39 +303,49 @@ static void build_choices(Theme *theme, GtkWidget *card, gboolean is_mode)
         gtk_widget_add_css_class(choice, "orbit-theme-choice");
         gtk_widget_add_css_class(choice, is_mode ? "orbit-appearance-mode" : "orbit-appearance-palette");
         if (row)
-            gtk_widget_add_css_class(choice, "orbit-theme-divider");
-        if (row)
             gtk_check_button_set_group(GTK_CHECK_BUTTON(choice),
                 GTK_CHECK_BUTTON(choices[is_mode ? 0 : palette_order[0]]));
-        GtkWidget *face = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 11);
+        GtkWidget *face = gtk_box_new(is_mode ? GTK_ORIENTATION_HORIZONTAL : GTK_ORIENTATION_VERTICAL,
+                                      is_mode ? 11 : 4);
         gtk_widget_set_hexpand(face, TRUE);
-        GtkWidget *art;
-        if (is_mode) {
-            art = gtk_image_new_from_icon_name(icons[i]);
-        } else {
-            art = gtk_drawing_area_new();
-            gtk_drawing_area_set_content_width(GTK_DRAWING_AREA(art), 51);
-            gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(art), 20);
-            gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(art), swatches, GINT_TO_POINTER(i), NULL);
-            gtk_widget_add_css_class(art, "orbit-theme-swatches");
-            gtk_widget_set_valign(art, GTK_ALIGN_CENTER);
+        if (!is_mode) {
+            GtkWidget *art = gtk_drawing_area_new();
+            gtk_drawing_area_set_content_height(GTK_DRAWING_AREA(art), 76);
+            gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(art), draw_scene, GINT_TO_POINTER(i), NULL);
+            gtk_widget_add_css_class(art, "orbit-thumbnail");
+            gtk_widget_set_overflow(art, GTK_OVERFLOW_HIDDEN);
+            gtk_accessible_update_state(GTK_ACCESSIBLE(art), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
+            gtk_box_append(GTK_BOX(face), art);
         }
-        gtk_accessible_update_state(GTK_ACCESSIBLE(art), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
-        gtk_box_append(GTK_BOX(face), art);
         GtkWidget *name = label(is_mode ? NULL : palette_labels[i], NULL);
-        if (is_mode)
+        if (is_mode) {
             theme->mode_labels[i] = name;
+            gtk_label_set_xalign(GTK_LABEL(name), .5);
+        }
         gtk_widget_set_hexpand(name, TRUE);
-        gtk_box_append(GTK_BOX(face), name);
+        GtkWidget *line = face;
+        if (!is_mode) {
+            line = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+            gtk_box_append(GTK_BOX(face), line);
+            theme->captions[i] = label(NULL, "dim-label");
+            gtk_box_append(GTK_BOX(face), theme->captions[i]);
+        }
+        gtk_box_append(GTK_BOX(line), name);
         gtk_accessible_update_relation(GTK_ACCESSIBLE(choice), GTK_ACCESSIBLE_RELATION_LABELLED_BY, name, NULL, -1);
         GtkWidget *mark = gtk_image_new_from_icon_name("object-select-symbolic");
         gtk_widget_add_css_class(mark, "orbit-theme-mark");
         gtk_accessible_update_state(GTK_ACCESSIBLE(mark), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
-        gtk_box_append(GTK_BOX(face), mark);
+        gtk_widget_set_visible(mark, !is_mode);
+        gtk_box_append(GTK_BOX(line), mark);
         gtk_check_button_set_child(GTK_CHECK_BUTTON(choice), face);
         g_object_set_data(G_OBJECT(choice), "orbit-value", GINT_TO_POINTER(i));
         g_object_set_data(G_OBJECT(choice), "orbit-mark", mark);
-        gtk_box_append(GTK_BOX(card), choice);
+        if (is_mode) {
+            gtk_box_append(GTK_BOX(card), choice);
+        } else {
+            gtk_flow_box_append(GTK_FLOW_BOX(card), choice);
+            gtk_widget_set_focusable(gtk_widget_get_parent(choice), FALSE);
+        }
     }
     gtk_check_button_set_active(GTK_CHECK_BUTTON(choices[is_mode ? theme->mode : theme->palette]), TRUE);
     for (int i = 0; i < count; i++) {
@@ -348,11 +363,22 @@ static GtkWidget *group(Theme *theme, gboolean is_mode)
     else
         theme->palette_heading = heading;
     gtk_box_append(GTK_BOX(section), heading);
-    GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_add_css_class(card, "orbit-card");
+    GtkWidget *card = is_mode ? gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3) : gtk_flow_box_new();
+    if (is_mode) {
+        gtk_widget_add_css_class(card, "orbit-segments");
+        gtk_box_set_homogeneous(GTK_BOX(card), TRUE);
+    } else {
+        gtk_widget_add_css_class(card, "orbit-palettes");
+        gtk_flow_box_set_selection_mode(GTK_FLOW_BOX(card), GTK_SELECTION_NONE);
+        gtk_flow_box_set_homogeneous(GTK_FLOW_BOX(card), TRUE);
+        gtk_flow_box_set_min_children_per_line(GTK_FLOW_BOX(card), 1);
+        gtk_flow_box_set_max_children_per_line(GTK_FLOW_BOX(card), N_PALETTES);
+        gtk_flow_box_set_row_spacing(GTK_FLOW_BOX(card), 8);
+        gtk_flow_box_set_column_spacing(GTK_FLOW_BOX(card), 8);
+    }
     gtk_accessible_update_relation(GTK_ACCESSIBLE(card), GTK_ACCESSIBLE_RELATION_LABELLED_BY, heading, NULL, -1);
-    gtk_box_append(GTK_BOX(section), card);
     build_choices(theme, card, is_mode);
+    gtk_box_append(GTK_BOX(section), is_mode ? hybrid_wrap(card, H_SEGMENTS) : card);
     return section;
 }
 
@@ -360,9 +386,12 @@ void settings_theme_init(GtkWindow *window)
 {
     Theme *theme = g_new0(Theme, 1);
     theme->window = window;
+    theme->displayed = -1;
     g_object_set_data_full(G_OBJECT(window), "orbit-theme", theme, theme_free);
     theme->mode = load_choice("settings-theme", modes, N_MODES, SYSTEM);
     theme->palette = load_choice("settings-palette", palettes, N_PALETTES, MIDNIGHT);
+    theme->banner = g_object_ref_sink(gtk_drawing_area_new());
+    gtk_accessible_update_state(GTK_ACCESSIBLE(theme->banner), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
     theme->page = g_object_ref_sink(gtk_box_new(GTK_ORIENTATION_VERTICAL, 20));
     GtkWidget *first = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     theme->intro = label(NULL, "orbit-theme-intro");
@@ -396,6 +425,12 @@ void settings_theme_init(GtkWindow *window)
         G_VARIANT_TYPE("(v)"), G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, theme->portal_read, initial_scheme, ref);
 }
 
+GtkWidget *settings_theme_banner(GtkWindow *window)
+{
+    Theme *theme = g_object_get_data(G_OBJECT(window), "orbit-theme");
+    return theme->banner;
+}
+
 GtkWidget *settings_theme_page(GtkWindow *window)
 {
     Theme *theme = g_object_get_data(G_OBJECT(window), "orbit-theme");
@@ -406,13 +441,20 @@ void settings_theme_translate(GtkWindow *window, gboolean vi)
 {
     Theme *theme = g_object_get_data(G_OBJECT(window), "orbit-theme");
     static const char *const labels[][N_MODES] = {
-        {"System", "Light", "Dark"}, {"Theo hệ thống", "Sáng", "Tối"}
+        {"System", "Light", "Dark"}, {"Hệ thống", "Sáng", "Tối"}
     };
     gtk_label_set_text(GTK_LABEL(theme->intro), vi
         ? "Chỉ thay đổi cửa sổ cài đặt. Thanh Orbit giữ nguyên."
         : "Applies only to Settings. The Orbit bar stays the same.");
-    gtk_label_set_text(GTK_LABEL(theme->mode_heading), vi ? "Chế độ" : "Display mode");
-    gtk_label_set_text(GTK_LABEL(theme->palette_heading), vi ? "Bảng màu" : "Color palette");
+    gtk_label_set_text(GTK_LABEL(theme->mode_heading), vi ? "CHẾ ĐỘ" : "DISPLAY MODE");
+    gtk_label_set_text(GTK_LABEL(theme->palette_heading), vi ? "BẢNG MÀU VÀ PHONG CÁCH" : "COLORS AND STYLES");
+    static const char *const scenes[N_PALETTES][2] = {
+        [MIDNIGHT] = {"Sunrise", "Bình minh"}, [OBSIDIAN] = {"Eclipse", "Nhật thực"},
+        [GRAPHITE] = {"Rocky planet", "Hành tinh đá"}, [AURORA] = {"Northern lights", "Cực quang"},
+        [NORD] = {"Snow peaks", "Đỉnh tuyết"}
+    };
+    for (int i = 0; i < N_PALETTES; i++)
+        gtk_label_set_text(GTK_LABEL(theme->captions[i]), scenes[i][!!vi]);
     for (int i = 0; i < N_MODES; i++)
         gtk_label_set_text(GTK_LABEL(theme->mode_labels[i]), labels[!!vi][i]);
     gtk_label_set_text(GTK_LABEL(theme->warning), vi

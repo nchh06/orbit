@@ -1,17 +1,26 @@
+#include "orbit_control.h"
 #include "orbit_settings.h"
 #include "settings_font.h"
 #include "settings_theme.h"
 
 #include <errno.h>
 #include <gtk/gtk.h>
+#include <gdk/wayland/gdkwayland.h>
 #include <string.h>
 
 enum { GROUP_COUNT = 9, THEME_GROUP = GROUP_COUNT, NAV_COUNT, NARROW_WIDTH = 760 };
-enum { AUTO_LANG, VI_LANG, EN_LANG };
-enum { NO_NOTICE, SAVED, SAVED_RELOADABLE, RELOADED, READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR };
+enum {
+    NO_NOTICE, SAVED_APPLYING, SAVED_APPLIED, SAVED_OFFLINE, SAVED_RESTART, SAVED_UNCONFIRMED,
+    RELOADED, READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR
+};
 enum { CONFIRM_GROUP, CONFIRM_ALL, CONFIRM_DISCARD, CONFIRM_RELOAD, CONFIRM_CLOSE };
 
 typedef struct Settings Settings;
+
+typedef struct {
+    Settings *ui;
+    GtkApplication *app;
+} ApplyRequest;
 
 typedef struct {
     Settings *ui;
@@ -24,32 +33,37 @@ typedef struct {
 
 struct Settings {
     void *ctx;
-    int count, group, language, notice, confirm, problem;
+    int count, group, notice, confirm, problem;
+    SettingsLanguage language;
     gboolean vi, system_vi, narrow, searching, confirming, changing_search, initial_layout;
     Field *fields;
+    ApplyRequest *apply;
     char *details[2];
     GtkWindow *window;
     GtkWidget *sidebar, *search_slot, *narrow_search, *categories, *category_menu, *search, *scroller, *page, *heading;
     GtkWidget *action_scroll, *category_scroll, *footer_actions, *theme_page;
+    GtkWidget *title_strip, *toolbar, *window_buttons, *expand;
+    GtkWidget *search_row, *captions[3];
+    guint feedback_timeout;
     GtkWidget *nav[NAV_COUNT], *menu_nav[NAV_COUNT], *menu_check[NAV_COUNT];
-    GtkWidget *language_menu, *language_title, *languages[3], *actions, *action_menu;
+    GtkWidget *language_menu, *language_title, *languages[N_LANGUAGES], *actions, *action_menu;
     GtkWidget *close, *footer, *status_icon, *status, *save, *reset_group, *reset_all, *discard, *reload;
     GtkWidget *banner, *banner_title, *banner_text, *banner_reload;
     double positions[NAV_COUNT];
 };
 
 static const struct {
-    const char *en, *vi, *icon;
+    const char *en, *vi;
 } groups[GROUP_COUNT] = {
-    { "General", "Chung", "preferences-system-symbolic" },
-    { "Bar appearance", "Giao diện thanh", "video-display-symbolic" },
-    { "Motion", "Chuyển động", "input-touchpad-symbolic" },
-    { "Media", "Nhạc", "audio-x-generic-symbolic" },
-    { "Notifications", "Thông báo", "preferences-system-notifications-symbolic" },
-    { "Calendar", "Lịch", "x-office-calendar-symbolic" },
-    { "Shelf", "Khay tệp", "folder-symbolic" },
-    { "Quick Tools", "Tiện ích nhanh", "applications-utilities-symbolic" },
-    { "Advanced", "Nâng cao", "emblem-system-symbolic" },
+    { "General", "Chung" },
+    { "Bar appearance", "Giao diện thanh" },
+    { "Motion", "Chuyển động" },
+    { "Media", "Nhạc" },
+    { "Notifications", "Thông báo" },
+    { "Calendar", "Lịch" },
+    { "Shelf", "Khay tệp" },
+    { "Quick Tools", "Tiện ích nhanh" },
+    { "Advanced", "Nâng cao" },
 };
 
 static const char *tr(const Settings *ui, const char *en, const char *vi)
@@ -169,8 +183,23 @@ static char *backend_error(Settings *ui, int vi)
     return g_strdup(orbit_settings_error(ui->ctx, vi));
 }
 
+static gboolean hide_feedback(gpointer data)
+{
+    Settings *ui = data;
+    ui->feedback_timeout = 0;
+    if (!dirty(ui) && writable(ui) && ui->notice < READ_ERROR) {
+        ui->notice = NO_NOTICE;
+        if (ui->window)
+            gtk_widget_set_visible(ui->footer, FALSE);
+    }
+    return G_SOURCE_REMOVE;
+}
+
 static void notice(Settings *ui, int notice_id, gboolean copy_error)
 {
+    g_clear_handle_id(&ui->feedback_timeout, g_source_remove);
+    if (notice_id == SAVED_APPLIED || notice_id == RELOADED)
+        ui->feedback_timeout = g_timeout_add_seconds(6, hide_feedback, ui);
     ui->notice = notice_id;
     ui->problem = copy_error ? orbit_settings_problem(ui->ctx) : SETTINGS_OTHER;
     for (int i = 0; i < 2; i++) {
@@ -214,17 +243,26 @@ static void update_state(Settings *ui)
         text = editable ? problem_title(ui) : tr(ui, "Read-only", "Chỉ đọc");
         icon = "dialog-warning-symbolic";
     } else if (changed) {
-        text = tr(ui, "Unsaved changes · The bar hasn’t changed",
-                  "Chưa lưu · Thanh Orbit chưa thay đổi");
+        text = tr(ui, "Unsaved changes", "Thay đổi chưa lưu");
         icon = "document-edit-symbolic";
-    } else if (ui->notice == SAVED_RELOADABLE) {
-        text = tr(ui, "Saved · Run “orbit reload” to update the running bar",
-                  "Đã lưu · Chạy “orbit reload” để cập nhật thanh Orbit đang chạy");
+    } else if (ui->notice == SAVED_APPLYING) {
+        text = tr(ui, "Saved · Applying to Orbit…", "Đã lưu · Đang áp dụng cho Orbit…");
+        icon = "dialog-information-symbolic";
+    } else if (ui->notice == SAVED_APPLIED) {
+        text = tr(ui, "Saved and applied", "Đã lưu và áp dụng");
         icon = "emblem-ok-symbolic";
-    } else if (ui->notice == SAVED) {
-        text = tr(ui, "Saved · Takes effect next time Orbit starts",
-                  "Đã lưu · Có hiệu lực khi mở lại Orbit");
-        icon = "emblem-ok-symbolic";
+    } else if (ui->notice == SAVED_OFFLINE) {
+        text = tr(ui, "Saved · Orbit isn’t running on this display",
+                  "Đã lưu · Orbit không chạy trên màn hình này");
+        icon = "dialog-information-symbolic";
+    } else if (ui->notice == SAVED_RESTART) {
+        text = tr(ui, "Saved · Restart Orbit to apply the changes",
+                  "Đã lưu · Khởi động lại Orbit để áp dụng thay đổi");
+        icon = "dialog-warning-symbolic";
+    } else if (ui->notice == SAVED_UNCONFIRMED) {
+        text = tr(ui, "Saved · Apply not confirmed. Check that Orbit uses the same configuration file.",
+                  "Đã lưu · Chưa xác nhận áp dụng. Kiểm tra xem Orbit có dùng cùng tệp cấu hình không.");
+        icon = "dialog-warning-symbolic";
     } else if (ui->notice == RELOADED) {
         text = tr(ui, "File reloaded", "Đã tải lại tệp");
         icon = "emblem-ok-symbolic";
@@ -232,12 +270,17 @@ static void update_state(Settings *ui)
         text = tr(ui, "No changes", "Không có thay đổi");
         icon = "dialog-information-symbolic";
     }
+    gtk_widget_set_visible(ui->status_icon, problem ||
+        (!changed && (ui->notice == SAVED_RESTART || ui->notice == SAVED_UNCONFIRMED)));
     gtk_image_set_from_icon_name(GTK_IMAGE(ui->status_icon), icon);
     gtk_label_set_text(GTK_LABEL(ui->status), text);
     if (problem)
         style(ui->footer, "error");
     else
         gtk_widget_remove_css_class(ui->footer, "error");
+    gtk_widget_set_visible(ui->footer, changed || problem || ui->notice != NO_NOTICE);
+    gtk_widget_set_visible(ui->footer_actions, changed);
+    gtk_widget_set_visible(ui->reset_group, !ui->searching && ui->group != THEME_GROUP);
     gtk_widget_set_sensitive(ui->save, editable && changed);
     gtk_widget_set_sensitive(ui->discard, changed);
     gtk_widget_set_sensitive(ui->reset_group, editable && !ui->searching && ui->group != THEME_GROUP);
@@ -342,7 +385,8 @@ static void set_field(Field *field, const char *raw)
     if (!writable(ui))
         return;
     forget_pending(field);
-    if (ui->notice < READ_ERROR || (ui->notice == SAVE_ERROR && !is_conflict(ui)))
+    if ((ui->notice < READ_ERROR && ui->notice != SAVED_APPLYING) ||
+        (ui->notice == SAVE_ERROR && !is_conflict(ui)))
         notice(ui, NO_NOTICE, FALSE);
     g_autofree char *number = NULL;
     const char *value = raw;
@@ -427,6 +471,16 @@ static void choice_changed(GObject *widget, GParamSpec *property, gpointer data)
     }
 }
 
+static void segment_changed(GtkToggleButton *button, gpointer data)
+{
+    if (!gtk_toggle_button_get_active(button))
+        return;
+    Field *field = data;
+    set_field(field, g_object_get_data(G_OBJECT(button), "orbit-token"));
+    if (g_str_equal(field->key, "monitor_mode"))
+        update_connector(field->ui);
+}
+
 static GtkWidget *make_choice(Field *field, const OrbitSettingRow *row, const char *value)
 {
     g_auto(GStrv) choices = g_strsplit(row->choices ? row->choices : "", ",", -1);
@@ -453,6 +507,30 @@ static GtkWidget *make_choice(Field *field, const OrbitSettingRow *row, const ch
     }
     g_ptr_array_add(tokens, NULL);
     field->choices = (char **)g_ptr_array_free(tokens, FALSE);
+    if (g_str_equal(field->key, "monitor_mode") || g_str_equal(field->key, "cover_shape") ||
+        g_str_equal(field->key, "font_weight")) {
+        GtkWidget *buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 2);
+        style(buttons, "orbit-segments");
+        GtkToggleButton *first = NULL;
+        for (guint i = 0; field->choices[i]; i++) {
+            GtkWidget *button = gtk_toggle_button_new();
+            GtkWidget *label = wrapped(gtk_string_list_get_string(labels, i), NULL);
+            gtk_label_set_xalign(GTK_LABEL(label), .5);
+            gtk_label_set_justify(GTK_LABEL(label), GTK_JUSTIFY_CENTER);
+            gtk_button_set_child(GTK_BUTTON(button), label);
+            gtk_widget_set_hexpand(button, TRUE);
+            if (!first)
+                first = GTK_TOGGLE_BUTTON(button);
+            else
+                gtk_toggle_button_set_group(GTK_TOGGLE_BUTTON(button), first);
+            gtk_toggle_button_set_active(GTK_TOGGLE_BUTTON(button), i == selected);
+            g_object_set_data_full(G_OBJECT(button), "orbit-token", g_strdup(field->choices[i]), g_free);
+            g_signal_connect(button, "toggled", G_CALLBACK(segment_changed), field);
+            gtk_box_append(GTK_BOX(buttons), button);
+        }
+        g_object_unref(labels);
+        return buttons;
+    }
     GtkWidget *control = gtk_drop_down_new(G_LIST_MODEL(labels), NULL);
     gtk_drop_down_set_selected(GTK_DROP_DOWN(control), selected);
     g_signal_connect(control, "notify::selected", G_CALLBACK(choice_changed), field);
@@ -466,11 +544,13 @@ static void layout_field(Field *field)
     const gboolean stacked = field->full_width || (field->ui->narrow && field->kind != 0);
     gtk_orientable_set_orientation(GTK_ORIENTABLE(field->layout),
                                    stacked ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
-    gtk_widget_set_halign(field->control, stacked ? GTK_ALIGN_FILL : GTK_ALIGN_END);
+    gtk_widget_set_halign(gtk_widget_get_last_child(field->layout), stacked ? GTK_ALIGN_FILL : GTK_ALIGN_END);
 }
 
 static gboolean key_is(const Field *field, const char *key);
+#include "settings_hybrid.h"
 #include "settings_controls.h"
+#include "settings_icons.h"
 
 static void add_field(Settings *ui, Field *field, GtkWidget *card)
 {
@@ -485,11 +565,23 @@ static void add_field(Settings *ui, Field *field, GtkWidget *card)
     style(field->layout, "orbit-row");
     GtkWidget *labels = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     gtk_widget_set_hexpand(labels, TRUE);
+    gtk_widget_set_valign(labels, GTK_ALIGN_CENTER);
     gtk_box_append(GTK_BOX(field->layout), labels);
     const char *name = row.label;
     GtkWidget *label = wrapped(name, "orbit-row-title");
     gtk_box_append(GTK_BOX(labels), label);
-    gtk_box_append(GTK_BOX(labels), wrapped(row.description, "dim-label"));
+    const char *detail = row.description;
+    if (key_is(field, "page-order"))
+        detail = tr(ui, "Drag a page, pick a number or use Alt + ↑/↓. Home and Time shortcuts stay fixed.",
+                        "Kéo trang, chọn số hoặc dùng Alt + ↑/↓. Phím tắt Trang chủ và Thời gian giữ nguyên.");
+    else if (!ui->searching && (field->group == 0 || field->group == 1 || field->group == 3) &&
+             !key_is(field, "reserve-space") && !key_is(field, "resume-page") &&
+             !key_is(field, "notch-border") && !key_is(field, "media-alerts") && !key_is(field, "spectrum"))
+        detail = NULL;
+    if (detail)
+        gtk_box_append(GTK_BOX(labels), wrapped(detail, "dim-label"));
+    else
+        gtk_widget_set_tooltip_text(labels, row.description);
     field->error = wrapped(NULL, "error");
     gtk_box_append(GTK_BOX(labels), field->error);
 
@@ -509,11 +601,12 @@ static void add_field(Settings *ui, Field *field, GtkWidget *card)
         g_signal_connect(field->control, "changed", G_CALLBACK(entry_changed), field);
     }
     gtk_widget_set_valign(field->control, GTK_ALIGN_CENTER);
-    gtk_widget_set_sensitive(field->control, writable(ui));
     gtk_label_set_mnemonic_widget(GTK_LABEL(label), field->control);
     accessible_label(field->control, name);
-    describe(field->control, row.description);
-    gtk_box_append(GTK_BOX(field->layout), field->control);
+    describe(field->control, detail ? detail : row.description);
+    GtkWidget *visual = hybrid_control(field);
+    gtk_widget_set_sensitive(visual, writable(ui));
+    gtk_box_append(GTK_BOX(field->layout), visual);
     layout_field(field);
     field_error(field);
     if (gtk_widget_get_first_child(card))
@@ -565,7 +658,8 @@ static GtkWidget *section_card(GtkWidget *parent, const char *heading)
     gtk_widget_set_hexpand(section, TRUE);
     gtk_widget_set_valign(section, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(parent), section);
-    gtk_box_append(GTK_BOX(section), wrapped(heading, "orbit-section-title"));
+    g_autofree char *upper = g_utf8_strup(heading, -1);
+    gtk_box_append(GTK_BOX(section), wrapped(upper, "orbit-section-title"));
     GtkWidget *card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     style(card, "orbit-card");
     gtk_box_append(GTK_BOX(section), card);
@@ -576,8 +670,7 @@ static GtkWidget *section_card(GtkWidget *parent, const char *heading)
 static const char *catalog_heading(const Settings *ui, const Field *field)
 {
     static const struct { const char *key, *en, *vi; } sections[] = {
-        {"reserve-space", "Screen position", "Vị trí trên màn hình"},
-        {"resume-page", "Navigation", "Điều hướng"},
+        {"reserve-space", "Position and navigation", "Vị trí và điều hướng"},
         {"notch-border", "Shape", "Hình dáng"},
         {"background-color", "Colors", "Màu sắc"},
         {"expanded-clock", "Clock and battery", "Đồng hồ và pin"},
@@ -640,6 +733,21 @@ static void render_page(Settings *ui, gboolean from_top)
     ui->searching = *query != '\0';
     gtk_label_set_text(GTK_LABEL(ui->heading), ui->searching ? tr(ui, "Search results", "Kết quả tìm kiếm")
                                                             : group_name(ui, ui->group));
+    static const char *const hints[NAV_COUNT][2] = {
+        {"Position Orbit and choose how to navigate.", "Chọn vị trí và cách điều hướng trên thanh Orbit."},
+        {"Adjust the shape, colors and fonts.", "Tùy chỉnh hình dáng, màu sắc và phông chữ."},
+        {"Adjust how Orbit opens and closes.", "Chỉnh cách thanh Orbit mở và thu gọn."},
+        {"Customize playback and track details.", "Tùy chỉnh trình phát và thông tin bài hát."},
+        {"Choose how notifications appear.", "Chọn cách hiển thị thông báo."},
+        {"Choose what appears on your calendar.", "Chọn nội dung hiển thị trong lịch."},
+        {"Manage files on your shelf.", "Quản lý tệp trên khay."},
+        {"Choose your quick controls.", "Chọn các điều khiển nhanh."},
+        {"Adjust system integration.", "Tùy chỉnh tích hợp hệ thống."},
+        {"Choose a scene and a display mode.", "Chọn phong cảnh và chế độ hiển thị."}
+    };
+    describe(ui->heading, ui->searching
+        ? tr(ui, "Search all categories by name or key.", "Tìm theo tên hoặc khóa trong mọi danh mục.")
+        : hints[ui->group][!!ui->vi]);
     const gboolean show_theme = !ui->searching && ui->group == THEME_GROUP;
     gtk_widget_set_visible(ui->page, !show_theme);
     gtk_widget_set_visible(ui->theme_page, show_theme);
@@ -704,7 +812,7 @@ static void render_page(Settings *ui, gboolean from_top)
             add_field(ui, field, card);
         }
         if (order && card)
-            add_field(ui, order, card);
+            add_field(ui, order, section_card(ui->page, tr(ui, "Swipe navigation", "Thứ tự vuốt")));
     }
     update_connector(ui);
     update_navigation(ui);
@@ -748,12 +856,51 @@ static void navigate(GtkButton *button, gpointer data)
         gtk_widget_grab_focus(ui->heading);
 }
 
+/* Hyprland can suppress maximize requests. Fullscreen is a separate
+ * Wayland request and keeps our in-content window controls accessible. */
+static gboolean use_fullscreen(void)
+{
+    return g_getenv("HYPRLAND_INSTANCE_SIGNATURE") != NULL ||
+           g_strcmp0(g_getenv("XDG_CURRENT_DESKTOP"), "Hyprland") == 0;
+}
+
+static void update_expand(GtkWindow *window, GParamSpec *property, Settings *ui)
+{
+    (void)property;
+    const gboolean full = gtk_window_is_fullscreen(window);
+    const gboolean restore = full || gtk_window_is_maximized(window);
+    const char *label = restore ? tr(ui, "Restore", "Khôi phục kích thước")
+        : use_fullscreen() ? tr(ui, "Full screen", "Toàn màn hình")
+        : tr(ui, "Maximize", "Phóng to");
+    gtk_button_set_icon_name(GTK_BUTTON(ui->expand),
+        restore ? "view-restore-symbolic" : "view-fullscreen-symbolic");
+    gtk_widget_set_tooltip_text(ui->expand, label);
+    accessible_label(ui->expand, label);
+}
+
+static void expand_clicked(GtkButton *button, Settings *ui)
+{
+    (void)button;
+    if (gtk_window_is_fullscreen(ui->window))
+        gtk_window_unfullscreen(ui->window);
+    else if (gtk_window_is_maximized(ui->window))
+        gtk_window_unmaximize(ui->window);
+    else if (use_fullscreen())
+        gtk_window_fullscreen(ui->window);
+    else
+        gtk_window_maximize(ui->window);
+}
+
 static void refresh_language(Settings *ui)
 {
     const char *title = tr(ui, "Orbit Settings", "Cài đặt Orbit");
     const char *language = tr(ui, "Window language", "Ngôn ngữ cửa sổ");
     settings_theme_translate(ui->window, ui->vi);
+    gtk_label_set_text(GTK_LABEL(ui->captions[0]), tr(ui, "ORBIT BAR", "THANH ORBIT"));
+    gtk_label_set_text(GTK_LABEL(ui->captions[1]), tr(ui, "FEATURES", "TÍNH NĂNG"));
+    gtk_label_set_text(GTK_LABEL(ui->captions[2]), tr(ui, "SYSTEM", "HỆ THỐNG"));
     gtk_window_set_title(ui->window, title);
+    update_expand(ui->window, NULL, ui);
     gtk_widget_set_tooltip_text(ui->close, tr(ui, "Close", "Đóng"));
     accessible_label(ui->close, tr(ui, "Close", "Đóng"));
     gtk_label_set_text(GTK_LABEL(ui->language_title), language);
@@ -762,13 +909,13 @@ static void refresh_language(Settings *ui)
     gtk_widget_set_tooltip_text(ui->language_menu, language);
     gtk_check_button_set_label(GTK_CHECK_BUTTON(ui->languages[AUTO_LANG]), tr(ui, "System default", "Theo hệ thống"));
     gtk_search_entry_set_placeholder_text(GTK_SEARCH_ENTRY(ui->search),
-        tr(ui, "Search settings", "Tìm trong cài đặt"));
+        tr(ui, "Search", "Tìm kiếm"));
     accessible_label(ui->search, tr(ui, "Search settings", "Tìm trong cài đặt"));
     accessible_label(ui->actions, tr(ui, "Actions", "Thao tác"));
     gtk_widget_set_tooltip_text(ui->actions, tr(ui, "Actions", "Thao tác"));
     gtk_button_set_label(GTK_BUTTON(ui->save), tr(ui, "Save", "Lưu"));
     accessible_label(ui->save, tr(ui, "Save changes", "Lưu thay đổi"));
-    gtk_button_set_label(GTK_BUTTON(ui->reset_group), tr(ui, "Reset this category…", "Đặt lại danh mục này…"));
+    gtk_button_set_label(GTK_BUTTON(ui->reset_group), tr(ui, "Reset group…", "Đặt lại nhóm…"));
     gtk_button_set_label(GTK_BUTTON(ui->reset_all), tr(ui, "Reset all settings…", "Đặt lại toàn bộ…"));
     gtk_button_set_label(GTK_BUTTON(ui->discard), tr(ui, "Discard changes", "Bỏ thay đổi"));
     gtk_button_set_label(GTK_BUTTON(ui->reload), tr(ui, "Reload file", "Tải lại tệp"));
@@ -783,15 +930,28 @@ static void refresh_language(Settings *ui)
     render_page(ui, FALSE);
 }
 
+static void set_language(Settings *ui, SettingsLanguage language)
+{
+    ui->language = language;
+    ui->vi = language == VI_LANG || (language == AUTO_LANG && ui->system_vi);
+}
+
 static void language_changed(GtkCheckButton *button, gpointer data)
 {
     Settings *ui = data;
     if (!gtk_check_button_get_active(button))
         return;
-    ui->language = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "orbit-language"));
-    ui->vi = ui->language == VI_LANG || (ui->language == AUTO_LANG && ui->system_vi);
+    set_language(ui, GPOINTER_TO_INT(g_object_get_data(G_OBJECT(button), "orbit-language")));
     gtk_menu_button_popdown(GTK_MENU_BUTTON(ui->language_menu));
     refresh_language(ui);
+    if (!settings_language_store(ui->language)) {
+        g_autoptr(GtkAlertDialog) alert = gtk_alert_dialog_new("%s",
+            tr(ui, "Couldn’t save the window language", "Không lưu được ngôn ngữ cửa sổ"));
+        gtk_alert_dialog_set_detail(alert, tr(ui,
+            "The language changed for this session. Check that Orbit can write to its state folder.",
+            "Ngôn ngữ đã đổi cho phiên này. Hãy kiểm tra quyền ghi vào thư mục trạng thái của Orbit."));
+        gtk_alert_dialog_show(alert, ui->window);
+    }
 }
 
 static void focus_field(Settings *ui, Field *field)
@@ -837,6 +997,50 @@ static Field *error_field(Settings *ui)
     return NULL;
 }
 
+static void reload_finished(GObject *bus, GAsyncResult *result, gpointer data)
+{
+    ApplyRequest *request = data;
+    Settings *ui = request->ui;
+    const OrbitApplyResult applied = orbit_control_reload_finish(G_DBUS_CONNECTION(bus), result);
+    if (ui->apply == request) {
+        ui->apply = NULL;
+        /* A newer save or a file error may have replaced this feedback. */
+        if (ui->notice == SAVED_APPLYING) {
+            const int outcome = applied == ORBIT_APPLY_CONFIRMED ? SAVED_APPLIED
+                : applied == ORBIT_APPLY_NOT_RUNNING ? SAVED_OFFLINE
+                : applied == ORBIT_APPLY_RESTART ? SAVED_RESTART : SAVED_UNCONFIRMED;
+            notice(ui, outcome, FALSE);
+            if (ui->window) {
+                update_state(ui);
+                if (!dirty(ui))
+                    announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), FALSE);
+            }
+        }
+    }
+    g_application_release(G_APPLICATION(request->app));
+    g_free(request);
+}
+
+static void apply_saved(Settings *ui)
+{
+    GtkApplication *app = gtk_window_get_application(ui->window);
+    GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(ui->window));
+    const char *name = GDK_IS_WAYLAND_DISPLAY(display) ? gdk_display_get_name(display) : NULL;
+    ApplyRequest *request = g_new(ApplyRequest, 1);
+    *request = (ApplyRequest){ .ui = ui, .app = app };
+    ui->apply = request;
+    /* Save & Close still sends the command. Keep the app loop and Settings
+     * state alive for the bounded reply, without keeping the window alive. */
+    g_application_hold(G_APPLICATION(app));
+    if (!orbit_control_reload_async(g_application_get_dbus_connection(G_APPLICATION(app)),
+                                    name, reload_finished, request)) {
+        ui->apply = NULL;
+        g_application_release(G_APPLICATION(app));
+        g_free(request);
+        notice(ui, SAVED_UNCONFIRMED, FALSE);
+    }
+}
+
 static gboolean save_draft(Settings *ui)
 {
     if (!writable(ui))
@@ -852,7 +1056,6 @@ static gboolean save_draft(Settings *ui)
     }
     if (!orbit_settings_dirty(ui->ctx))
         return TRUE;
-    const gboolean reloadable = orbit_settings_only_reloadable(ui->ctx);
     if (!orbit_settings_action(ui->ctx, SETTINGS_SAVE, 0, NULL)) {
         notice(ui, SAVE_ERROR, TRUE);
         update_state(ui);
@@ -864,7 +1067,8 @@ static gboolean save_draft(Settings *ui)
         announce(ui->banner_title, gtk_label_get_text(GTK_LABEL(ui->banner_title)), TRUE);
         return FALSE;
     }
-    notice(ui, reloadable ? SAVED_RELOADABLE : SAVED, FALSE);
+    notice(ui, SAVED_APPLYING, FALSE);
+    apply_saved(ui);
     render_page(ui, FALSE);
     announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), FALSE);
     return TRUE;
@@ -889,7 +1093,7 @@ static void run_action(Settings *ui, int action)
             forget_pending(&ui->fields[i]);
     if (!writable(ui))
         notice(ui, READ_ERROR, TRUE);
-    else
+    else if (action == SETTINGS_RELOAD || ui->notice != SAVED_APPLYING)
         notice(ui, action == SETTINGS_RELOAD ? RELOADED : NO_NOTICE, FALSE);
     render_page(ui, FALSE);
     announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), FALSE);
@@ -908,8 +1112,17 @@ static void confirmed(GObject *object, GAsyncResult *result, gpointer data)
     case CONFIRM_DISCARD: run_action(ui, SETTINGS_DISCARD);     break;
     case CONFIRM_RELOAD:  run_action(ui, SETTINGS_RELOAD);      break;
     case CONFIRM_CLOSE:
-        if (selection == 1 || save_draft(ui))
+        if (selection == 1) {
+            /* The app can still receive an activation while a reload finishes. */
+            orbit_settings_action(ui->ctx, SETTINGS_DISCARD, ui->group, NULL);
+            for (int i = 0; i < ui->count; i++)
+                forget_pending(&ui->fields[i]);
+            if (ui->notice != SAVED_APPLYING)
+                notice(ui, NO_NOTICE, FALSE);
             gtk_window_destroy(ui->window);
+        } else if (save_draft(ui)) {
+            gtk_window_destroy(ui->window);
+        }
         break;
     }
 }
@@ -999,15 +1212,12 @@ static GtkWidget *nav_button(Settings *ui, int group, GtkWidget **check)
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     /* Only popover rows may wrap. */
     GtkWidget *label = check ? wrapped(NULL, NULL) : gtk_label_new(NULL);
-    GtkWidget *image = gtk_image_new_from_icon_name(group == THEME_GROUP ? "applications-graphics-symbolic" : groups[group].icon);
-    gtk_image_set_pixel_size(GTK_IMAGE(image), 16);
+    GtkWidget *image = gtk_drawing_area_new();
+    gtk_widget_set_size_request(image, 18, 18);
+    gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
+    gtk_drawing_area_set_draw_func(GTK_DRAWING_AREA(image), draw_nav_icon, GINT_TO_POINTER(group), NULL);
+    gtk_accessible_update_state(GTK_ACCESSIBLE(image), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
     style(image, "orbit-nav-icon");
-    static const char *const tones[] = {
-        "orbit-ico-general", "orbit-ico-appearance", "orbit-ico-motion", "orbit-ico-media",
-        "orbit-ico-notifications", "orbit-ico-calendar", "orbit-ico-shelf", "orbit-ico-tools",
-        "orbit-ico-advanced", "orbit-ico-appearance"
-    };
-    style(image, tones[group]);
     gtk_box_append(GTK_BOX(box), image);
     gtk_box_append(GTK_BOX(box), label);
     if (check) {
@@ -1035,7 +1245,7 @@ static GtkWidget *brand_image(void)
     g_autofree char *path = dir ? g_build_filename(dir, "orbit.svg", NULL) : NULL;
     GtkWidget *image = path && g_file_test(path, G_FILE_TEST_IS_REGULAR)
         ? gtk_image_new_from_file(path) : gtk_image_new_from_icon_name("preferences-system-symbolic");
-    gtk_image_set_pixel_size(GTK_IMAGE(image), 32);
+    gtk_image_set_pixel_size(GTK_IMAGE(image), 26);
     gtk_widget_set_valign(image, GTK_ALIGN_CENTER);
     gtk_accessible_update_state(GTK_ACCESSIBLE(image), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
     return image;
@@ -1047,6 +1257,17 @@ static void layout_for_width(Settings *ui, int width)
     if (narrow == ui->narrow)
         return;
     ui->narrow = narrow;
+    GtkWidget *host = narrow ? ui->toolbar : ui->title_strip;
+    GtkWidget *parent = gtk_widget_get_parent(ui->window_buttons);
+    if (parent != host) {
+        g_object_ref(ui->window_buttons);
+        if (parent)
+            gtk_box_remove(GTK_BOX(parent), ui->window_buttons);
+        gtk_box_append(GTK_BOX(host), ui->window_buttons);
+        g_object_unref(ui->window_buttons);
+    }
+    gtk_widget_set_visible(gtk_widget_get_parent(ui->title_strip), !narrow);
+    gtk_widget_set_visible(ui->toolbar, narrow);
     gtk_widget_set_visible(ui->sidebar, !narrow);
     gtk_widget_set_visible(ui->categories, narrow);
     gtk_widget_set_visible(ui->narrow_search, narrow);
@@ -1057,15 +1278,15 @@ static void layout_for_width(Settings *ui, int width)
     gtk_orientable_set_orientation(GTK_ORIENTABLE(ui->footer),
                                    narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
     GtkWidget *container = narrow ? ui->narrow_search : ui->search_slot;
-    GtkWidget *old = gtk_widget_get_parent(ui->search);
+    GtkWidget *old = gtk_widget_get_parent(ui->search_row);
     if (old != container) {
         gboolean focused = gtk_widget_has_focus(ui->search) ||
             (gtk_window_get_focus(ui->window) &&
              gtk_widget_is_ancestor(gtk_window_get_focus(ui->window), ui->search));
-        g_object_ref(ui->search);
-        gtk_box_remove(GTK_BOX(old), ui->search);
-        gtk_box_append(GTK_BOX(container), ui->search);
-        g_object_unref(ui->search);
+        g_object_ref(ui->search_row);
+        gtk_box_remove(GTK_BOX(old), ui->search_row);
+        gtk_box_append(GTK_BOX(container), ui->search_row);
+        g_object_unref(ui->search_row);
         if (focused)
             gtk_widget_grab_focus(ui->search);
     }
@@ -1075,12 +1296,18 @@ static void layout_for_width(Settings *ui, int width)
 
 static void surface_size(GdkSurface *surface, int width, int height, gpointer data)
 {
-    (void)surface;
     Settings *ui = data;
+    if (!ui->window || surface != gtk_native_get_surface(GTK_NATIVE(ui->window)))
+        return;
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ui->action_scroll),
                                                CLAMP(height - 105, 100, 410));
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ui->category_scroll),
                                                CLAMP(height - 125, 110, 460));
+    GtkWidget *window = GTK_WIDGET(ui->window);
+    if (height < 560)
+        style(window, "orbit-short");
+    else
+        gtk_widget_remove_css_class(window, "orbit-short");
     layout_for_width(ui, width);
     if (!ui->initial_layout && width > 0) {
         ui->initial_layout = TRUE;
@@ -1125,13 +1352,16 @@ static void activate(GtkApplication *app, gpointer data)
         gtk_window_present(ui->window);
         return;
     }
-    load_catalog(ui);
+    if (!ui->fields)
+        load_catalog(ui);
+    for (int i = 0; i < ui->count; i++)
+        ui->fields[i].layout = ui->fields[i].control = ui->fields[i].error = NULL;
+    ui->initial_layout = ui->narrow = FALSE;
     ui->window = GTK_WINDOW(gtk_application_window_new(app));
     settings_font_init(ui->window);
-    g_object_add_weak_pointer(G_OBJECT(ui->window), (gpointer *)&ui->window);
     style(GTK_WIDGET(ui->window), "orbit-window");
     gtk_window_set_icon_name(ui->window, "org.nchh06.Orbit.Settings");
-    gtk_window_set_default_size(ui->window, 1090, 760);
+    gtk_window_set_default_size(ui->window, 1090, 715);
     gtk_widget_set_size_request(GTK_WIDGET(ui->window), 290, 260);
     g_signal_connect(ui->window, "close-request", G_CALLBACK(close_requested), ui);
     g_signal_connect(ui->window, "realize", G_CALLBACK(window_realize), ui);
@@ -1141,7 +1371,7 @@ static void activate(GtkApplication *app, gpointer data)
     ui->language_title = wrapped(NULL, "orbit-row-title");
     margins(ui->language_title, 8, 6);
     gtk_box_append(GTK_BOX(language_box), ui->language_title);
-    for (int i = 0; i < 3; i++) {
+    for (int i = 0; i < N_LANGUAGES; i++) {
         ui->languages[i] = gtk_check_button_new_with_label(i == VI_LANG ? "Tiếng Việt" : i == EN_LANG ? "English" : "");
         if (i)
             gtk_check_button_set_group(GTK_CHECK_BUTTON(ui->languages[i]), GTK_CHECK_BUTTON(ui->languages[0]));
@@ -1150,29 +1380,37 @@ static void activate(GtkApplication *app, gpointer data)
         g_object_set_data(G_OBJECT(ui->languages[i]), "orbit-language", GINT_TO_POINTER(i));
     }
     gtk_check_button_set_active(GTK_CHECK_BUTTON(ui->languages[ui->language]), TRUE);
-    for (int i = 0; i < 3; i++)
+    for (int i = 0; i < N_LANGUAGES; i++)
         g_signal_connect(ui->languages[i], "toggled", G_CALLBACK(language_changed), ui);
 
     GtkWidget *decoration = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
     gtk_window_set_titlebar(ui->window, decoration);
     gtk_widget_set_visible(decoration, FALSE);
     GtkWidget *root = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-    gtk_window_set_child(ui->window, root);
+    GtkWidget *frame = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    gtk_window_set_child(ui->window, frame);
+    GtkWidget *top = gtk_window_handle_new();
+    style(top, "hybrid-top");
+    gtk_box_append(GTK_BOX(frame), top);
+    gtk_box_append(GTK_BOX(frame), root);
+    gtk_widget_set_vexpand(root, TRUE);
+    GtkWidget *strip = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    ui->title_strip = strip;
+    gtk_window_handle_set_child(GTK_WINDOW_HANDLE(top), strip);
+    gtk_box_append(GTK_BOX(strip), brand_image());
+    gtk_box_append(GTK_BOX(strip), wrapped("Orbit", "orbit-brand"));
+    GtkWidget *gap = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(gap, TRUE);
+    gtk_box_append(GTK_BOX(strip), gap);
     ui->sidebar = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-    gtk_widget_set_size_request(ui->sidebar, 258, -1);
+    gtk_widget_set_size_request(ui->sidebar, 225, -1);
     gtk_widget_set_hexpand(ui->sidebar, FALSE);
     style(ui->sidebar, "orbit-sidebar");
     gtk_box_append(GTK_BOX(root), ui->sidebar);
-    GtkWidget *brand_handle = gtk_window_handle_new();
-    GtkWidget *brand_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 10);
-    style(brand_row, "orbit-brand-row");
-    gtk_window_handle_set_child(GTK_WINDOW_HANDLE(brand_handle), brand_row);
-    gtk_box_append(GTK_BOX(ui->sidebar), brand_handle);
-    gtk_box_append(GTK_BOX(brand_row), brand_image());
-    gtk_box_append(GTK_BOX(brand_row), wrapped("Orbit", "orbit-brand"));
     ui->search_slot = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     style(ui->search_slot, "orbit-search-slot");
-    gtk_box_append(GTK_BOX(ui->sidebar), ui->search_slot);
+    gtk_widget_set_hexpand(ui->search_slot, FALSE);
+    gtk_box_append(GTK_BOX(strip), ui->search_slot);
     GtkWidget *nav_scroll = gtk_scrolled_window_new();
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(nav_scroll), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
     gtk_widget_set_vexpand(nav_scroll, TRUE);
@@ -1180,23 +1418,48 @@ static void activate(GtkApplication *app, gpointer data)
     GtkWidget *nav = gtk_box_new(GTK_ORIENTATION_VERTICAL, 3);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(nav_scroll), nav);
     GtkWidget *content = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    style(content, "orbit-content");
     gtk_widget_set_hexpand(content, TRUE);
     gtk_box_append(GTK_BOX(root), content);
     GtkWidget *handle = gtk_window_handle_new();
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
     style(header, "orbit-header");
-    gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), header);
-    gtk_box_append(GTK_BOX(content), handle);
+    settings_theme_init(ui->window);
+    GtkWidget *scene = gtk_overlay_new();
+    style(scene, "orbit-scene");
+    gtk_widget_set_overflow(scene, GTK_OVERFLOW_HIDDEN);
+    gtk_overlay_set_child(GTK_OVERLAY(scene), settings_theme_banner(ui->window));
+    g_signal_connect(scene, "get-child-position", G_CALLBACK(hybrid_bounds), NULL);
+    gtk_overlay_add_overlay(GTK_OVERLAY(scene), header);
+    gtk_overlay_set_measure_overlay(GTK_OVERLAY(scene), header, TRUE);
+    gtk_window_handle_set_child(GTK_WINDOW_HANDLE(handle), scene);
+    ui->toolbar = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    style(ui->toolbar, "orbit-toolbar");
+    gtk_box_append(GTK_BOX(ui->toolbar), brand_image());
+    gtk_box_append(GTK_BOX(content), ui->toolbar);
     ui->categories = make_menu(&ui->category_menu, &ui->category_scroll);
     gtk_widget_set_size_request(ui->category_menu, 230, -1);
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(ui->categories), "open-menu-symbolic");
-    gtk_box_append(GTK_BOX(header), ui->categories);
+    gtk_box_append(GTK_BOX(ui->toolbar), ui->categories);
+    GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
+    gtk_widget_set_hexpand(spacer, TRUE);
+    gtk_box_append(GTK_BOX(ui->toolbar), spacer);
     ui->heading = wrapped(NULL, "orbit-title");
     gtk_widget_set_hexpand(ui->heading, TRUE);
     gtk_widget_set_focusable(ui->heading, TRUE);
+    gtk_widget_set_valign(ui->heading, GTK_ALIGN_START);
     gtk_box_append(GTK_BOX(header), ui->heading);
-    gtk_box_append(GTK_BOX(header), ui->language_menu);
+    ui->window_buttons = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    style(ui->window_buttons, "orbit-window-buttons");
+    gtk_widget_set_hexpand(ui->window_buttons, FALSE);
+    gtk_widget_set_halign(ui->window_buttons, GTK_ALIGN_END);
+    gtk_box_append(GTK_BOX(ui->window_buttons), ui->language_menu);
     for (int i = 0; i < NAV_COUNT; i++) {
+        if (i == 0 || i == 3 || i == 8) {
+            GtkWidget *caption = wrapped(NULL, "orbit-caption");
+            ui->captions[i == 0 ? 0 : i == 3 ? 1 : 2] = caption;
+            gtk_box_append(GTK_BOX(nav), caption);
+        }
         ui->nav[i] = nav_button(ui, i, NULL);
         ui->menu_nav[i] = nav_button(ui, i, &ui->menu_check[i]);
         gtk_box_append(GTK_BOX(i == THEME_GROUP ? ui->sidebar : nav), ui->nav[i]);
@@ -1206,14 +1469,18 @@ static void activate(GtkApplication *app, gpointer data)
     }
     ui->search = gtk_search_entry_new();
     gtk_editable_set_width_chars(GTK_EDITABLE(ui->search), 0);
-    gtk_editable_set_max_width_chars(GTK_EDITABLE(ui->search), 18);
+    gtk_editable_set_max_width_chars(GTK_EDITABLE(ui->search), 12);
     gtk_search_entry_set_search_delay(GTK_SEARCH_ENTRY(ui->search), 120);
-    gtk_box_append(GTK_BOX(ui->search_slot), ui->search);
+    ui->search_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 3);
+    gtk_widget_set_hexpand(ui->search, TRUE);
+    gtk_box_append(GTK_BOX(ui->search_slot), ui->search_row);
+    gtk_box_append(GTK_BOX(ui->search_row), ui->search);
     g_signal_connect(ui->search, "search-changed", G_CALLBACK(search_changed), ui);
 
     ui->narrow_search = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     style(ui->narrow_search, "orbit-narrow-search");
-    gtk_box_append(GTK_BOX(content), ui->narrow_search);
+    gtk_widget_set_hexpand(ui->narrow_search, TRUE);
+    gtk_box_append(GTK_BOX(ui->toolbar), ui->narrow_search);
     ui->scroller = gtk_scrolled_window_new();
     /* Let the current allocation drive wrapping and responsive layout, not a wide page's requisition. */
     gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ui->scroller), GTK_POLICY_EXTERNAL, GTK_POLICY_AUTOMATIC);
@@ -1221,6 +1488,7 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_box_append(GTK_BOX(content), ui->scroller);
     GtkWidget *sheet = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
     style(sheet, "orbit-sheet");
+    gtk_box_append(GTK_BOX(sheet), handle);
     gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ui->scroller), sheet);
     ui->banner = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     style(ui->banner, "orbit-banner");
@@ -1240,7 +1508,6 @@ static void activate(GtkApplication *app, gpointer data)
     ui->page = gtk_box_new(GTK_ORIENTATION_VERTICAL, 22);
     style(ui->page, "orbit-page");
     gtk_box_append(GTK_BOX(sheet), ui->page);
-    settings_theme_init(ui->window);
     ui->theme_page = settings_theme_page(ui->window);
     style(ui->theme_page, "orbit-page");
     gtk_box_append(GTK_BOX(sheet), ui->theme_page);
@@ -1254,6 +1521,7 @@ static void activate(GtkApplication *app, gpointer data)
     ui->status_icon = gtk_image_new();
     ui->status = wrapped(NULL, "dim-label");
     gtk_widget_set_hexpand(ui->status, TRUE);
+    gtk_label_set_xalign(GTK_LABEL(ui->status), 0);
     gtk_box_append(GTK_BOX(status_row), ui->status_icon);
     gtk_box_append(GTK_BOX(status_row), ui->status);
     ui->footer_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
@@ -1262,9 +1530,17 @@ static void activate(GtkApplication *app, gpointer data)
     ui->actions = make_menu(&ui->action_menu, &ui->action_scroll);
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(ui->actions), "view-more-symbolic");
     style(ui->actions, "orbit-actions");
-    gtk_box_append(GTK_BOX(header), ui->actions);
+    gtk_box_append(GTK_BOX(ui->search_row), ui->actions);
+    ui->expand = gtk_button_new();
+    style(ui->expand, "orbit-expand");
+    gtk_box_append(GTK_BOX(ui->window_buttons), ui->expand);
+    g_signal_connect(ui->expand, "clicked", G_CALLBACK(expand_clicked), ui);
+    g_signal_connect(ui->window, "notify::maximized", G_CALLBACK(update_expand), ui);
+    g_signal_connect(ui->window, "notify::fullscreened", G_CALLBACK(update_expand), ui);
     ui->close = gtk_button_new_from_icon_name("window-close-symbolic");
-    gtk_box_append(GTK_BOX(header), ui->close);
+    style(ui->close, "orbit-close");
+    gtk_box_append(GTK_BOX(ui->window_buttons), ui->close);
+    gtk_widget_set_valign(ui->categories, GTK_ALIGN_CENTER);
     g_signal_connect(ui->close, "clicked", G_CALLBACK(close_clicked), ui);
     ui->save = gtk_button_new();
     style(ui->save, "orbit-save");
@@ -1293,16 +1569,26 @@ static void activate(GtkApplication *app, gpointer data)
     gtk_window_present(ui->window);
 }
 
+static void window_removed(GtkApplication *app, GtkWindow *window, gpointer data)
+{
+    (void)app;
+    Settings *ui = data;
+    if (ui->window == window)
+        ui->window = NULL;
+}
+
 int orbit_settings_run(void *ctx)
 {
     Settings ui = { .ctx = ctx };
     const char *const *languages = g_get_language_names();
     ui.system_vi = languages[0] && (strcmp(languages[0], "vi") == 0 ||
         g_str_has_prefix(languages[0], "vi_") || g_str_has_prefix(languages[0], "vi."));
-    ui.vi = ui.system_vi;
+    set_language(&ui, settings_language_load());
     GtkApplication *app = gtk_application_new("org.nchh06.Orbit.Settings", G_APPLICATION_DEFAULT_FLAGS);
     g_signal_connect(app, "activate", G_CALLBACK(activate), &ui);
+    g_signal_connect(app, "window-removed", G_CALLBACK(window_removed), &ui);
     int status = g_application_run(G_APPLICATION(app), 0, NULL);
+    g_clear_handle_id(&ui.feedback_timeout, g_source_remove);
     g_object_unref(app);
     for (int i = 0; i < ui.count; i++) {
         Field *field = &ui.fields[i];

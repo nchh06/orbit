@@ -13,6 +13,7 @@ HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island
 
 PREFIX ?= $(HOME)/.local
 SETTINGS_DESKTOP_ID := org.nchh06.Orbit.Settings
+SETTINGS_SCENES := $(addsuffix .jpg,midnight obsidian graphite aurora nord)
 SETTINGS_ICON_SIZES := 16 24 32 48 64 96 128 256 512
 SETTINGS_HICOLOR_DIR := $(DESTDIR)$(PREFIX)/share/icons/hicolor
 
@@ -26,6 +27,7 @@ rust: build/orbit-tabs build/orbit-agenda
 	install -m644 build/orbit-agenda build/rust/orbit-agenda
 	install -m644 assets/fonts/Geist.ttf assets/fonts/OFL.txt build/rust/
 	install -m644 assets/icons/orbit.svg build/rust/orbit.svg
+	install -Dm644 -t build/rust/settings $(addprefix assets/settings/,$(SETTINGS_SCENES))
 
 install-settings-desktop:
 	install -Dm644 -- "assets/$(SETTINGS_DESKTOP_ID).desktop" \
@@ -235,6 +237,7 @@ build/test-smart-display: tests/test_interaction.c $(SOURCES) $(HEADERS) Makefil
 		build/liborbit-display-test.a $$(pkg-config --libs $(PKGS)) -lm $(LDLIBS)
 
 clean:
+	rm -f -- $(addprefix build/rust/settings/,$(SETTINGS_SCENES))
 	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda \
 		build/rust/Geist.ttf build/rust/OFL.txt build/rust/orbit.svg
 	rm -f -- build/test-history build/test-camera build/test-controls

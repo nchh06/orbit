@@ -78,12 +78,16 @@ static GtkWidget *test_window(GtkApplication *app, GtkWidget **modes, GtkWidget 
         int value = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "orbit-value"));
         modes[value] = child;
     }
-    for (GtkWidget *child = find_css(page, "orbit-appearance-palette"); child;
-         child = gtk_widget_get_next_sibling(child)) {
-        if (GTK_IS_CHECK_BUTTON(child)) {
-            int value = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "orbit-value"));
-            palettes[value] = child;
-        }
+    g_assert_true(GTK_IS_DRAWING_AREA(settings_theme_banner(window)));
+    GtkWidget *grid = find_css(page, "orbit-palettes");
+    for (GtkWidget *tile = gtk_widget_get_first_child(grid); tile;
+         tile = gtk_widget_get_next_sibling(tile)) {
+        GtkWidget *child = find_css(tile, "orbit-appearance-palette");
+        g_assert_true(GTK_IS_CHECK_BUTTON(child));
+        g_assert_true(GTK_IS_DRAWING_AREA(find_css(child, "orbit-thumbnail")));
+        int value = GPOINTER_TO_INT(g_object_get_data(G_OBJECT(child), "orbit-value"));
+        g_assert_cmpuint(value, <, 5);
+        palettes[value] = child;
     }
     return widget;
 }
@@ -140,12 +144,45 @@ int main(void)
     g_assert_true(gtk_check_button_get_active(GTK_CHECK_BUTTON(palettes[1])));
     expect_palette(window, 1);
     expect(window, TRUE);
+    /* Wrapping labels must stay inside their painted track, not overlap the
+     * next section when the overlay measures them at minimum width. */
+    GtkWidget *segments = gtk_widget_get_parent(buttons[0]);
+    GtkWidget *track = gtk_overlay_get_child(GTK_OVERLAY(gtk_widget_get_parent(segments)));
+    g_assert_false(gtk_widget_get_can_target(track));
+    gint64 allocation_deadline = g_get_monotonic_time() + 2 * G_TIME_SPAN_SECOND;
+    while (!gtk_widget_get_height(track)) {
+        g_assert_true(g_get_monotonic_time() < allocation_deadline);
+        g_main_context_iteration(NULL, FALSE);
+        g_usleep(1000);
+    }
+    for (guint i = 0; i < G_N_ELEMENTS(buttons); i++) {
+        graphene_rect_t bounds;
+        g_assert_true(gtk_widget_compute_bounds(buttons[i], track, &bounds));
+        g_assert_cmpfloat(bounds.origin.y, >=, 0);
+        g_assert_cmpfloat(bounds.origin.y + bounds.size.height, <=, gtk_widget_get_height(track) + 1);
+    }
     emit(bus, 2);
     expect(window, FALSE);
     gtk_check_button_set_active(GTK_CHECK_BUTTON(buttons[2]), TRUE);
     expect(window, TRUE);
     g_autofree char *path = g_build_filename(state, "orbit", "settings-theme", NULL);
     g_autofree char *palette_path = g_build_filename(state, "orbit", "settings-palette", NULL);
+    g_autofree char *language_path = g_build_filename(state, "orbit", "settings-language", NULL);
+    g_assert_cmpint(settings_language_load(), ==, AUTO_LANG);
+    g_assert_false(g_file_test(language_path, G_FILE_TEST_EXISTS));
+    const char *languages[] = {"system", "vi", "en"};
+    for (int i = 0; i < N_LANGUAGES; i++) {
+        g_assert_true(settings_language_store(i));
+        contents(language_path, languages[i]);
+        g_assert_cmpint(settings_language_load(), ==, i);
+    }
+    g_assert_true(g_file_set_contents(language_path, "invalid", -1, NULL));
+    g_assert_cmpint(settings_language_load(), ==, AUTO_LANG);
+    contents(language_path, "invalid");
+    g_assert_cmpint(g_remove(language_path), ==, 0);
+    g_assert_cmpint(g_mkdir(language_path, 0700), ==, 0);
+    g_assert_false(settings_language_store(VI_LANG));
+    g_assert_cmpint(g_rmdir(language_path), ==, 0);
     const char *palette_values[] = { "obsidian", "midnight", "graphite", "aurora", "nord" };
     for (guint p = 0; p < G_N_ELEMENTS(palette_values); p++) {
         gtk_check_button_set_active(GTK_CHECK_BUTTON(palettes[p]), TRUE);
@@ -153,6 +190,12 @@ int main(void)
         g_assert_true(gtk_widget_get_state_flags(palettes[p]) & GTK_STATE_FLAG_CHECKED);
         expect(window, TRUE);
         contents(palette_path, palette_values[p]);
+        g_autofree char *image = g_strdup_printf("/tmp/settings/%s.jpg", palette_values[p]);
+        g_autoptr(GFile) file = g_file_new_for_path(image);
+        g_autoptr(GdkTexture) texture = gdk_texture_new_from_file(file, NULL);
+        g_assert_nonnull(texture);
+        g_assert_cmpint(gdk_texture_get_width(texture), ==, 2000);
+        g_assert_cmpint(gdk_texture_get_height(texture), ==, 400);
         gtk_check_button_set_active(GTK_CHECK_BUTTON(buttons[1]), TRUE);
         expect(window, FALSE);
         expect_palette(window, p);

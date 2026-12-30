@@ -283,16 +283,6 @@ extern "C" fn orbit_settings_dirty(ctx: *mut c_void) -> c_int {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn orbit_settings_only_reloadable(ctx: *mut c_void) -> c_int {
-    callback(ctx, 0, |w| {
-        w.draft
-            .as_ref()
-            .is_some_and(Draft::only_reloadable_edits)
-            .into()
-    })
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn orbit_settings_writable(ctx: *mut c_void) -> c_int {
     callback(ctx, 0, |w| w.draft.is_some().into())
 }

@@ -64,28 +64,6 @@ fn set_offset(draft: &mut Draft, offset: i64) {
 }
 
 #[test]
-fn reload_hint_requires_a_nonempty_draft_with_only_live_keys() {
-    let dir = TempDir::new();
-    let mut draft = Draft::open(dir.config()).unwrap();
-    assert!(!draft.only_reloadable_edits());
-    draft.set("notch_border", true.into()).unwrap();
-    assert!(draft.only_reloadable_edits());
-    draft.set("accent_color", "#123456".into()).unwrap();
-    draft.set("background_color", "#112233".into()).unwrap();
-    draft.set("background_opacity", 85.into()).unwrap();
-    draft.set("volume_step", 7.into()).unwrap();
-    assert!(draft.only_reloadable_edits());
-    draft.set("webcam", true.into()).unwrap();
-    assert!(!draft.only_reloadable_edits());
-    draft.reset("webcam").unwrap();
-    assert!(draft.only_reloadable_edits());
-    draft.save().unwrap();
-    assert!(!draft.only_reloadable_edits());
-    draft.reset("notch_border").unwrap();
-    assert!(draft.only_reloadable_edits());
-}
-
-#[test]
 fn missing_config_stays_absent_until_first_save_with_private_modes() {
     let dir = TempDir::new();
     let parent = dir.0.join("orbit");

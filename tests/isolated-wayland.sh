@@ -36,6 +36,8 @@ if [[ $1 == settings ]]; then
     graphics_env=(KWIN_COMPOSE=O2 KWIN_RENDER_NODES= LIBGL_ALWAYS_SOFTWARE=1 EGL_PLATFORM=surfaceless)
     graphics_mounts=(--dev-bind /dev/udmabuf /dev/udmabuf --tmpfs /sys)
     graphics_mounts+=(--ro-bind "$PWD/src/settings_theme.c" /src/settings_theme.c
+                      --ro-bind "$PWD/src/settings_hybrid.h" /src/settings_hybrid.h
+                      --ro-bind "$PWD/src/settings_scenes.h" /src/settings_scenes.h
                       --ro-bind "$PWD/src/orbit_settings_style.h" /src/orbit_settings_style.h
                       --ro-bind "$PWD/src/settings_font.c" /src/settings_font.c
                       --ro-bind "$PWD/src/settings_font.h" /src/settings_font.h
@@ -133,6 +135,7 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
         G_DEBUG=fatal-warnings /tmp/font-check bundled
         cc -std=c17 -Wall -Wextra -Wpedantic -Werror -I/src /tests/settings_theme.c \
             /src/settings_theme.c $(pkg-config --cflags --libs gtk4) -lm -o /tmp/theme-test
+        ln -s /build/settings /tmp/settings
         G_DEBUG=fatal-warnings /tmp/theme-test
         exec python3 -B /tests/settings_window.py
     elif [[ $1 == smart-display ]]; then

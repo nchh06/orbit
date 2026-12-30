@@ -45,97 +45,15 @@ static const char *slider_unit(const Field *field)
     return NULL;
 }
 
-static char *scale_value(GtkScale *scale, double value, gpointer data)
+static void scale_readout(GtkRange *range, GtkLabel *label)
 {
-    (void)scale;
-    return g_strdup_printf("%.0f%s", value, slider_unit(data));
+    const char *unit = g_object_get_data(G_OBJECT(label), "orbit-unit");
+    g_autofree char *text = g_strdup_printf("%.0f%s", gtk_range_get_value(range), unit);
+    gtk_label_set_text(label, text);
 }
 
-static void update_page_buttons(GtkWidget *list)
-{
-    for (GtkWidget *row = gtk_widget_get_first_child(list); row; row = gtk_widget_get_next_sibling(row)) {
-        GtkWidget *down = gtk_widget_get_last_child(row);
-        gtk_widget_set_sensitive(gtk_widget_get_prev_sibling(down), gtk_widget_get_prev_sibling(row) != NULL);
-        gtk_widget_set_sensitive(down, gtk_widget_get_next_sibling(row) != NULL);
-    }
-}
-
-static void move_page(GtkButton *button, gpointer data)
-{
-    Field *field = data;
-    GtkWidget *row = gtk_widget_get_parent(GTK_WIDGET(button));
-    gboolean down = GTK_WIDGET(button) == gtk_widget_get_last_child(row);
-    GtkWidget *other = down ? gtk_widget_get_next_sibling(row) : gtk_widget_get_prev_sibling(row);
-    if (!other)
-        return;
-    gtk_box_reorder_child_after(GTK_BOX(field->control), row, down ? other : gtk_widget_get_prev_sibling(other));
-    update_page_buttons(field->control);
-    g_autoptr(GString) order = g_string_new(NULL);
-    for (GtkWidget *item = gtk_widget_get_first_child(field->control); item; item = gtk_widget_get_next_sibling(item)) {
-        if (order->len)
-            g_string_append_c(order, ',');
-        g_string_append(order, g_object_get_data(G_OBJECT(item), "orbit-page"));
-    }
-    set_field(field, order->str);
-}
-
-static gboolean page_order_control(Field *field, const char *value)
-{
-    g_auto(GStrv) pages = g_strsplit(value, ",", -1);
-    guint count = g_strv_length(pages);
-    if (count != 5 && count != 6)
-        return FALSE;
-    field->full_width = TRUE;
-    field->control = gtk_box_new(GTK_ORIENTATION_VERTICAL, 4);
-    for (guint i = 0; i < 6; i++) {
-        /* Native parsing appends Time for legacy five-page orders. */
-        const char *id = i < count ? pages[i] : "time";
-        const char *name = choice_label(field, id);
-        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
-        g_object_set_data_full(G_OBJECT(row), "orbit-page", g_strdup(id), g_free);
-        GtkWidget *label = wrapped(name, "orbit-row-title");
-        gtk_widget_set_hexpand(label, TRUE);
-        gtk_box_append(GTK_BOX(row), label);
-        for (int down = 0; down <= 1; down++) {
-            const char *action = down ? tr(field->ui, "Move down", "Chuyển xuống")
-                                      : tr(field->ui, "Move up", "Chuyển lên");
-            g_autofree char *description = g_strdup_printf("%s: %s", action, name);
-            GtkWidget *button = control_button(down ? "pan-down-symbolic" : "pan-up-symbolic", description);
-            g_signal_connect(button, "clicked", G_CALLBACK(move_page), field);
-            gtk_box_append(GTK_BOX(row), button);
-        }
-        gtk_box_append(GTK_BOX(field->control), row);
-    }
-    update_page_buttons(field->control);
-    return TRUE;
-}
-
-#if GTK_CHECK_VERSION(4, 10, 0)
-static void picked_color(GtkColorDialogButton *picker, GParamSpec *pspec, GtkEditable *entry)
-{
-    (void)pspec;
-    const GdkRGBA *c = gtk_color_dialog_button_get_rgba(picker);
-    g_autofree char *hex = g_strdup_printf("#%02x%02x%02x", (unsigned)(c->red * 255 + .5),
-        (unsigned)(c->green * 255 + .5), (unsigned)(c->blue * 255 + .5));
-    if (g_ascii_strcasecmp(gtk_editable_get_text(entry), hex) != 0)
-        gtk_editable_set_text(entry, hex);
-}
-
-static void color_text(GtkEditable *entry, gpointer data)
-{
-    GtkColorDialogButton *picker = data;
-    const char *text = gtk_editable_get_text(entry);
-    g_autofree char *hex = g_strconcat(*text == '#' ? "" : "#", text, NULL);
-    GdkRGBA c;
-    if (!*text)
-        c = (GdkRGBA){0, 0, 0, 1};
-    else if (strlen(hex) != 7 || !gdk_rgba_parse(&c, hex))
-        return;
-    g_signal_handlers_block_matched(picker, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, entry);
-    gtk_color_dialog_button_set_rgba(picker, &c);
-    g_signal_handlers_unblock_matched(picker, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, entry);
-}
-#endif
+#include "settings_order.h"
+#include "settings_color.h"
 
 static gboolean custom_control(Field *field, const OrbitSettingRow *row, const char *value)
 {
@@ -144,11 +62,8 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
     gboolean number = row->kind == 1;
     if (number && slider_unit(field) && !field->pending) {
         GtkWidget *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, row->min, row->max, 1);
-        gtk_widget_set_size_request(scale, 180, -1);
         gtk_scale_set_digits(GTK_SCALE(scale), 0);
-        gtk_scale_set_format_value_func(GTK_SCALE(scale), scale_value, field, NULL);
-        gtk_scale_set_value_pos(GTK_SCALE(scale), GTK_POS_RIGHT);
-        gtk_scale_set_draw_value(GTK_SCALE(scale), TRUE);
+        gtk_scale_set_draw_value(GTK_SCALE(scale), FALSE);
         gtk_range_set_value(GTK_RANGE(scale), g_ascii_strtod(value, NULL));
         g_signal_connect(scale, "value-changed", G_CALLBACK(scale_changed), field);
         field->control = scale;
@@ -158,13 +73,15 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
         return FALSE;
     field->control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *entry = gtk_entry_new();
-    gtk_editable_set_width_chars(GTK_EDITABLE(entry), number ? 5 : 9);
-    gtk_editable_set_max_width_chars(GTK_EDITABLE(entry), number ? 10 : 9);
+    gtk_editable_set_width_chars(GTK_EDITABLE(entry), number ? 4 : 9);
+    gtk_editable_set_max_width_chars(GTK_EDITABLE(entry), number ? 5 : 9);
     gtk_editable_set_text(GTK_EDITABLE(entry), value);
     gtk_entry_set_activates_default(GTK_ENTRY(entry), FALSE);
     accessible_label(entry, row->label);
     g_signal_connect(entry, "changed", G_CALLBACK(entry_changed), field);
     if (number) {
+        style(field->control, "orbit-stepper");
+        gtk_widget_set_hexpand(entry, TRUE);
         gtk_entry_set_input_purpose(GTK_ENTRY(entry), GTK_INPUT_PURPOSE_NUMBER);
         gtk_entry_set_alignment(GTK_ENTRY(entry), .5);
         GtkWidget *minus = control_button("list-remove-symbolic", tr(field->ui, "Decrease", "Giảm"));
@@ -176,17 +93,74 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
         gtk_box_append(GTK_BOX(field->control), plus);
     } else {
         gtk_entry_set_placeholder_text(GTK_ENTRY(entry), tr(field->ui, "Default", "Mặc định"));
-#if GTK_CHECK_VERSION(4, 10, 0)
-        GtkColorDialog *dialog = gtk_color_dialog_new();
-        gtk_color_dialog_set_with_alpha(dialog, FALSE);
-        GtkWidget *picker = gtk_color_dialog_button_new(dialog);
-        accessible_label(picker, row->label);
-        color_text(GTK_EDITABLE(entry), picker);
-        g_signal_connect_object(picker, "notify::rgba", G_CALLBACK(picked_color), entry, 0);
-        g_signal_connect_object(entry, "changed", G_CALLBACK(color_text), picker, 0);
-        gtk_box_append(GTK_BOX(field->control), picker);
-#endif
         gtk_box_append(GTK_BOX(field->control), entry);
+        gtk_box_prepend(GTK_BOX(field->control), color_picker(field, entry));
     }
     return TRUE;
+}
+
+/* The slider is a convenient range, not a limit on the numeric entry. */
+static void offset_input(GtkEditable *entry, GtkRange *range)
+{
+    const char *text = gtk_editable_get_text(entry);
+    char *end = NULL;
+    gint64 value = g_ascii_strtoll(text, &end, 10);
+    if (end == text || *end || value < 0 || value > G_MAXINT)
+        return;
+    g_signal_handlers_block_matched(range, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, entry);
+    gtk_range_set_range(range, 0, MAX(120, value));
+    gtk_range_set_value(range, value);
+    g_signal_handlers_unblock_matched(range, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, entry);
+}
+
+static void offset_scale(GtkRange *range, GtkEditable *entry)
+{
+    char s[24];
+    g_snprintf(s, sizeof s, "%.0f", gtk_range_get_value(range));
+    g_signal_handlers_block_matched(entry, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, range);
+    gtk_editable_set_text(entry, s);
+    g_signal_handlers_unblock_matched(entry, G_SIGNAL_MATCH_DATA, 0, 0, NULL, NULL, range);
+}
+
+static GtkWidget *hybrid_control(Field *field)
+{
+    GtkWidget *control = field->control;
+    if (GTK_IS_SCALE(control)) {
+        GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+        GtkWidget *label = gtk_label_new(NULL);
+        style(label, "orbit-readout");
+        gtk_label_set_width_chars(GTK_LABEL(label), 6);
+        gtk_label_set_xalign(GTK_LABEL(label), 1);
+        g_object_set_data(G_OBJECT(label), "orbit-unit", (gpointer)slider_unit(field));
+        scale_readout(GTK_RANGE(control), GTK_LABEL(label));
+        g_signal_connect_object(control, "value-changed", G_CALLBACK(scale_readout), label, 0);
+        GtkWidget *slider = hybrid_wrap(control, H_SCALE);
+        gtk_widget_set_hexpand(slider, TRUE);
+        gtk_box_append(GTK_BOX(row), slider);
+        gtk_box_append(GTK_BOX(row), label);
+        return row;
+    }
+    if (GTK_IS_SWITCH(control))
+        return hybrid_wrap(control, H_SWITCH);
+    if (GTK_IS_DROP_DOWN(control))
+        return hybrid_wrap(control, H_SELECT);
+    if (gtk_widget_has_css_class(control, "orbit-segments"))
+        return hybrid_wrap(control, H_SEGMENTS);
+    if (!gtk_widget_has_css_class(control, "orbit-stepper"))
+        return control;
+    if (!key_is(field, "offset-y"))
+        return hybrid_wrap(control, H_NUMBER);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 9);
+    GtkWidget *range = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, 0, 120, 1);
+    GtkWidget *entry = gtk_widget_get_next_sibling(gtk_widget_get_first_child(control));
+    gtk_scale_set_draw_value(GTK_SCALE(range), FALSE);
+    accessible_label(range, tr(field->ui, "Top offset in pixels", "Khoảng cách từ mép trên theo pixel"));
+    offset_input(GTK_EDITABLE(entry), GTK_RANGE(range));
+    g_signal_connect_object(entry, "changed", G_CALLBACK(offset_input), range, 0);
+    g_signal_connect_object(range, "value-changed", G_CALLBACK(offset_scale), entry, 0);
+    GtkWidget *slider = hybrid_wrap(range, H_SCALE);
+    gtk_widget_set_hexpand(slider, TRUE);
+    gtk_box_append(GTK_BOX(box), slider);
+    gtk_box_append(GTK_BOX(box), hybrid_wrap(control, H_NUMBER));
+    return box;
 }
