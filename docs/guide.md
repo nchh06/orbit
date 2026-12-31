@@ -9,8 +9,10 @@ Commands below use the Rust build from the repository root. For the prebuilt pac
 In the **Rust build**, open **Home** and click a card in the bottom row. **Preview** shows what you picked while Home stays open. Move the pointer away to see the compact card. No keyboard shortcut is needed. Scrolling still controls volume where it did before.
 
 - **Auto** lets Orbit choose what to show. This is the default.
-- Click **Clock**, **Media**, **Timer**, **Notifications** or **Performance** to show that card for 15 seconds from your last selection. Unavailable choices are dimmed. For example, Media needs a player and Timer needs an active timer.
-- Click **Pin** to keep the current card. **Unpin** or **Auto** restores automatic selection. Choosing another card starts a new 15-second selection. Pins are not saved when Orbit exits.
+- Click **Clock**, **Media**, **Timer**, **Notifications** or **Performance** to show that card for 15 seconds by default. Change **Manual selection duration** under **General → Compact bar** (5–120 seconds). The new duration starts with your next selection. Unavailable choices are dimmed: Media needs a player and Timer needs an active timer.
+- Click **Pin** to keep the current card. **Unpin** or **Auto** restores automatic selection. Choosing another card clears the pin and starts a new timed selection. To restore the pin after restarting Orbit, turn on **Remember pinned card**. Only the card type is saved, separately for each Wayland display. Turning this setting off removes the saved pin but leaves the current card pinned until you change it or quit.
+
+![General settings before and after adding the Compact bar section](images/compact-preferences.png)
 
 The compact bar changes width to fit the card. **Performance** shows available CPU usage, RAM usage and CPU temperature while the card or its preview is visible. If you enabled `--gpu-probe` and opened Quick Tools, Orbit can also show its last GPU reading for up to one minute. The card never queries the GPU itself.
 
