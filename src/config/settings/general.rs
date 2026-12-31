@@ -96,6 +96,17 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-hold-seconds",
+        Range(15, 5, 120),
+        &[],
+        ["Manual selection duration", "Thời gian giữ lựa chọn"],
+        [
+            "Keep the next card you pick on Home for this many seconds. A card already selected keeps its original duration.",
+            "Giữ thẻ bạn chọn lần tới ở Trang chủ trong số giây này. Thẻ đang hiển thị giữ thời hạn ban đầu.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

@@ -71,6 +71,9 @@ static const struct {
     { "Advanced", "Nâng cao" },
 };
 
+static const char compact_heading_en[] = "Compact bar";
+static const char compact_heading_vi[] = "Thanh thu gọn";
+
 static const char *tr(const Settings *ui, const char *en, const char *vi)
 {
     return ui->vi ? vi : en;
@@ -906,6 +909,12 @@ static void layout_field(Field *field)
 }
 
 static gboolean key_is(const Field *field, const char *key);
+
+static gboolean compact_field(const Field *field)
+{
+    return key_is(field, "compact-hold-seconds");
+}
+
 #include "settings_hybrid.h"
 #include "settings_controls.h"
 #include "settings_icons.h"
@@ -933,7 +942,7 @@ static void add_field(Settings *ui, Field *field, GtkWidget *card)
         detail = tr(ui, "Drag a page, pick a number or use Alt + ↑/↓. Home and Time shortcuts stay fixed.",
                         "Kéo trang, chọn số hoặc dùng Alt + ↑/↓. Phím tắt Trang chủ và Thời gian giữ nguyên.");
     else if (!ui->searching && (field->group == 0 || field->group == 1 || field->group == 3) &&
-             !key_is(field, "reserve-space") && !key_is(field, "resume-page") &&
+             !compact_field(field) && !key_is(field, "reserve-space") && !key_is(field, "resume-page") &&
              !key_is(field, "notch-border") && !key_is(field, "media-alerts") && !key_is(field, "spectrum"))
         detail = NULL;
     if (detail)
@@ -1036,6 +1045,7 @@ static const char *catalog_heading(const Settings *ui, const Field *field)
 {
     static const struct { const char *key, *en, *vi; } sections[] = {
         {"reserve-space", "Position and navigation", "Vị trí và điều hướng"},
+        {"compact-hold-seconds", compact_heading_en, compact_heading_vi},
         {"notch-border", "Shape", "Hình dáng"},
         {"background-color", "Colors", "Màu sắc"},
         {"expanded-clock", "Clock and battery", "Đồng hồ và pin"},
@@ -1755,9 +1765,11 @@ static void load_catalog(Settings *ui)
         g_autofree char *english = g_strdup_printf("%s %s %s", en.label, en.description,
                                                    en.choices ? en.choices : "");
         orbit_settings_row(ui->ctx, i, 1, &vi);
-        g_autofree char *combined = g_strdup_printf("%s %s %s %s %s %s", field->key, english,
+        const gboolean compact = compact_field(field);
+        g_autofree char *combined = g_strdup_printf("%s %s %s %s %s %s %s %s", field->key, english,
             vi.label ? vi.label : "", vi.description ? vi.description : "",
-            groups[field->group].en, groups[field->group].vi);
+            groups[field->group].en, groups[field->group].vi,
+            compact ? compact_heading_en : "", compact ? compact_heading_vi : "");
         field->haystack = normalized(combined);
     }
 }

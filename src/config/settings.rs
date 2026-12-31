@@ -95,6 +95,7 @@ pub(crate) fn is_live(name: &str) -> bool {
     matches!(
         name,
         "reserve-space"
+            | "compact-hold-seconds"
             | "offset-y"
             | "resume-page"
             | "page-order"

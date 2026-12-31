@@ -8,7 +8,8 @@ const PERFORMANCE: c_int = 5;
 const MODE_AUTO: c_int = 0;
 const MODE_MANUAL: c_int = 1;
 const MODE_PINNED: c_int = 2;
-const MANUAL_US: i64 = 15_000_000;
+const DEFAULT_HOLD_SECONDS: c_int = 15;
+const SECOND_US: i64 = 1_000_000;
 
 #[repr(C)]
 pub struct OrbitDisplay {
@@ -52,6 +53,7 @@ pub unsafe extern "C" fn orbit_display_select(
     available: u32,
     kind: c_int,
     now_us: i64,
+    hold_seconds: c_int,
 ) {
     let Some(state) = (unsafe { state.as_mut() }) else {
         return;
@@ -65,7 +67,13 @@ pub unsafe extern "C" fn orbit_display_select(
         OrbitDisplay {
             selected: kind,
             mode: MODE_MANUAL,
-            deadline_us: now_us.saturating_add(MANUAL_US),
+            deadline_us: now_us.saturating_add(
+                i64::from(if (5..=120).contains(&hold_seconds) {
+                    hold_seconds
+                } else {
+                    DEFAULT_HOLD_SECONDS
+                }) * SECOND_US,
+            ),
         }
     };
 }
@@ -128,17 +136,43 @@ mod tests {
     const MEDIA: c_int = 2;
     const TIMER: c_int = 3;
     const CLOCK_MEDIA: u32 = (1 << CLOCK) | (1 << MEDIA);
+    const MANUAL_US: i64 = DEFAULT_HOLD_SECONDS as i64 * SECOND_US;
+
+    unsafe fn select(state: *mut OrbitDisplay, available: u32, kind: c_int, now_us: i64) {
+        unsafe { orbit_display_select(state, available, kind, now_us, DEFAULT_HOLD_SECONDS) };
+    }
+
+    #[test]
+    fn custom_manual_duration() {
+        let mut state = OrbitDisplay::AUTO_STATE;
+        unsafe {
+            orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, 7, 5);
+            assert_eq!(state.deadline_us, 5 * SECOND_US + 7);
+            assert_eq!(
+                orbit_display_effective(&state, CLOCK_MEDIA, 5 * SECOND_US + 6),
+                MEDIA
+            );
+            assert_eq!(
+                orbit_display_effective(&state, CLOCK_MEDIA, 5 * SECOND_US + 7),
+                AUTO
+            );
+            orbit_display_select(&mut state, CLOCK_MEDIA, CLOCK, 9, 120);
+            assert_eq!(state.deadline_us, 120 * SECOND_US + 9);
+            orbit_display_select(&mut state, CLOCK_MEDIA, CLOCK, 9, c_int::MAX);
+            assert_eq!(state.deadline_us, MANUAL_US + 9);
+        }
+    }
 
     #[test]
     fn select_jumps_directly_and_auto_resets_without_a_mask() {
         let mut state = OrbitDisplay::AUTO_STATE;
         unsafe {
             for kind in CLOCK..=PERFORMANCE {
-                orbit_display_select(&mut state, 1 << kind, kind, 0);
+                select(&mut state, 1 << kind, kind, 0);
                 assert_eq!(orbit_display_effective(&state, 1 << kind, 0), kind);
                 assert_eq!(state.mode, MODE_MANUAL);
             }
-            orbit_display_select(&mut state, 0, AUTO, 1);
+            select(&mut state, 0, AUTO, 1);
             assert_eq!(state.mode, MODE_AUTO);
             assert_eq!(state.selected, AUTO);
             assert_eq!(state.deadline_us, 0);
@@ -149,19 +183,19 @@ mod tests {
     fn unavailable_or_invalid_selection_leaves_state_unchanged() {
         let mut state = OrbitDisplay::AUTO_STATE;
         unsafe {
-            orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, 0);
+            select(&mut state, CLOCK_MEDIA, MEDIA, 0);
             for (mask, kind) in [
                 (CLOCK_MEDIA, TIMER),
                 (u32::MAX, c_int::MIN),
                 (u32::MAX, c_int::MAX),
             ] {
-                orbit_display_select(&mut state, mask, kind, 1);
+                select(&mut state, mask, kind, 1);
                 assert_eq!(state.mode, MODE_MANUAL);
                 assert_eq!(state.selected, MEDIA);
                 assert_eq!(state.deadline_us, MANUAL_US);
             }
             orbit_display_pin(&mut state, CLOCK_MEDIA, CLOCK, 2);
-            orbit_display_select(&mut state, 1 << CLOCK, MEDIA, 3);
+            select(&mut state, 1 << CLOCK, MEDIA, 3);
             assert_eq!(state.mode, MODE_PINNED);
             assert_eq!(state.selected, MEDIA);
             assert_eq!(state.deadline_us, 0);
@@ -172,19 +206,19 @@ mod tests {
     fn manual_renews_and_expires_at_the_deadline() {
         let mut state = OrbitDisplay::AUTO_STATE;
         unsafe {
-            orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, 0);
+            select(&mut state, CLOCK_MEDIA, MEDIA, 0);
             assert_eq!(
                 orbit_display_effective(&state, CLOCK_MEDIA, MANUAL_US - 1),
                 MEDIA
             );
-            orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, MANUAL_US - 1);
+            select(&mut state, CLOCK_MEDIA, MEDIA, MANUAL_US - 1);
             let deadline = 2 * MANUAL_US - 1;
             assert_eq!(
                 orbit_display_effective(&state, CLOCK_MEDIA, deadline - 1),
                 MEDIA
             );
             assert_eq!(orbit_display_effective(&state, CLOCK_MEDIA, deadline), AUTO);
-            orbit_display_select(&mut state, CLOCK_MEDIA, CLOCK, deadline);
+            select(&mut state, CLOCK_MEDIA, CLOCK, deadline);
             assert_eq!(
                 orbit_display_effective(&state, CLOCK_MEDIA, deadline),
                 CLOCK
@@ -199,7 +233,7 @@ mod tests {
     fn absent_manual_choice_is_restored_and_can_be_pinned() {
         let mut state = OrbitDisplay::AUTO_STATE;
         unsafe {
-            orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, 0);
+            select(&mut state, CLOCK_MEDIA, MEDIA, 0);
             assert_eq!(orbit_display_effective(&state, 1 << CLOCK, 1), AUTO);
             assert_eq!(orbit_display_effective(&state, CLOCK_MEDIA, 2), MEDIA);
             orbit_display_pin(&mut state, 1 << CLOCK, CLOCK, 3);
@@ -224,7 +258,7 @@ mod tests {
             assert_eq!(state.mode, MODE_AUTO);
             orbit_display_pin(&mut state, CLOCK_MEDIA, MEDIA, 0);
             assert_eq!(state.mode, MODE_PINNED);
-            orbit_display_select(&mut state, 1 << CLOCK, CLOCK, MANUAL_US);
+            select(&mut state, 1 << CLOCK, CLOCK, MANUAL_US);
             assert_eq!(state.mode, MODE_MANUAL);
             assert_eq!(
                 orbit_display_effective(&state, 1 << CLOCK, MANUAL_US),
@@ -243,13 +277,13 @@ mod tests {
     fn extreme_times_and_invalid_state_are_safe() {
         let mut state = OrbitDisplay::AUTO_STATE;
         unsafe {
-            orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, i64::MIN);
+            select(&mut state, CLOCK_MEDIA, MEDIA, i64::MIN);
             assert_eq!(
                 orbit_display_effective(&state, CLOCK_MEDIA, i64::MIN),
                 MEDIA
             );
             assert_eq!(state.deadline_us, i64::MIN + MANUAL_US);
-            orbit_display_select(&mut state, CLOCK_MEDIA, CLOCK, i64::MAX - 1);
+            select(&mut state, CLOCK_MEDIA, CLOCK, i64::MAX - 1);
             assert_eq!(state.deadline_us, i64::MAX);
             assert_eq!(
                 orbit_display_effective(&state, CLOCK_MEDIA, i64::MAX - 1),

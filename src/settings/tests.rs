@@ -6,14 +6,14 @@ use std::ptr;
 fn bridge_exposes_the_catalog_and_rejects_invalid_requests() {
     let mut window = Window::new(Err(Error::Invalid("Invalid TOML near line 2".into())));
     let ctx = (&raw mut window).cast();
-    assert_eq!(orbit_settings_count(ctx), 141);
+    assert_eq!(orbit_settings_count(ctx), 142);
     assert_eq!(orbit_settings_writable(ctx), 0);
     assert_eq!(orbit_settings_dirty(ctx), 0);
     for lang in 0..=1 {
         // SAFETY: no action invalidates the borrowed strings during this loop.
         let error = unsafe { CStr::from_ptr(orbit_settings_error(ctx, lang)) };
         assert!(error.to_str().unwrap().contains('2'));
-        for i in 0..141 {
+        for i in 0..142 {
             let mut row = std::mem::MaybeUninit::uninit();
             assert_eq!(orbit_settings_row(ctx, i, lang, row.as_mut_ptr()), 1);
             // SAFETY: the successful call initialized all fields.
@@ -253,7 +253,7 @@ fn availability_covers_the_catalog_without_locking_independent_controls() {
         .iter()
         .map(|c| c.key().to_owned())
         .collect();
-    assert_eq!(keys.len(), 141);
+    assert_eq!(keys.len(), 142);
     for (key, value) in [
         ("monitor_mode", c"fixed"),
         ("reserve_space", c"true"),

@@ -389,11 +389,11 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
             );
         }
     }
-    assert_eq!(keys.len(), 141);
+    assert_eq!(keys.len(), 142);
     assert_eq!(
         groups,
         BTreeMap::from([
-            (General, 7),
+            (General, 8),
             (Appearance, 13),
             (Motion, 13),
             (Media, 21),
@@ -417,7 +417,7 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         .filter(|(_, s)| settings::is_live(s.name()))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(live.len(), 135);
+    assert_eq!(live.len(), 136);
     for key in [
         "expanded_clock",
         "offset_y",
@@ -427,6 +427,7 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         "app_dnd",
         "favorite_apps",
         "banner_seconds",
+        "compact_hold_seconds",
     ] {
         assert!(live.contains(&key), "{key}");
     }

@@ -987,6 +987,36 @@ static void test_smart_display(void)
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_AUTO);
     clear_preview(&p);
 }
+
+static void test_compact_duration(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    p.scene.demo_media = TRUE;
+    p.compact_hold_seconds = ORBIT_DISPLAY_DEFAULT_HOLD_SECONDS;
+    select_card(&p, ORBIT_DISPLAY_CLOCK);
+    const gint64 deadline = p.display.deadline_us;
+    const guint timeout = p.display_deadline_id;
+    g_assert_cmpuint(timeout, !=, 0);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_MANUAL);
+
+    char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-hold-seconds=5", NULL};
+    PolicyReload fixture = {.args = args};
+    p.reload = reload_policy;
+    p.reload_data = &fixture;
+    gboolean expanded;
+    OrbitApplyResult applied;
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
+    g_assert_cmpint(p.display.deadline_us, ==, deadline);
+    g_assert_cmpuint(p.display_deadline_id, ==, timeout);
+    const gint64 before = g_get_monotonic_time();
+    select_card(&p, ORBIT_DISPLAY_MEDIA);
+    g_assert_cmpint(p.display.deadline_us, >=, before + 5 * G_USEC_PER_SEC);
+    g_assert_cmpint(p.display.deadline_us, <=, g_get_monotonic_time() + 5 * G_USEC_PER_SEC);
+    g_clear_handle_id(&p.display_deadline_id, g_source_remove);
+    clear_preview(&p);
+}
 #endif
 
 static void test_dynamic_hover(void)
@@ -4567,6 +4597,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/hot/output-settings", test_reload_output_settings);
 #ifdef ORBIT_RUST_ENTRY
     g_test_add_func("/interaction/smart-display", test_smart_display);
+    g_test_add_func("/interaction/compact-duration", test_compact_duration);
 #endif
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
     g_test_add_func("/interaction/closing", test_closing);

@@ -18,6 +18,8 @@ enum {
     ORBIT_DISPLAY_MODE_PINNED = 2
 };
 
+enum { ORBIT_DISPLAY_DEFAULT_HOLD_SECONDS = 15 };
+
 typedef struct {
     int selected;
     int mode;
@@ -27,9 +29,10 @@ typedef struct {
 #ifdef ORBIT_RUST_ENTRY
 /* Zero-initialize state. Times are monotonic; available uses (1u << kind).
  * AUTO is always available and delegates the display choice to the caller. */
-/* AUTO resets; an available explicit choice starts Manual for 15 seconds.
- * Invalid or unavailable choices leave state unchanged. */
-void orbit_display_select(OrbitDisplay *state, guint32 available, int kind, gint64 now_us);
+/* AUTO resets; an available explicit choice starts Manual for hold_seconds
+ * (5–120, otherwise 15). Unavailable choices leave state unchanged. */
+void orbit_display_select(OrbitDisplay *state, guint32 available, int kind, gint64 now_us,
+                          int hold_seconds);
 void orbit_display_pin(OrbitDisplay *state, guint32 available, int automatic, gint64 now_us);
 void orbit_display_reset(OrbitDisplay *state);
 int orbit_display_effective(const OrbitDisplay *state, guint32 available, gint64 now_us);
