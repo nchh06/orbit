@@ -988,19 +988,32 @@ static void test_smart_display(void)
     clear_preview(&p);
 }
 
-static void test_compact_duration(void)
+static void test_compact_preferences(void)
 {
+    g_autoptr(GError) error = NULL;
+    g_autofree char *root = g_dir_make_tmp("orbit-pin-pref-XXXXXX", &error);
+    g_assert_no_error(error);
+    g_autofree char *dir = g_build_filename(root, "orbit", NULL);
+    g_autofree char *display = island_session_key("/tmp/compact-session-a", "wayland-0", &error);
+    g_assert_no_error(error);
+    g_autofree char *other = island_session_key("/tmp/compact-session-b", "wayland-0", &error);
+    g_assert_no_error(error);
+    g_assert_cmpstr(display, !=, other);
     Preview p;
     init_preview(&p, MOTION_OFF);
     p.scene.demo_media = TRUE;
+    p.pin_state_home = root;
+    p.pin_session = display;
     p.compact_hold_seconds = ORBIT_DISPLAY_DEFAULT_HOLD_SECONDS;
     select_card(&p, ORBIT_DISPLAY_CLOCK);
     const gint64 deadline = p.display.deadline_us;
     const guint timeout = p.display_deadline_id;
     g_assert_cmpuint(timeout, !=, 0);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_MANUAL);
+    g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 
-    char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-hold-seconds=5", NULL};
+    char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-hold-seconds=5",
+                    "--compact-remember-pin", NULL};
     PolicyReload fixture = {.args = args};
     p.reload = reload_policy;
     p.reload_data = &fixture;
@@ -1010,12 +1023,55 @@ static void test_compact_duration(void)
     g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_cmpint(p.display.deadline_us, ==, deadline);
     g_assert_cmpuint(p.display_deadline_id, ==, timeout);
+    g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
     const gint64 before = g_get_monotonic_time();
     select_card(&p, ORBIT_DISPLAY_MEDIA);
     g_assert_cmpint(p.display.deadline_us, >=, before + 5 * G_USEC_PER_SEC);
     g_assert_cmpint(p.display.deadline_us, <=, g_get_monotonic_time() + 5 * G_USEC_PER_SEC);
-    g_clear_handle_id(&p.display_deadline_id, g_source_remove);
+    select_card(&p, DISPLAY_PIN);
+    g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_MEDIA);
+    g_assert_cmpint(orbit_pin_load(root, other), ==, ORBIT_DISPLAY_AUTO);
+    select_card(&p, ORBIT_DISPLAY_AUTO);
+    g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_AUTO);
+    select_card(&p, ORBIT_DISPLAY_MEDIA);
+    select_card(&p, DISPLAY_PIN);
+    g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_MEDIA);
+
+    /* With a bad state path, neither disable nor the duration change applies. */
+    g_autofree char *invalid = g_build_filename(root, "invalid", NULL);
+    g_assert_true(g_file_set_contents(invalid, "", 0, NULL));
+    p.pin_state_home = invalid;
+    args[3] = "--compact-hold-seconds=120";
+    args[4] = NULL;
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpint(applied, ==, ORBIT_APPLY_PIN_STORE);
+    g_assert_true(p.compact_remember_pin);
+    g_assert_cmpint(p.compact_hold_seconds, ==, 5);
+    g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_MEDIA);
+    p.pin_state_home = root;
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
+    g_assert_false(p.compact_remember_pin);
+    g_assert_cmpint(p.compact_hold_seconds, ==, 120);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_AUTO);
+    select_card(&p, DISPLAY_PIN);
+    g_assert_false(p.scene.pin_store_failed);
+
+    /* Apply an offline opt-out on startup without touching the pin of a
+     * different Wayland server whose socket has the same basename. */
+    g_assert_true(orbit_pin_save(root, display, ORBIT_DISPLAY_MEDIA));
+    g_assert_true(orbit_pin_save(root, other, ORBIT_DISPLAY_CLOCK));
+    load_compact_pin(&p);
+    g_assert_false(p.scene.pin_store_failed);
+    g_assert_cmpint(compact_pin_kind(&p.display), ==, ORBIT_DISPLAY_AUTO);
+    g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_AUTO);
+    g_assert_cmpint(orbit_pin_load(root, other), ==, ORBIT_DISPLAY_CLOCK);
+    g_assert_true(orbit_pin_save(root, other, ORBIT_DISPLAY_AUTO));
     clear_preview(&p);
+    g_assert_cmpint(g_unlink(invalid), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+    g_assert_cmpint(g_rmdir(root), ==, 0);
 }
 #endif
 
@@ -4597,7 +4653,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/hot/output-settings", test_reload_output_settings);
 #ifdef ORBIT_RUST_ENTRY
     g_test_add_func("/interaction/smart-display", test_smart_display);
-    g_test_add_func("/interaction/compact-duration", test_compact_duration);
+    g_test_add_func("/interaction/compact-preferences", test_compact_preferences);
 #endif
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
     g_test_add_func("/interaction/closing", test_closing);

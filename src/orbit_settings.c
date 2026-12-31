@@ -11,7 +11,7 @@
 enum { GROUP_COUNT = 9, THEME_GROUP = GROUP_COUNT, NAV_COUNT, NARROW_WIDTH = 760 };
 enum {
     NO_NOTICE, SAVED_APPLYING, SAVED_APPLIED, SAVED_OFFLINE, SAVED_RESTART, SAVED_UNCONFIRMED,
-    SAVED_OVERRIDDEN, SAVED_MISMATCH, SAVED_BUSY, SAVED_BLOCKED, SAVED_TIMER, SAVED_CAPACITY,
+    SAVED_OVERRIDDEN, SAVED_MISMATCH, SAVED_BUSY, SAVED_BLOCKED, SAVED_TIMER, SAVED_CAPACITY, SAVED_PIN_STORE,
     RETRY_RELOAD_FILE, RELOADED,
     READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR
 };
@@ -276,7 +276,7 @@ static ReviewCounts update_review(Settings *ui, gboolean changed);
 
 static gboolean apply_blocked(const Settings *ui)
 {
-    return ui->notice >= SAVED_BUSY && ui->notice <= SAVED_CAPACITY;
+    return ui->notice >= SAVED_BUSY && ui->notice <= SAVED_PIN_STORE;
 }
 
 static gboolean retry_available(const Settings *ui)
@@ -300,6 +300,9 @@ static const char *blocked_reason(const Settings *ui)
     case SAVED_CAPACITY:
         return tr(ui, "Remove items from the Shelf and try again, or raise the limit and save.",
                      "Hãy bớt mục trong Khay tệp rồi thử lại, hoặc tăng giới hạn và lưu.");
+    case SAVED_PIN_STORE:
+        return tr(ui, "Check write access to Orbit’s state folder, then try again.",
+                     "Hãy kiểm tra quyền ghi vào thư mục trạng thái của Orbit, rồi thử lại.");
     default:
         return "";
     }
@@ -912,7 +915,7 @@ static gboolean key_is(const Field *field, const char *key);
 
 static gboolean compact_field(const Field *field)
 {
-    return key_is(field, "compact-hold-seconds");
+    return key_is(field, "compact-hold-seconds") || key_is(field, "compact-remember-pin");
 }
 
 #include "settings_hybrid.h"
@@ -1406,7 +1409,8 @@ static void reload_finished(GObject *bus, GAsyncResult *result, gpointer data)
                 : applied == ORBIT_APPLY_BUSY ? SAVED_BUSY
                 : applied == ORBIT_APPLY_BLOCKED ? SAVED_BLOCKED
                 : applied == ORBIT_APPLY_TIMER ? SAVED_TIMER
-                : applied == ORBIT_APPLY_CAPACITY ? SAVED_CAPACITY : SAVED_UNCONFIRMED;
+                : applied == ORBIT_APPLY_CAPACITY ? SAVED_CAPACITY
+                : applied == ORBIT_APPLY_PIN_STORE ? SAVED_PIN_STORE : SAVED_UNCONFIRMED;
             notice(ui, outcome, FALSE);
             if (ui->window) {
                 update_state(ui);

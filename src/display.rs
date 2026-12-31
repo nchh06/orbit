@@ -106,6 +106,19 @@ pub unsafe extern "C" fn orbit_display_pin(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn orbit_display_restore_pin(state: *mut OrbitDisplay, kind: c_int) {
+    if let Some(state) = (unsafe { state.as_mut() })
+        && explicit(kind)
+    {
+        *state = OrbitDisplay {
+            selected: kind,
+            mode: MODE_PINNED,
+            deadline_us: 0,
+        };
+    }
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn orbit_display_reset(state: *mut OrbitDisplay) {
     if let Some(state) = unsafe { state.as_mut() } {
         *state = OrbitDisplay::AUTO_STATE;
@@ -143,7 +156,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_manual_duration() {
+    fn custom_manual_duration_and_pin_restore() {
         let mut state = OrbitDisplay::AUTO_STATE;
         unsafe {
             orbit_display_select(&mut state, CLOCK_MEDIA, MEDIA, 7, 5);
@@ -160,6 +173,14 @@ mod tests {
             assert_eq!(state.deadline_us, 120 * SECOND_US + 9);
             orbit_display_select(&mut state, CLOCK_MEDIA, CLOCK, 9, c_int::MAX);
             assert_eq!(state.deadline_us, MANUAL_US + 9);
+            orbit_display_restore_pin(&mut state, MEDIA);
+            assert_eq!(orbit_display_effective(&state, 1 << CLOCK, i64::MAX), AUTO);
+            assert_eq!(
+                orbit_display_effective(&state, CLOCK_MEDIA, i64::MAX),
+                MEDIA
+            );
+            orbit_display_restore_pin(&mut state, c_int::MAX);
+            assert_eq!(state.selected, MEDIA);
         }
     }
 

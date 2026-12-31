@@ -3524,6 +3524,8 @@ static void display_row(PangoLayout *layout, cairo_t *cr, const IslandScene *s, 
     char value[320] = "";
     int preview_kind;
     const char *preview = display_preview_text(value, sizeof value, s, &preview_kind);
+    if (s->pin_store_failed)
+        preview = vi ? "Không cập nhật được ghim đã lưu" : "Couldn’t update saved pin";
     display_symbol(cr, preview_kind, preview_x + 11, 213, .85, accent, 1);
     /* Let Pango ellipsize whole characters; external titles may contain
      * malformed UTF-8 and are never copied into the fixed summary buffer. */

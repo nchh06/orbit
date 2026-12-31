@@ -107,6 +107,17 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-remember-pin",
+        Bool,
+        &[],
+        ["Remember pinned card", "Ghi nhớ thẻ đã ghim"],
+        [
+            "Restore the pinned card after restarting Orbit on this Wayland display. Only the card type is saved.",
+            "Khôi phục thẻ đã ghim khi mở lại Orbit trên màn hình Wayland này. Chỉ lưu loại thẻ.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

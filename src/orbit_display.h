@@ -34,6 +34,8 @@ typedef struct {
 void orbit_display_select(OrbitDisplay *state, guint32 available, int kind, gint64 now_us,
                           int hold_seconds);
 void orbit_display_pin(OrbitDisplay *state, guint32 available, int automatic, gint64 now_us);
+/* Restore pin intent even before its source is available. */
+void orbit_display_restore_pin(OrbitDisplay *state, int kind);
 void orbit_display_reset(OrbitDisplay *state);
 int orbit_display_effective(const OrbitDisplay *state, guint32 available, gint64 now_us);
 #endif
