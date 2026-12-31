@@ -25,7 +25,7 @@ fn config_path(xdg: Option<OsString>, home: Option<OsString>) -> Option<PathBuf>
         .map(|p| p.join("orbit/config.toml"))
 }
 
-fn read_config(path: &Path) -> Result<String, String> {
+fn read_config(path: &Path) -> Result<Option<String>, String> {
     // A FIFO in place of the file must not block startup or the supervisor.
     let file = match OpenOptions::new()
         .read(true)
@@ -33,7 +33,7 @@ fn read_config(path: &Path) -> Result<String, String> {
         .open(path)
     {
         Ok(file) => file,
-        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(String::new()),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.to_string()),
     };
     let meta = file.metadata().map_err(|e| e.to_string())?;
@@ -47,7 +47,7 @@ fn read_config(path: &Path) -> Result<String, String> {
     if text.len() as u64 > LIMIT {
         return Err("configuration exceeds 64 KiB".into());
     }
-    Ok(text)
+    Ok(Some(text))
 }
 
 type Options = BTreeMap<String, OsString>;
@@ -69,15 +69,27 @@ pub(super) struct Reload {
 pub(super) enum ReloadError {
     Invalid(String),
     Restart(String),
+    SnapshotMismatch,
 }
 
 impl Reload {
     pub(super) fn check<T>(
         &self,
+        fingerprint: Option<&[u8]>,
         validate: impl FnOnce(Vec<OsString>) -> Result<T, String>,
     ) -> Result<(T, bool), ReloadError> {
-        let candidate = merge(self.args.clone(), || load(self.path.as_deref()))
-            .map_err(ReloadError::Invalid)?;
+        let path = self.path.as_deref();
+        let snapshot = fingerprint
+            .map(|expected| read_snapshot(path, expected))
+            .transpose()?;
+        let candidate = merge(self.args.clone(), || match snapshot {
+            // Parse exactly the buffer that passed the fingerprint check.
+            Some((path, text)) => {
+                parse_explicit(&text).map_err(|e| format!("{}: {e}", path.display()))
+            }
+            None => load(path),
+        })
+        .map_err(ReloadError::Invalid)?;
         // Prefer the native validation diagnostic, even if the same edit also
         // changed a restart-only setting.
         let live = validate(candidate.args).map_err(ReloadError::Invalid)?;
@@ -100,12 +112,27 @@ impl Reload {
     }
 }
 
+fn read_snapshot<'a>(
+    path: Option<&'a Path>,
+    expected: &[u8],
+) -> Result<(&'a Path, String), ReloadError> {
+    let path = path.ok_or(ReloadError::SnapshotMismatch)?;
+    let text = read_config(path)
+        .ok()
+        .flatten()
+        .ok_or(ReloadError::SnapshotMismatch)?;
+    if crate::ffi::snapshot_fingerprint(text.as_bytes()) != expected {
+        return Err(ReloadError::SnapshotMismatch);
+    }
+    Ok((path, text))
+}
+
 fn load(path: Option<&Path>) -> Result<ExplicitOptions, String> {
     let Some(path) = path else {
         return Ok(ExplicitOptions::new());
     };
     read_config(path)
-        .and_then(|text| parse_explicit(&text))
+        .and_then(|text| parse_explicit(text.as_deref().unwrap_or_default()))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 

@@ -197,31 +197,32 @@ static void test_control_command(void)
     gboolean expanded;
     init_preview(&p, MOTION_OFF);
     p.focus = ISLAND_FOCUS_GAME;
-    g_assert_nonnull(control_command(ORBIT_TOGGLE, &expanded, NULL, &p));
+    g_assert_nonnull(control_command(ORBIT_TOGGLE, &expanded, NULL, NULL, &p));
     g_assert_false(p.expanded);
     p.focus = ISLAND_FOCUS_NORMAL;
-    g_assert_null(control_command(ORBIT_EXPAND, &expanded, NULL, &p));
+    g_assert_null(control_command(ORBIT_EXPAND, &expanded, NULL, NULL, &p));
     g_assert_true(expanded);
     check_pointer(&p);
     g_assert_cmpuint(p.close_id, ==, 0);
     enter(&p);
     pointer_leave(NULL, &p);
     g_assert_cmpuint(p.close_id, !=, 0);
-    g_assert_null(control_command(ORBIT_EXPAND, &expanded, NULL, &p));
+    g_assert_null(control_command(ORBIT_EXPAND, &expanded, NULL, NULL, &p));
     g_assert_cmpuint(p.close_id, ==, 0);
     enter(&p);
     pointer_leave(NULL, &p);
     fire_timer(&p.close_id);
     g_assert_false(p.expanded);
     p.tools.view.recording = TRUE;
-    g_assert_nonnull(control_command(ORBIT_QUIT, &expanded, NULL, &p));
-    g_assert_null(control_command(ORBIT_STATUS, &expanded, NULL, &p));
+    g_assert_nonnull(control_command(ORBIT_QUIT, &expanded, NULL, NULL, &p));
+    g_assert_null(control_command(ORBIT_STATUS, &expanded, NULL, NULL, &p));
     g_assert_false(expanded);
     p.tools.view.recording = FALSE;
     clear_preview(&p);
 }
 
-static int fixture_reload(void *data, OrbitLiveOptions *options, char *error, size_t capacity)
+static int fixture_reload(void *data, const char *fingerprint, OrbitLiveOptions *options,
+                          char *error, size_t capacity)
 {
     gboolean *reject = data;
     /* Write a different candidate even on failure to prove the controller
@@ -234,6 +235,10 @@ static int fixture_reload(void *data, OrbitLiveOptions *options, char *error, si
         .volume_step = 9,
         .overridden = TRUE,
     };
+    if (fingerprint) {
+        g_strlcpy(error, "Snapshot changed.", capacity);
+        return ORBIT_RELOAD_SNAPSHOT_MISMATCH;
+    }
     if (!*reject)
         return 0;
     g_strlcpy(error, "reserve_space requires a restart.", capacity);
@@ -268,7 +273,7 @@ static void test_control_reload(void)
     island_timer_action(&p.timer, COUNTDOWN, TIMER_TOGGLE, timer_start);
     g_assert_true(p.timer.modes[0].running);
 
-    g_assert_cmpstr(control_command(ORBIT_RELOAD, &expanded, &apply, &p), ==,
+    g_assert_cmpstr(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p), ==,
                     "reserve_space requires a restart.");
     g_assert_cmpint(apply, ==, ORBIT_APPLY_RESTART);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0);
@@ -278,17 +283,20 @@ static void test_control_reload(void)
     g_assert_true(p.cover_accent);
 
     reject = FALSE;
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, "stale", &p));
+    g_assert_cmpint(apply, ==, ORBIT_APPLY_SNAPSHOT_MISMATCH);
+    g_assert_cmpuint(p.scene.background_rgb, ==, 0);
     p.notice_press.hit = NOTICE_ACTION;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     g_assert_cmpint(apply, ==, ORBIT_APPLY_BUSY);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0);
     p.notice_press.hit = 0;
     p.screen_child_id = 1;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     g_assert_cmpint(apply, ==, ORBIT_APPLY_BUSY);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0);
     p.screen_child_id = 0;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     g_assert_cmpint(apply, ==, ORBIT_APPLY_OVERRIDDEN);
     g_assert_true(expanded);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0x01112233);
@@ -375,8 +383,10 @@ typedef struct {
     gboolean reject;
 } PolicyReload;
 
-static int reload_policy(void *data, OrbitLiveOptions *options, char *error, size_t capacity)
+static int reload_policy(void *data, const char *fingerprint, OrbitLiveOptions *options,
+                         char *error, size_t capacity)
 {
+    g_assert_null(fingerprint);
     PolicyReload *fixture = data;
     const int argc = g_strv_length(fixture->args);
     g_autofree char **args = g_memdup2(fixture->args, (argc + 1) * sizeof *args);
@@ -442,11 +452,11 @@ static void test_reload_session_guards(void)
     p.reload_data = &fixture;
     gboolean expanded;
     OrbitApplyResult result;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_TIMER);
     g_assert_true(p.scene.time_tools);
     args[3] = "--countdown-minutes=10";
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_CAPACITY);
     g_assert_cmpint(p.interaction.volume_step, ==, default_interaction.volume_step);
     g_assert_cmpuint(p.panel.capacity, ==, 4);
@@ -454,7 +464,7 @@ static void test_reload_session_guards(void)
     g_assert_true(p.panel.pinned[0]);
     g_assert_cmpint(p.timer.configured_countdown, ==, 5);
     args[4] = "--shelf-capacity=2";
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_cmpuint(p.panel.capacity, ==, 2);
     g_assert_cmpint(p.interaction.volume_step, ==, 10);
@@ -503,7 +513,7 @@ static void test_reload_policy(void)
     p.reload = reload_policy;
     p.reload_data = &reload;
     p.focus = ISLAND_FOCUS_GAME;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_cmpstr(p.tools.view.favorite[0], ==, "Orbit reload favorite");
     g_assert_true(p.tools.view.enabled[3]);
@@ -524,7 +534,7 @@ static void test_reload_policy(void)
                      "--fullscreen-allow=apps,system", "--no-native-sound", "--banner-seconds=9",
                      "--favorite-apps=org.orbit.ReloadTest.desktop", NULL};
     reload.args = muted;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(p.banner_until, ==, first_deadline);
     g_assert_cmpint(island_notifications_banner_seconds(p.notifications, queued), ==, 4);
     const guint newest = policy_notify(bus, 0, FALSE);
@@ -554,7 +564,7 @@ static void test_reload_policy(void)
                         "--no-quick-wifi", "--no-quick-mic", "--no-quick-bluetooth", "--no-system-metrics", NULL};
     reload.args = suppress;
     reload.reject = TRUE;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_RESTART);
     g_assert_false(p.no_fullscreen_alerts);
     g_assert_cmpuint(p.banner_id, ==, newest);
@@ -572,7 +582,7 @@ static void test_reload_policy(void)
     p.events.items[0] = (IslandEvent){.kind = EVENT_TIMER};
     p.events.count = 1;
     reload.reject = FALSE;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(p.focus, ==, ISLAND_FOCUS_GAME);
     g_assert_cmpint(p.feedback, ==, ISLAND_AUDIO_FEEDBACK_NONE);
     g_assert_cmpuint(p.events.count, ==, 0);
@@ -595,14 +605,14 @@ static void test_reload_policy(void)
     char *reveal[] = {"orbit", "--motion=off", "--app-dnd", "--game-allow=apps",
                       "--fullscreen-allow=apps", "--banner-seconds=12", NULL};
     reload.args = reveal;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_true(p.tools.view.enabled[3]);
     g_assert_cmpint(p.tools.view.state[3], ==, 1);
     island_tools_action(&p.tools, 3);
     sync_app_suppression(&p);
     g_assert_null(island_notifications_poll(p.notifications, g_get_monotonic_time()));
     reveal[5] = "--banner-seconds=11";
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(p.tools.view.state[3], ==, 0);
     g_assert_true(alert_allowed(&p, ALERT_APPS));
     g_assert_null(island_notifications_poll(p.notifications, g_get_monotonic_time()));
@@ -658,7 +668,7 @@ static void test_reload_tools(void)
     PolicyReload reload = {.args = hidden};
     p.reload = reload_policy;
     p.reload_data = &reload;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_null(p.scene.quick);
     g_assert_null(p.tools.favorites.apps[0]);
@@ -671,7 +681,7 @@ static void test_reload_tools(void)
                        "--no-quick-wifi", "--no-quick-bluetooth", "--no-quick-mic",
                        "--favorite-apps=org.orbit.ReloadTest.desktop", NULL};
     reload.args = enabled;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_nonnull(p.scene.quick);
     g_assert_cmpstr(p.tools.view.favorite[0], ==, "Orbit reload favorite");
     g_assert_cmpuint(p.tools.view.metrics, ==, 0);
@@ -689,14 +699,14 @@ static void test_reload_tools(void)
     char *no_history[] = {"orbit", TOOLS_CAMERA_CONFIG, "--motion=off", "--no-system-metrics",
                           "--no-quick-wifi", "--no-quick-bluetooth", "--no-quick-mic", NULL};
     reload.args = no_history;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
     g_assert_null(p.tools.history.pending);
     g_assert_null(p.tools.view.history[0]);
     g_assert_false(p.tools.view.enabled[5]);
     g_assert_cmpstr(p.tools.history.items[0], ==, "Retained sample");
     reload.args = enabled;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpstr(p.tools.view.history[0], ==, "Retained sample");
     g_assert_null(p.tools.history.pending);
 
@@ -706,12 +716,12 @@ static void test_reload_tools(void)
                            "--no-quick-mic", "--no-metric-cpu", "--no-metric-cpu-temp",
                            "--no-metric-gpu", "--no-metric-gpu-temp", "--no-metric-vram", NULL};
         reload.args = metrics;
-        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
         g_assert_true(island_controls_matches(p.tools.controls, 0, METRIC_BIT(METRIC_RAM)));
         g_assert_false(island_controls_command_pending(p.tools.controls));
         const guint source = p.tools.refresh;
         g_assert_cmpuint(source, !=, 0);
-        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
         g_assert_cmpuint(p.tools.refresh, ==, source);
 #ifdef ORBIT_RUST_ENTRY
         show_page(&p, PAGE_HOME);
@@ -720,14 +730,14 @@ static void test_reload_tools(void)
         char *cpu_only[] = {"orbit", TOOLS_CAMERA_CONFIG, "--motion=off", "--no-metric-ram", "--no-metric-cpu-temp",
                             "--no-metric-gpu", "--no-metric-gpu-temp", "--no-metric-vram", NULL};
         reload.args = cpu_only;
-        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
         retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
         g_assert_true(island_controls_matches(p.display_metrics, 0, METRIC_BIT(METRIC_CPU)));
         g_assert_cmpint(p.scene.display_ram, ==, -1);
 #endif
     }
     reload.args = hidden;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
     g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
     g_assert_null(p.scene.quick);
@@ -756,7 +766,7 @@ static void test_reload_tools(void)
                              "--no-shelf-thumbnails", NULL};
 #undef TOOLS_CAMERA_CONFIG
     reload.args = no_thumbnails;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_true(g_cancellable_is_cancelled(old_job));
     for (int i = 0; i < 2; i++) {
         const gint64 deadline = g_get_monotonic_time() + 3 * G_USEC_PER_SEC;
@@ -771,10 +781,10 @@ static void test_reload_tools(void)
         g_assert_true(p.panel.pinned[0]);
         g_assert_true(g_file_equal(p.panel.files[0], file));
         reload.args = hidden;
-        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+        g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     }
     reload.args = no_thumbnails;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_null(p.panel.thumbnails[0]);
     g_assert_null(p.shelf_job);
     clear_preview(&p);
@@ -1809,7 +1819,7 @@ static void test_reload_media_calendar(void)
     IslandAgenda *selected = p.selected_agenda;
     g_assert_nonnull(selected);
 
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_true(p.agenda == agenda);
     g_assert_true(p.selected_agenda == selected);
@@ -1820,7 +1830,7 @@ static void test_reload_media_calendar(void)
         g_usleep(1000);
     }
     g_assert_cmpstr(p.panel.events[0], ==, "12:00 · Hot");
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_true(p.selected_agenda == selected);
     g_assert_cmpstr(p.panel.events[0], ==, "12:00 · Hot");
 
@@ -1845,7 +1855,7 @@ static void test_reload_media_calendar(void)
     p.notice_kind = EVENT_VOLUME;
 
     reload.args = disable;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_true(expanded);
     g_assert_true(p.scene.no_calendar);
     g_assert_false(p.panel.lunar_dates);
@@ -1874,7 +1884,7 @@ static void test_reload_media_calendar(void)
     g_assert_false(p.resume_sources);
 
     reload.args = restore;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     while (g_main_context_iteration(NULL, FALSE))
         ;
     g_assert_false(p.scene.no_calendar);
@@ -2643,14 +2653,14 @@ static void test_reload_sensors(void)
     const guint pending_layout = p.layout_delay;
     gboolean expanded;
     OrbitApplyResult apply;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     g_assert_cmpint(apply, ==, ORBIT_APPLY_RESTART);
     g_assert_cmpuint(p.events.count, ==, G_N_ELEMENTS(muted) + 2);
     g_assert_cmpuint(p.layout_delay, ==, pending_layout);
     g_assert_null(p.game_apps);
 
     fixture.reject = FALSE;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     g_assert_cmpint(apply, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_true(p.no_brightness && p.no_brightness_control && p.no_caps &&
                   p.no_extra_locks && p.no_keyboard_light && p.no_layout &&
@@ -2671,7 +2681,7 @@ static void test_reload_sensors(void)
      * snapshot, and privacy's first reading is never a use/stop alert. */
     char *enabled[] = {"orbit", "--game-apps=Custom,Simulator", "--hide-exceptions=Meeting", NULL};
     fixture.args = enabled;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     privacy_changed(ISLAND_PRIVACY_CAMERA | ISLAND_PRIVACY_MIC | ISLAND_PRIVACY_SCREEN, &p);
     g_assert_cmpuint(p.events.count, ==, 1);
     const char *monitors = "[{\"id\":0,\"name\":\"A\",\"activeWorkspace\":{\"id\":1}}]";
@@ -2682,7 +2692,7 @@ static void test_reload_sensors(void)
     visibility_changed(monitors, clients, &p);
     g_assert_cmpint(GPOINTER_TO_INT(g_hash_table_lookup(p.focus_outputs, "A")), ==, ISLAND_FOCUS_GAME);
     fixture.args = args;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, NULL, &p));
     sync_visibility_watch(&p, TRUE);
     g_assert_null(p.focus_outputs);
 
@@ -4214,7 +4224,7 @@ static void test_reload_camera(void)
     p.reload_data = &reload;
     gboolean expanded;
     OrbitApplyResult result;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_true(p.scene.quick == q);
     g_assert_true(q->enabled[4] && q->camera_mirror && q->camera_large && q->video_mic);
@@ -4234,32 +4244,32 @@ static void test_reload_camera(void)
     island_tools_action(&p.tools, QUICK_QUALITY);
     island_tools_action(&p.tools, QUICK_DELAY);
     reload.args = disabled;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_BUSY);
     g_assert_true(q->camera_on && q->enabled[4]);
     island_tools_action(&p.tools, 4);
     g_assert_false(q->camera_on);
     q->finalizing = TRUE;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(result, ==, ORBIT_APPLY_BUSY);
     q->finalizing = FALSE;
 
     reload.args = unrelated;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(p.scene.page, ==, PAGE_QUICK);
     g_assert_false(q->camera_mirror || q->camera_large);
     g_assert_cmpint(q->video_height, ==, 480);
     g_assert_cmpint(q->camera_delay, ==, 5);
     reload.args = delay;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_false(q->camera_mirror || q->camera_large);
     g_assert_cmpint(q->video_height, ==, 480);
     g_assert_cmpint(q->camera_delay, ==, 10);
     reload.args = invalid;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_cmpint(q->camera_delay, ==, 10);
     reload.args = photo;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_true(q->enabled[4] && q->camera_capture);
     g_assert_false(q->video_enabled || q->video_mode || q->video_mic);
     g_assert_false(p.tools.camera_settings.video_mic);
@@ -4295,7 +4305,7 @@ static void test_reload_camera(void)
     }
 
     reload.args = disabled;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &result, NULL, &p));
     g_assert_false(q->enabled[4]);
     g_assert_null(p.scene.quick);
     g_assert_cmpint(p.scene.page, ==, PAGE_HOME);

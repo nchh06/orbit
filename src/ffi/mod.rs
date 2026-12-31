@@ -1,5 +1,5 @@
 use crate::config::{Reload, ReloadError};
-use std::ffi::{OsString, c_char, c_int, c_void};
+use std::ffi::{CStr, OsString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
 use std::ptr;
@@ -20,10 +20,19 @@ pub(crate) struct OrbitLiveOptions {
     native: *mut c_void,
 }
 
-type OrbitReload =
-    unsafe extern "C" fn(*mut c_void, *mut OrbitLiveOptions, *mut c_char, usize) -> c_int;
+type OrbitReload = unsafe extern "C" fn(
+    *mut c_void,
+    *const c_char,
+    *mut OrbitLiveOptions,
+    *mut c_char,
+    usize,
+) -> c_int;
+
+// Lowercase SHA-256 hex plus NUL, matching ORBIT_FINGERPRINT_SIZE.
+pub(crate) type SnapshotFingerprint = [u8; 65];
 
 unsafe extern "C" {
+    fn orbit_snapshot_fingerprint(bytes: *const u8, len: usize, out: *mut u8);
     fn orbit_run_with_reload(
         argc: c_int,
         argv: *mut *mut c_char,
@@ -37,6 +46,13 @@ unsafe extern "C" {
         error: *mut c_char,
         cap: usize,
     ) -> c_int;
+}
+
+pub(crate) fn snapshot_fingerprint(bytes: &[u8]) -> SnapshotFingerprint {
+    let mut out = [0; 65];
+    // SAFETY: the GLib wrapper reads len bytes and writes 65 bytes.
+    unsafe { orbit_snapshot_fingerprint(bytes.as_ptr(), bytes.len(), out.as_mut_ptr()) };
+    out
 }
 
 // Keep the allocation owners separate: GLib compacts argv in place as it
@@ -113,14 +129,16 @@ unsafe fn write_error(error: *mut c_char, cap: usize, message: &str) {
     }
 }
 
-unsafe extern "C" fn reload_callback(
+pub(super) unsafe extern "C" fn reload_callback(
     ctx: *mut c_void,
+    fingerprint: *const c_char,
     options: *mut OrbitLiveOptions,
     error: *mut c_char,
     cap: usize,
 ) -> c_int {
     // Match OrbitReload's status in orbit_control.h.
     const RESTART: c_int = 2;
+    const SNAPSHOT_MISMATCH: c_int = 3;
     let report = |message: &str, status| {
         // SAFETY: this buffer is borrowed from C for this callback only.
         unsafe { write_error(error, cap, message) };
@@ -134,7 +152,12 @@ unsafe extern "C" fn reload_callback(
     // SAFETY: C initializes the scratch pointer and owns its storage until
     // this callback returns. The caller ignores the snapshot on failure.
     let native = unsafe { (*options).native };
-    match std::panic::catch_unwind(|| reload.check(|args| validate_reload(args, native))) {
+    // SAFETY: the caller lends the NUL-terminated digest for this call only.
+    let fingerprint = (!fingerprint.is_null())
+        .then(|| unsafe { CStr::from_ptr(fingerprint) }.to_bytes_with_nul());
+    match std::panic::catch_unwind(|| {
+        reload.check(fingerprint, |args| validate_reload(args, native))
+    }) {
         Ok(Ok((mut live, overridden))) => {
             live.overridden = c_int::from(overridden);
             // SAFETY: C provides writable storage for the result and error.
@@ -146,6 +169,10 @@ unsafe extern "C" fn reload_callback(
         }
         Ok(Err(ReloadError::Invalid(message))) => report(&message, 1),
         Ok(Err(ReloadError::Restart(message))) => report(&message, RESTART),
+        Ok(Err(ReloadError::SnapshotMismatch)) => report(
+            "The configuration file no longer matches the saved snapshot.",
+            SNAPSHOT_MISMATCH,
+        ),
         Err(_) => report("Could not reload Orbit configuration", 1),
     }
 }

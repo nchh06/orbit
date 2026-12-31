@@ -1392,6 +1392,7 @@ static void reload_finished(GObject *bus, GAsyncResult *result, gpointer data)
                 : applied == ORBIT_APPLY_RESTART ? SAVED_RESTART
                 : applied == ORBIT_APPLY_OVERRIDDEN ? SAVED_OVERRIDDEN
                 : applied == ORBIT_APPLY_MISMATCH ? SAVED_MISMATCH
+                : applied == ORBIT_APPLY_SNAPSHOT_MISMATCH ? RETRY_RELOAD_FILE
                 : applied == ORBIT_APPLY_BUSY ? SAVED_BUSY
                 : applied == ORBIT_APPLY_BLOCKED ? SAVED_BLOCKED
                 : applied == ORBIT_APPLY_TIMER ? SAVED_TIMER
@@ -1410,6 +1411,11 @@ static void reload_finished(GObject *bus, GAsyncResult *result, gpointer data)
 
 static void apply_saved(Settings *ui)
 {
+    char fingerprint[ORBIT_FINGERPRINT_SIZE];
+    if (!orbit_settings_saved_fingerprint(ui->ctx, fingerprint)) {
+        notice(ui, SAVED_UNCONFIRMED, FALSE);
+        return;
+    }
     GtkApplication *app = gtk_window_get_application(ui->window);
     GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(ui->window));
     const char *name = GDK_IS_WAYLAND_DISPLAY(display) ? gdk_display_get_name(display) : NULL;
@@ -1420,7 +1426,7 @@ static void apply_saved(Settings *ui)
      * state alive for the bounded reply, without keeping the window alive. */
     g_application_hold(G_APPLICATION(app));
     if (!orbit_control_reload_async(g_application_get_dbus_connection(G_APPLICATION(app)),
-                                    name, reload_finished, request)) {
+                                    name, fingerprint, reload_finished, request)) {
         ui->apply = NULL;
         g_application_release(G_APPLICATION(app));
         g_free(request);

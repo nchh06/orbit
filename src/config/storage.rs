@@ -129,6 +129,14 @@ impl Draft {
             )
     }
 
+    pub(crate) fn saved_fingerprint(&self) -> Option<crate::ffi::SnapshotFingerprint> {
+        if self.is_dirty() {
+            return None;
+        }
+        let saved = self.saved.as_ref()?;
+        Some(crate::ffi::snapshot_fingerprint(saved.raw().as_bytes()))
+    }
+
     pub fn get(&self, key: &str) -> Option<&Value> {
         self.edits
             .get(key)

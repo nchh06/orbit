@@ -21,6 +21,9 @@ int orbit_settings_dirty(void *ctx);
 int orbit_settings_review_valid(void *ctx);
 /* On-demand disk check before retrying a saved configuration, never on redraw. */
 int orbit_settings_can_retry(void *ctx);
+/* Write the saved draft's fingerprint without reopening the file; out must
+ * have ORBIT_FINGERPRINT_SIZE bytes. Return 0 if no clean snapshot exists. */
+int orbit_settings_saved_fingerprint(void *ctx, char *out);
 /* Describes this draft, not the state or CLI overrides of a running overlay. */
 int orbit_settings_writable(void *ctx);
 /* Empty string = no error. Copy before next action. */

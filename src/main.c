@@ -4771,7 +4771,7 @@ static void apply_live_options(Preview *p, const OrbitLiveOptions *options)
 }
 
 static const char *control_command(OrbitCommand command, gboolean *expanded,
-                                   OrbitApplyResult *apply, gpointer data)
+                                   OrbitApplyResult *apply, const char *fingerprint, gpointer data)
 {
     Preview *p = data;
     *expanded = p->expanded;
@@ -4793,11 +4793,13 @@ static const char *control_command(OrbitCommand command, gboolean *expanded,
         g_auto(LiveSettings) native = {0};
         OrbitLiveOptions options = { .native = &native };
         p->reload_error[0] = '\0';
-        const int status = p->reload(p->reload_data, &options, p->reload_error,
+        const int status = p->reload(p->reload_data, fingerprint, &options, p->reload_error,
                                      sizeof p->reload_error);
         if (status) {
             if (apply && status == ORBIT_RELOAD_RESTART)
                 *apply = ORBIT_APPLY_RESTART;
+            else if (apply && status == ORBIT_RELOAD_SNAPSHOT_MISMATCH)
+                *apply = ORBIT_APPLY_SNAPSHOT_MISMATCH;
             p->reload_error[sizeof p->reload_error - 1] = '\0';
             return *p->reload_error ? p->reload_error : "Could not reload the configuration.";
         }

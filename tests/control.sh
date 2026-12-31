@@ -122,9 +122,13 @@ expect_server_pid() {
 }
 
 expect_apply() {
-    local expected=$1 file=${2:-$server_config} reply
+    local expected=$1 file=${2:-$server_config} hash=${3:-} reply
+    if [[ -z $hash ]]; then
+        hash=$(sha256sum <"$server_config")
+        hash=${hash%% *}
+    fi
     reply=$(gdbus call --session --timeout 2 --dest "$control_name" \
-        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadWithStatus" "$file") ||
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadSnapshot" "$file" "$hash") ||
         fail 'Settings reload did not return a status'
     [[ $reply == "('$expected',)" ]] || fail "expected Settings status $expected, got $reply"
 }
@@ -196,10 +200,14 @@ if [[ ${1:-} == rust ]]; then
     replace_server_config 'motion = ['
     guard=(gdbus call --session --timeout 2 --dest "$control_name"
         --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadIfCurrent")
+    legacy_apply=(gdbus call --session --timeout 2 --dest "$control_name"
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadWithStatus")
     if reply=$("${guard[@]}" "$client_config_home/orbit/config.toml" 2>&1); then
         fail 'accepted a different Settings file'
     fi
     [[ $reply == *'different configuration file'* ]] || fail "unexpected guard error: $reply"
+    reply=$("${legacy_apply[@]}" "$client_config_home/orbit/config.toml")
+    [[ $reply == "('mismatch',)" ]] || fail "unexpected legacy path status: $reply"
     expect_apply mismatch "$client_config_home/orbit/config.toml"
     expect_apply unconfirmed
     expect_exit 1 reload
@@ -208,6 +216,13 @@ if [[ ${1:-} == rust ]]; then
 
     # Both enabling and explicitly disabling the bar border must be reloadable.
     replace_server_config 'notch_border = true' 'background_color = "#334466"'
+    saved_hash=$(sha256sum <"$server_config")
+    saved_hash=${saved_hash%% *}
+    expect_apply applied "$server_config" "$saved_hash"
+    replace_server_config 'notch_border = true' 'background_color = "#334466"' '# New comment'
+    expect_apply snapshot-mismatch "$server_config" "$saved_hash"
+    reply=$("${legacy_apply[@]}" "$server_config")
+    [[ $reply == "('applied',)" ]] || fail "unexpected legacy reload status: $reply"
     reply=$("${guard[@]}" "$server_config") || fail 'matching Settings file rejected'
     [[ $reply == '(true,)' ]] || fail "unexpected reload reply: $reply"
     # An unrelated launch flag is not an override, even if the bar is closed.
@@ -281,7 +296,8 @@ if [[ ${1:-} == rust ]]; then
     done
     # Removing the file reverts to defaults, still subject to launch options.
     rm -- "$server_config"
-    expect_apply applied
+    empty_hash=$(printf '' | sha256sum)
+    expect_apply snapshot-mismatch "$server_config" "${empty_hash%% *}"
     expect_reload
     expect_server_pid
 else

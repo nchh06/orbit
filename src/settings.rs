@@ -321,6 +321,24 @@ extern "C" fn orbit_settings_can_retry(ctx: *mut c_void) -> c_int {
 }
 
 #[unsafe(no_mangle)]
+extern "C" fn orbit_settings_saved_fingerprint(ctx: *mut c_void, out: *mut c_char) -> c_int {
+    callback(ctx, 0, |w| {
+        let Some(fingerprint) = w.draft.as_ref().and_then(Draft::saved_fingerprint) else {
+            return 0;
+        };
+        if out.is_null() {
+            return 0;
+        }
+        // SAFETY: C supplies a writable ORBIT_FINGERPRINT_SIZE byte buffer.
+        unsafe {
+            out.cast::<crate::ffi::SnapshotFingerprint>()
+                .write(fingerprint)
+        };
+        1
+    })
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn orbit_settings_writable(ctx: *mut c_void) -> c_int {
     callback(ctx, 0, |w| w.draft.is_some().into())
 }
