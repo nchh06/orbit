@@ -34,7 +34,7 @@ typedef struct {
     guint visible_count, list_calls, invoke_calls, invoked_id;
     char *invoked_key;
     const char *desktop;
-    gboolean replacement, no_default, unsupported;
+    gboolean replacement, body_replacement, no_default, unsupported;
 } MockNotifications;
 
 static guint message_id(guint index)
@@ -72,7 +72,9 @@ static void method_call(GDBusConnection *connection, const char *sender,
                                   g_variant_new_string(i == 4 ? "Filtered App" : "Mock App"));
             g_variant_builder_add(&entry, "{sv}", "summary",
                                   g_variant_new_string(summary));
-            g_variant_builder_add(&entry, "{sv}", "body", g_variant_new_string("Mock body"));
+            g_variant_builder_add(&entry, "{sv}", "body",
+                                  g_variant_new_string(i == 1 && mock->body_replacement ?
+                                                       "Replacement body" : "Mock body"));
             g_variant_builder_add(&entry, "{sv}", "icon",
                                   g_variant_new_string(mock->desktop ? "org.orbit.Test" : "mock-icon"));
             if (mock->desktop)
@@ -1266,7 +1268,8 @@ static void test_mirror_suppress_banners(MockNotifications *mock)
     expect_silence(n, mock);
     g_assert_cmpuint(island_notifications_count(n), ==, 5);
     const guint invokes = mock->invoke_calls;
-    g_assert_true(island_notifications_open(n, message_id(2)));
+    g_assert_false(island_notifications_open(n, message_id(2))); /* Still verifying the daemon's snapshot. */
+    g_assert_true(island_notifications_pending(n, message_id(2)));
     expect_silence(n, mock);
     g_assert_cmpuint(mock->invoke_calls, ==, invokes + 1);
     g_assert_cmpuint(mock->invoked_id, ==, message_id(2));
@@ -1374,6 +1377,52 @@ static void test_mirror_hot_inbox(MockNotifications *mock)
     expect_message(n, 5);
     g_assert_cmpuint(island_notifications_count(n), ==, 2);
     island_notifications_free(n);
+}
+
+static void test_mirror_hidden_replacement(MockNotifications *mock)
+{
+    g_test_message("Mirror: a redacted same-ID body replacement must not receive an old click");
+    mock->visible_count = 1;
+    mock->desktop = "org.orbit.Test";
+    IslandNotifications *n = island_notifications_new(NULL, NULL, TRUE);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n);
+    expect_silence(n, mock);
+    mock->visible_count = 2;
+    const guint id = message_id(1);
+    const IslandMessage *banner = expect_banner(n, 1);
+    g_assert_null(banner->body);
+    const IslandMessage *row = expect_history(n, 0, id, TRUE);
+    g_assert_true(row->action);
+    g_assert_null(row->body);
+    const guint64 old = row->revision;
+    const guint invokes = mock->invoke_calls;
+
+    /* Do not poll or dispatch after the replacement: verify against a fresh
+     * dictionary, not against an already-redacted snapshot that looks equal. */
+    mock->body_replacement = TRUE;
+    g_assert_false(island_notifications_activate(n, id, old, -1));
+    g_assert_true(island_notifications_pending(n, id));
+    pump_snapshots(n, mock, FALSE);
+    g_assert_false(island_notifications_pending(n, id));
+    g_assert_cmpuint(mock->invoke_calls, ==, invokes);
+
+    row = expect_history(n, 0, id, FALSE);
+    g_assert_cmpuint(row->revision, >, old);
+    g_assert_null(row->title);
+    g_assert_null(row->body);
+    g_assert_true(row->action);
+    const guint64 current = row->revision;
+    g_assert_false(island_notifications_activate(n, id, old, -1));
+    g_assert_false(island_notifications_pending(n, id));
+    g_assert_false(island_notifications_activate(n, id, current, -1));
+    g_assert_true(island_notifications_pending(n, id));
+    expect_invocations(mock, invokes + 1);
+    g_assert_cmpuint(mock->invoked_id, ==, id);
+    g_assert_cmpstr(mock->invoked_key, ==, "default");
+    island_notifications_free(n);
+    mock->body_replacement = FALSE;
+    mock->desktop = NULL;
 }
 
 static void request_name(GDBusConnection *connection)
@@ -1648,6 +1697,7 @@ static void test_notifications(void)
     island_notifications_free(notifications);
     test_mirror_suppress_banners(&mock);
     test_mirror_hot_inbox(&mock);
+    test_mirror_hidden_replacement(&mock);
     test_fallback(&mock, launch_log);
     dispatch();
     g_free(mock.invoked_key);

@@ -46,7 +46,10 @@ struct IslandNotifications {
     gboolean mirror_ready, mirror_unsupported, mirror_can_invoke, mirror_probed;
     GHashTable *mirror_banners; /* ID -> seconds; negative means suppressed. */
     GHashTable *mirror_private; /* With no generation, keep the ID redacted until absent. */
+    GHashTable *snapshot_fingerprints; /* Raw Mirror digests for the pending sanitized snapshot. */
     GVariant *snapshot, *active, *presented;
+    GVariant *mirror_dispatched;
+    guint mirror_dispatched_id;
     FallbackClick *click;
     GQueue history, arrivals;
     guint64 pending_revision;
@@ -68,7 +71,7 @@ struct FallbackClick {
     GVariant *identity;
     GCancellable *cancel;
     char *owner;
-    gboolean expired, from_history;
+    gboolean expired, from_history, mirror_invoke;
     guint id;
     guint64 revision;
     guint32 pid;
@@ -164,17 +167,28 @@ static char *desktop_id(GVariant *dict)
     return has_suffix ? g_strdup(raw) : g_strconcat(raw, ".desktop", NULL);
 }
 
-/* The last two fields are used only on explicit fallback-enabled clicks. */
-static GVariant *active_metadata(GVariant *dict, gboolean fallback)
+static char *notification_fingerprint(GVariant *dict)
 {
     g_autoptr(GBytes) bytes = g_variant_get_data_as_bytes(dict);
-    g_autofree char *fingerprint = g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
+    return g_compute_checksum_for_bytes(G_CHECKSUM_SHA256, bytes);
+}
+
+/* The last two fields are used only on explicit fallback-enabled clicks. */
+static GVariant *active_metadata_with_fingerprint(GVariant *dict, gboolean fallback,
+                                                  const char *fingerprint)
+{
     g_autofree char *desktop = fallback ? desktop_id(dict) : NULL;
     const char *sender = NULL;
     if (fallback)
         g_variant_lookup(dict, "sender", "&s", &sender);
     return g_variant_new("(bsss)", has_default(dict), fingerprint, desktop ? desktop : "",
                          sender ? sender : "");
+}
+
+static GVariant *active_metadata(GVariant *dict, gboolean fallback)
+{
+    g_autofree char *fingerprint = notification_fingerprint(dict);
+    return active_metadata_with_fingerprint(dict, fallback, fingerprint);
 }
 
 static gboolean pending_id(const IslandNotifications *n, guint id)
@@ -193,7 +207,7 @@ static gboolean same_identity(GVariant *a, GVariant *b)
     const char *first, *second;
     g_variant_get_child(a, 1, "&s", &first);
     g_variant_get_child(b, 1, "&s", &second);
-    return g_str_equal(first, second);
+    return *first && g_str_equal(first, second);
 }
 
 static GVariant *active_snapshot(IslandNotifications *n)
@@ -206,8 +220,14 @@ static GVariant *active_snapshot(IslandNotifications *n)
     while ((dict = g_variant_iter_next_value(&iter))) {
         g_autoptr(GVariant) entry = dict;
         guint id;
-        if (g_variant_lookup(entry, "id", "u", &id) && id)
-            g_variant_builder_add(&builder, "{u@(bsss)}", id, active_metadata(entry, pending_id(n, id)));
+        if (!g_variant_lookup(entry, "id", "u", &id) || !id)
+            continue;
+        const gboolean fallback = pending_id(n, id);
+        const char *digest = n->snapshot_fingerprints ?
+            g_hash_table_lookup(n->snapshot_fingerprints, GUINT_TO_POINTER(id)) : NULL;
+        GVariant *metadata = n->native ? active_metadata(entry, fallback) :
+            active_metadata_with_fingerprint(entry, fallback, digest ? digest : "");
+        g_variant_builder_add(&builder, "{u@(bsss)}", id, metadata);
     }
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -364,13 +384,31 @@ static void native_capture_history(IslandNotifications *n)
     }
 }
 
-static gboolean fallback_matches(FallbackClick *click, GVariant *snapshot)
+static gboolean click_matches(const FallbackClick *click, GVariant *snapshot, GHashTable *fingerprints)
 {
-    g_autoptr(GVariant) latest = snapshot_find(snapshot, click->id);
+    g_autoptr(GVariant) latest = NULL;
+    GVariantIter iter;
+    if (snapshot) {
+        g_variant_iter_init(&iter, snapshot);
+        GVariant *dict;
+        while ((dict = g_variant_iter_next_value(&iter))) {
+            g_autoptr(GVariant) item = dict;
+            guint id;
+            if (!g_variant_lookup(item, "id", "u", &id) || id != click->id)
+                continue;
+            if (latest)
+                return FALSE;
+            latest = g_steal_pointer(&item);
+        }
+    }
     if (click->expired || !latest)
         return click->expired && !latest;
-    g_autoptr(GVariant) current = g_variant_ref_sink(active_metadata(latest, FALSE));
-    return same_identity(click->identity, current);
+    const char *expected;
+    g_variant_get_child(click->identity, 1, "&s", &expected);
+    g_autofree char *raw = fingerprints ? NULL : notification_fingerprint(latest);
+    const char *actual = fingerprints ?
+        g_hash_table_lookup(fingerprints, GUINT_TO_POINTER(click->id)) : raw;
+    return *expected && !g_strcmp0(expected, actual) && (!click->mirror_invoke || has_default(latest));
 }
 
 static void cancel_fallback(IslandNotifications *n, guint id)
@@ -394,7 +432,7 @@ static void update_inbox(IslandNotifications *n)
 {
     if (!n->snapshot)
         return;
-    if (n->click && !fallback_matches(n->click, n->snapshot))
+    if (n->click && !click_matches(n->click, n->snapshot, n->snapshot_fingerprints))
         cancel_fallback(n, 0);
     if (!n->native && n->snapshot_rebase)
         island_inbox_update_boundary(n->inbox, n->snapshot);
@@ -402,6 +440,7 @@ static void update_inbox(IslandNotifications *n)
         island_inbox_update(n->inbox, n->snapshot);
     GVariant *active = active_snapshot(n);
     g_clear_pointer(&n->snapshot, g_variant_unref);
+    g_clear_pointer(&n->snapshot_fingerprints, g_hash_table_unref);
     for (GList *link = n->history.head; link; link = link->next) {
         HistoryEntry *entry = link->data;
         g_autoptr(GVariant) current = (entry->active || entry->identity)
@@ -468,8 +507,10 @@ void island_notifications_free(IslandNotifications *n)
     g_clear_object(&n->proxy);
     g_clear_pointer(&n->native, island_native_free);
     g_clear_pointer(&n->snapshot, g_variant_unref);
+    g_clear_pointer(&n->snapshot_fingerprints, g_hash_table_unref);
     g_clear_pointer(&n->active, g_variant_unref);
     g_clear_pointer(&n->presented, g_variant_unref);
+    g_clear_pointer(&n->mirror_dispatched, g_variant_unref);
     g_clear_pointer(&n->mirror_banners, g_hash_table_unref);
     g_clear_pointer(&n->mirror_private, g_hash_table_unref);
     g_queue_clear_full(&n->history, history_free);
@@ -658,7 +699,8 @@ static const IslandMessage *banner_head(const IslandNotifications *n)
 {
     const IslandMessage *message;
     for (guint i = 0; (message = island_inbox_at(n->inbox, i)); i++)
-        if (!banner_hidden(n, message))
+        if (!banner_hidden(n, message) &&
+            (!n->click || !n->click->mirror_invoke || n->click->id != message->id))
             return message;
     return NULL;
 }
@@ -746,7 +788,33 @@ void island_notifications_remove(IslandNotifications *n, guint id)
         native_sync_queue(n);
 }
 
-static gboolean invoke_action(IslandNotifications *n, guint id, guint64 revision, const char *key)
+static void mirror_click_received(GObject *source, GAsyncResult *result, gpointer data);
+
+static void mirror_invoke(GDBusConnection *bus, const char *owner, guint id)
+{
+    /* A unique name prevents dispatch to a successor of the displayed daemon. */
+    g_dbus_connection_call(bus, owner, OBJECT_PATH, NOTIFICATIONS, "InvokeAction",
+        g_variant_new("(us)", id, "default"), NULL, G_DBUS_CALL_FLAGS_NO_AUTO_START,
+        1000, NULL, NULL, NULL);
+}
+
+static void verify_mirror_click(IslandNotifications *n, const FallbackClick *probe, char *owner)
+{
+    cancel_fallback(n, 0);
+    FallbackClick *click = g_new(FallbackClick, 1);
+    *click = *probe;
+    click->identity = g_variant_ref(probe->identity);
+    click->owner = owner;
+    click->n = g_rc_box_acquire(n);
+    click->cancel = g_cancellable_new();
+    n->click = click;
+    g_dbus_connection_call(g_dbus_proxy_get_connection(n->proxy), click->owner, OBJECT_PATH,
+        NOTIFICATIONS, "GetNotifications", NULL, G_VARIANT_TYPE("(aa{sv})"),
+        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, click->cancel, mirror_click_received, click);
+}
+
+static gboolean invoke_action(IslandNotifications *n, guint id, guint64 revision, const char *key,
+                               GVariant *identity)
 {
     if (n->native) {
         g_autoptr(GVariant) snapshot = island_native_snapshot(n->native);
@@ -766,27 +834,18 @@ static gboolean invoke_action(IslandNotifications *n, guint id, guint64 revision
     g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
     if (!n->mirror_ready || !owner || g_strcmp0(owner, n->owner))
         return FALSE;
-    if (n->snapshot) {
-        g_autoptr(GVariant) latest = snapshot_find(n->snapshot, id);
-        if (!has_default(latest))
-            return FALSE;
-        g_autoptr(GVariant) previous = active_find(n->active, id);
-        g_autoptr(GVariant) current = g_variant_ref_sink(active_metadata(latest, FALSE));
-        if (!same_identity(previous, current))
-            return FALSE;
-    } else if (n->active) {
-        g_autoptr(GVariant) current = active_find(n->active, id);
-        gboolean action = FALSE;
-        if (current)
-            g_variant_get_child(current, 0, "b", &action);
-        if (!action)
-            return FALSE;
-    }
-    /* Address the original daemon, never "latest" or an ID reused by its successor. */
-    g_dbus_connection_call(g_dbus_proxy_get_connection(n->proxy), owner, OBJECT_PATH,
-        NOTIFICATIONS, "InvokeAction", g_variant_new("(us)", id, "default"), NULL,
-        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, NULL, NULL, NULL);
-    return TRUE;
+    g_autoptr(GVariant) current = active_find(n->active, id);
+    if (!same_identity(identity ? identity : current, current))
+        return FALSE;
+    gboolean action = FALSE;
+    g_variant_get_child(current, 0, "b", &action);
+    FallbackClick probe = { .id = id, .identity = current, .mirror_invoke = TRUE };
+    if (!action || (n->snapshot && !click_matches(&probe, n->snapshot, n->snapshot_fingerprints)))
+        return FALSE;
+    /* A replacement can arrive between polls and look identical when hidden.
+     * Verify the exact raw dictionary before asking the original daemon to act. */
+    verify_mirror_click(n, &probe, g_steal_pointer(&owner));
+    return FALSE; /* Verification is pending; nothing was dispatched yet. */
 }
 
 static gboolean safe_exec(const char *exec)
@@ -867,7 +926,7 @@ static gboolean focus_still_current(FallbackClick *click)
             return FALSE;
     }
     g_autoptr(GVariant) latest = island_native_snapshot(n->native);
-    return fallback_matches(click, latest);
+    return click_matches(click, latest, NULL);
 }
 
 static void focus_checked(GObject *source, GAsyncResult *result, gpointer data)
@@ -991,29 +1050,25 @@ static gboolean focus_window(IslandNotifications *n, guint id, guint64 revision,
     return TRUE;
 }
 
-static void fallback_received(GObject *object, GAsyncResult *result, gpointer data)
+static void mirror_click_received(GObject *object, GAsyncResult *result, gpointer data)
 {
     FallbackClick *click = data;
     IslandNotifications *n = click->n;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(object), result, NULL);
     if (reply && n->click == click) {
         g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
-        g_autoptr(GVariant) raw = g_variant_get_child_value(reply, 0);
-        g_autoptr(GVariant) latest = NULL;
-        if (n->hide || g_hash_table_contains(n->mirror_private, GUINT_TO_POINTER(click->id))) {
-            g_autoptr(GVariant) item = snapshot_find(raw, click->id);
-            GVariantBuilder builder;
-            g_variant_builder_init(&builder, G_VARIANT_TYPE("aa{sv}"));
-            if (item) {
-                g_autoptr(GVariant) redacted = island_notification_redact_dict(item);
-                g_variant_builder_add_value(&builder, redacted);
-            }
-            latest = g_variant_ref_sink(g_variant_builder_end(&builder));
-        } else
-            latest = g_variant_ref(raw);
-        if (!g_strcmp0(owner, click->owner) && fallback_matches(click, latest) &&
-            (!n->snapshot || fallback_matches(click, n->snapshot)))
-            launch_desktop(click);
+        g_autoptr(GVariant) latest = g_variant_get_child_value(reply, 0);
+        if (!g_strcmp0(owner, click->owner) && click_matches(click, latest, NULL) &&
+            (!n->snapshot || click_matches(click, n->snapshot, n->snapshot_fingerprints))) {
+            if (click->mirror_invoke) {
+                mirror_invoke(G_DBUS_CONNECTION(object), click->owner, click->id);
+                /* Leave borrowed banner data valid until the next UI poll. */
+                g_clear_pointer(&n->mirror_dispatched, g_variant_unref);
+                n->mirror_dispatched = g_variant_ref(click->identity);
+                n->mirror_dispatched_id = click->id;
+            } else
+                launch_desktop(click);
+        }
     }
     fallback_free(click);
 }
@@ -1033,7 +1088,7 @@ static void fallback_open(IslandNotifications *n, guint id, guint64 revision,
                             .identity = identity, .expired = expired };
     if (n->native) {
         g_autoptr(GVariant) latest = island_native_snapshot(n->native);
-        if (!n->dnd && fallback_matches(&probe, latest))
+        if (!n->dnd && click_matches(&probe, latest, NULL))
             launch_desktop(&probe);
         return;
     }
@@ -1042,19 +1097,9 @@ static void fallback_open(IslandNotifications *n, guint id, guint64 revision,
         return;
     g_autoptr(GVariant) current = active_find(n->active, id);
     if ((expired ? current != NULL : !same_identity(current, identity)) ||
-        (n->snapshot && !fallback_matches(&probe, n->snapshot)))
+        (n->snapshot && !click_matches(&probe, n->snapshot, n->snapshot_fingerprints)))
         return;
-    cancel_fallback(n, 0);
-    FallbackClick *click = g_new(FallbackClick, 1);
-    *click = probe;
-    click->identity = g_variant_ref(identity);
-    click->owner = g_steal_pointer(&owner);
-    click->n = g_rc_box_acquire(n);
-    click->cancel = g_cancellable_new();
-    n->click = click;
-    g_dbus_connection_call(g_dbus_proxy_get_connection(n->proxy), click->owner, OBJECT_PATH,
-        NOTIFICATIONS, "GetNotifications", NULL, G_VARIANT_TYPE("(aa{sv})"),
-        G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, click->cancel, fallback_received, click);
+    verify_mirror_click(n, &probe, g_steal_pointer(&owner));
 }
 
 gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64 revision, int index)
@@ -1076,18 +1121,22 @@ gboolean island_notifications_activate(IslandNotifications *n, guint id, guint64
     gboolean dispatched = FALSE;
     /* Once a click selects an action, success or failure ends this route.
      * Only a body click without a default can use the application fallback. */
-    if (button || (entry->active && entry->message.action)) {
+    const gboolean action = button || (entry->active && entry->message.action);
+    if (action) {
         const char *key = "default";
         if (button)
             g_variant_get_child(entry->buttons, index, "(&s&s)", &key, NULL);
-        dispatched = invoke_action(n, id, revision, key);
+        dispatched = invoke_action(n, id, revision, key, entry->identity);
         if (dispatched && n->native && !island_native_arrival_revision(n->native, id))
             entry->consumed = TRUE;
     } else if (n->fallback && entry->identity) {
         if (!focus_window(n, id, revision, entry->identity, TRUE))
             fallback_open(n, id, revision, entry->identity, !entry->active);
     }
-    island_inbox_remove(n->inbox, id);
+    /* A rejected stale Mirror click must not consume the replacement banner
+     * before the next read can identify it. */
+    if (!action || n->native)
+        island_inbox_remove(n->inbox, id);
     if (n->native)
         native_sync_queue(n);
     return dispatched;
@@ -1111,6 +1160,7 @@ typedef struct {
 static GVariant *mirror_snapshot(IslandNotifications *n, GVariant *raw)
 {
     GHashTable *private = g_hash_table_new(g_direct_hash, g_direct_equal);
+    GHashTable *fingerprints = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
     GVariantBuilder builder;
     g_variant_builder_init(&builder, G_VARIANT_TYPE("aa{sv}"));
     GVariantIter iter;
@@ -1122,6 +1172,10 @@ static GVariant *mirror_snapshot(IslandNotifications *n, GVariant *raw)
         if (!g_variant_lookup(item, "id", "u", &id) || !id)
             continue;
         gpointer key = GUINT_TO_POINTER(id);
+        if (g_hash_table_contains(fingerprints, key))
+            g_hash_table_insert(fingerprints, key, NULL); /* Ambiguous ID; fail closed. */
+        else
+            g_hash_table_insert(fingerprints, key, notification_fingerprint(item));
         if (n->hide || n->mirror_private_boundary || g_hash_table_contains(n->mirror_private, key)) {
             g_hash_table_add(private, key);
             g_autoptr(GVariant) redacted = island_notification_redact_dict(item);
@@ -1131,6 +1185,8 @@ static GVariant *mirror_snapshot(IslandNotifications *n, GVariant *raw)
     }
     g_hash_table_unref(n->mirror_private);
     n->mirror_private = private;
+    g_clear_pointer(&n->snapshot_fingerprints, g_hash_table_unref);
+    n->snapshot_fingerprints = fingerprints;
     n->mirror_private_boundary = FALSE;
     return g_variant_ref_sink(g_variant_builder_end(&builder));
 }
@@ -1214,7 +1270,9 @@ static void poll_mirror(IslandNotifications *n, gint64 now)
         g_hash_table_remove_all(n->mirror_banners);
         g_hash_table_remove_all(n->mirror_private);
         g_clear_pointer(&n->snapshot, g_variant_unref);
+        g_clear_pointer(&n->snapshot_fingerprints, g_hash_table_unref);
         g_clear_pointer(&n->active, g_variant_unref);
+        g_clear_pointer(&n->mirror_dispatched, g_variant_unref);
         for (GList *link = n->history.head; link; link = link->next) {
             HistoryEntry *entry = link->data;
             entry->active = entry->message.action = FALSE;
@@ -1236,6 +1294,12 @@ static void poll_mirror(IslandNotifications *n, gint64 now)
             G_DBUS_CALL_FLAGS_NO_AUTO_START, 1000, n->cancel, mirror_methods, probe);
     }
     update_inbox(n);
+    if (n->mirror_dispatched) {
+        g_autoptr(GVariant) current = active_find(n->active, n->mirror_dispatched_id);
+        if (same_identity(current, n->mirror_dispatched))
+            island_inbox_remove(n->inbox, n->mirror_dispatched_id);
+        g_clear_pointer(&n->mirror_dispatched, g_variant_unref);
+    }
     /* The extension exposes the active list only. Do not fetch daemon history. */
     if (!n->fetch && now >= n->next_poll) {
         n->fetch = g_cancellable_new();
@@ -1362,6 +1426,7 @@ void island_notifications_apply_settings(IslandNotifications *n, IslandNotificat
         return;
     cancel_fallback(n, 0);
     g_clear_pointer(&n->presented, g_variant_unref);
+    g_clear_pointer(&n->mirror_dispatched, g_variant_unref);
     n->presented_id = n->presented_revision = 0;
     n->result_id = 0;
 
@@ -1372,9 +1437,10 @@ void island_notifications_apply_settings(IslandNotifications *n, IslandNotificat
         native_capture_history(n);
     } else {
         g_autofree char *owner = g_dbus_proxy_get_name_owner(n->proxy);
-        if (g_strcmp0(owner, n->owner))
+        if (g_strcmp0(owner, n->owner)) {
             g_clear_pointer(&n->snapshot, g_variant_unref);
-        else
+            g_clear_pointer(&n->snapshot_fingerprints, g_hash_table_unref);
+        } else
             update_inbox(n);
         /* Mirror has no arrival signals or revision. Ignore a stale reply;
          * the first fresh snapshot after a visibility change seeds unknown IDs. */
@@ -1394,8 +1460,9 @@ void island_notifications_apply_settings(IslandNotifications *n, IslandNotificat
         n->block = g_steal_pointer(&settings->block);
         island_inbox_set_filter(n->inbox, g_steal_pointer(&settings->filter));
     }
-    const gboolean redact = settings->hide && !n->hide;
-    if (n->hide != settings->hide) {
+    const gboolean privacy_changed = n->hide != settings->hide;
+    const gboolean redact = settings->hide && privacy_changed;
+    if (privacy_changed) {
         island_inbox_set_hidden(n->inbox, settings->hide);
         if (n->native)
             island_native_set_hidden(n->native, settings->hide || n->dnd);
@@ -1403,8 +1470,9 @@ void island_notifications_apply_settings(IslandNotifications *n, IslandNotificat
     n->hide = settings->hide;
     n->fallback = settings->fallback;
     n->center = settings->center;
-    if (redact) {
+    if (redact)
         redact_history(n);
+    if (redact || (!n->native && privacy_changed)) {
         g_clear_pointer(&n->active, g_variant_unref);
     }
     if (n->native) {
@@ -1513,9 +1581,11 @@ static void finish_banner(IslandNotifications *n, guint id, gboolean invoke, gbo
         island_notifications_read(n, id);
         cancel_fallback(n, 0);
         n->result_id = 0;
-        if (head->action)
-            invoke_action(n, id, head->revision, "default");
-        else if (n->fallback && n->presented_id == id &&
+        if (head->action) {
+            invoke_action(n, id, head->revision, "default", NULL);
+            if (!n->native)
+                return;
+        } else if (n->fallback && n->presented_id == id &&
                  !focus_window(n, id, head->revision, n->presented, FALSE))
             fallback_open(n, id, head->revision, n->presented, FALSE);
     }
