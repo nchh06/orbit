@@ -9,7 +9,7 @@ HEADERS := src/island_font.h src/island_tools.h src/island_controls.h src/island
 	src/island_theme.h src/island_artwork.h src/island_session.h src/orbit_control.h src/island_motion.h \
 	src/island_power.h src/island_panel.h src/island_sensors.h src/island_radio.h src/island_lyrics.h \
 	src/island_sources.h src/island_timer.h src/island_agenda.h src/island_holidays.h \
-	src/island_inbox.h src/island_notifications.h src/island_native.h src/island_shelf_store.h
+	src/island_inbox.h src/island_notifications.h src/island_native.h src/island_shelf_store.h src/orbit_pin_store.h
 
 PREFIX ?= $(HOME)/.local
 SETTINGS_DESKTOP_ID := org.nchh06.Orbit.Settings
@@ -82,6 +82,11 @@ build/test-shelf-store: tests/test_shelf_store.c src/island_shelf_store.c src/is
 	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags gio-2.0) \
 		$(LDFLAGS) -o "$@" tests/test_shelf_store.c src/island_shelf_store.c \
 		$$(pkg-config --libs gio-2.0) $(LDLIBS)
+
+build/test-pin-store: tests/test_pin_store.c src/orbit_pin_store.c src/orbit_pin_store.h src/orbit_display.h Makefile
+	mkdir -p -- build
+	$(CC) $(CPPFLAGS) $(CFLAGS) $(WARNINGS) -Isrc $$(pkg-config --cflags glib-2.0) \
+		$(LDFLAGS) -o "$@" tests/test_pin_store.c src/orbit_pin_store.c $$(pkg-config --libs glib-2.0) $(LDLIBS)
 
 build/test-inbox: tests/test_inbox.c src/island_inbox.c src/island_inbox.h Makefile
 	mkdir -p -- build
@@ -241,7 +246,7 @@ clean:
 	rm -f -- build/rust/orbit build/rust/orbit-tabs build/rust/orbit-agenda \
 		build/rust/Geist.ttf build/rust/OFL.txt build/rust/orbit.svg
 	rm -f -- build/test-history build/test-camera build/test-controls
-	rm -f -- build/test-inbox build/test-notifications build/test-native build/test-shelf-store build/test-privacy
+	rm -f -- build/test-inbox build/test-notifications build/test-native build/test-shelf-store build/test-pin-store build/test-privacy
 	rm -f -- build/test-timer build/test-agenda build/test-holidays build/orbit-agenda
 	rm -f -- build/orbit build/test-media build/test-artwork build/test-lyrics \
 		build/test-audio build/test-spectrum build/test-theme build/test-session \
