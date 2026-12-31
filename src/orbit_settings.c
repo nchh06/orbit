@@ -11,7 +11,8 @@
 enum { GROUP_COUNT = 9, THEME_GROUP = GROUP_COUNT, NAV_COUNT, NARROW_WIDTH = 760 };
 enum {
     NO_NOTICE, SAVED_APPLYING, SAVED_APPLIED, SAVED_OFFLINE, SAVED_RESTART, SAVED_UNCONFIRMED,
-    RELOADED, READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR
+    SAVED_OVERRIDDEN, SAVED_MISMATCH, RETRY_RELOAD_FILE, RELOADED,
+    READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR
 };
 enum { CONFIRM_GROUP, CONFIRM_ALL, CONFIRM_DISCARD, CONFIRM_RELOAD, CONFIRM_CLOSE };
 
@@ -36,19 +37,21 @@ struct Settings {
     void *ctx;
     int count, group, notice, confirm, problem;
     SettingsLanguage language;
-    gboolean vi, system_vi, narrow, searching, confirming, changing_search, initial_layout;
+    gboolean vi, system_vi, narrow, searching, confirming, changing_search, initial_layout, review_valid;
     Field *fields;
     ApplyRequest *apply;
     char *details[2];
     GtkWindow *window;
     GtkWidget *sidebar, *search_slot, *narrow_search, *categories, *category_menu, *search, *scroller, *page, *heading;
-    GtkWidget *action_scroll, *category_scroll, *footer_actions, *theme_page;
+    GtkWidget *action_scroll, *category_scroll, *footer_row, *footer_actions, *theme_page;
     GtkWidget *title_strip, *toolbar, *window_buttons, *expand;
     GtkWidget *search_row, *captions[3];
     guint feedback_timeout;
     GtkWidget *nav[NAV_COUNT], *menu_nav[NAV_COUNT], *menu_check[NAV_COUNT];
     GtkWidget *language_menu, *language_title, *languages[N_LANGUAGES], *actions, *action_menu;
     GtkWidget *close, *footer, *status_icon, *status, *save, *reset_group, *reset_all, *discard, *reload;
+    GtkWidget *review, *review_popover, *review_title, *review_close, *review_list, *review_scroll;
+    GtkWidget *review_trigger_text, *restart_warning, *restart_warning_text, *retry, *retry_reload;
     GtkWidget *banner, *banner_title, *banner_text, *banner_reload;
     double positions[NAV_COUNT];
 };
@@ -188,9 +191,9 @@ static gboolean hide_feedback(gpointer data)
 {
     Settings *ui = data;
     ui->feedback_timeout = 0;
-    if (!dirty(ui) && writable(ui) && ui->notice < READ_ERROR) {
+    if (ui->notice == SAVED_APPLIED || ui->notice == RELOADED) {
         ui->notice = NO_NOTICE;
-        if (ui->window)
+        if (ui->window && !dirty(ui) && writable(ui))
             gtk_widget_set_visible(ui->footer, FALSE);
     }
     return G_SOURCE_REMOVE;
@@ -260,6 +263,23 @@ static void update_field_access(Field *field, gboolean editable)
     gtk_widget_set_sensitive(visual, editable && !locked);
 }
 
+typedef struct {
+    int live, restart, invalid;
+} ReviewCounts;
+
+static ReviewCounts update_review(Settings *ui, gboolean changed);
+
+static gboolean retry_available(const Settings *ui)
+{
+    return !ui->apply && writable(ui) &&
+           (ui->notice == SAVED_UNCONFIRMED || ui->notice == SAVED_OFFLINE);
+}
+
+static gboolean has_save_notice(const Settings *ui)
+{
+    return ui->notice >= SAVED_APPLYING && ui->notice <= RETRY_RELOAD_FILE;
+}
+
 static void update_state(Settings *ui)
 {
     const gboolean editable = writable(ui);
@@ -267,9 +287,17 @@ static void update_state(Settings *ui)
     const gboolean problem = notice_is_error(ui);
     for (int i = 0; i < ui->count; i++)
         update_field_access(&ui->fields[i], editable);
+    const ReviewCounts review = update_review(ui, changed);
     const char *text, *icon;
+    g_autofree char *invalid_text = NULL;
     if (problem) {
         text = editable ? problem_title(ui) : tr(ui, "Read-only", "Chỉ đọc");
+        icon = "dialog-warning-symbolic";
+    } else if (review.invalid) {
+        invalid_text = g_strdup_printf(tr(ui,
+            review.invalid == 1 ? "Fix %d invalid edit before saving." : "Fix %d invalid edits before saving.",
+            "Sửa %d mục nhập không hợp lệ trước khi lưu."), review.invalid);
+        text = invalid_text;
         icon = "dialog-warning-symbolic";
     } else if (changed) {
         text = tr(ui, "Unsaved changes", "Thay đổi chưa lưu");
@@ -289,8 +317,20 @@ static void update_state(Settings *ui)
                   "Đã lưu · Khởi động lại Orbit để áp dụng thay đổi");
         icon = "dialog-warning-symbolic";
     } else if (ui->notice == SAVED_UNCONFIRMED) {
-        text = tr(ui, "Saved · Apply not confirmed. Check that Orbit uses the same configuration file.",
-                  "Đã lưu · Chưa xác nhận áp dụng. Kiểm tra xem Orbit có dùng cùng tệp cấu hình không.");
+        text = tr(ui, "Saved · Couldn’t confirm that Orbit applied the changes.",
+                   "Đã lưu · Không xác nhận được Orbit đã áp dụng thay đổi.");
+        icon = "dialog-warning-symbolic";
+    } else if (ui->notice == SAVED_OVERRIDDEN) {
+        text = tr(ui, "Saved · Orbit is using launch options that override one or more settings in the file.",
+                   "Đã lưu · Tùy chọn khởi chạy của Orbit ghi đè một hoặc nhiều cài đặt trong tệp.");
+        icon = "dialog-information-symbolic";
+    } else if (ui->notice == SAVED_MISMATCH) {
+        text = tr(ui, "Saved · Orbit uses a different configuration file. Check the configuration path it was launched with.",
+                   "Đã lưu · Orbit dùng tệp cấu hình khác. Hãy kiểm tra đường dẫn cấu hình khi khởi chạy Orbit.");
+        icon = "dialog-warning-symbolic";
+    } else if (ui->notice == RETRY_RELOAD_FILE) {
+        text = tr(ui, "The file changed or can’t be read. Reload it in Settings before continuing.",
+                   "Tệp đã thay đổi hoặc không đọc được. Hãy tải lại tệp trong Cài đặt trước khi tiếp tục.");
         icon = "dialog-warning-symbolic";
     } else if (ui->notice == RELOADED) {
         text = tr(ui, "File reloaded", "Đã tải lại tệp");
@@ -299,8 +339,10 @@ static void update_state(Settings *ui)
         text = tr(ui, "No changes", "Không có thay đổi");
         icon = "dialog-information-symbolic";
     }
-    gtk_widget_set_visible(ui->status_icon, problem ||
-        (!changed && (ui->notice == SAVED_RESTART || ui->notice == SAVED_UNCONFIRMED)));
+    gtk_widget_set_visible(ui->status_icon, problem || review.invalid ||
+        (!changed && (ui->notice == SAVED_RESTART || ui->notice == SAVED_UNCONFIRMED ||
+                      ui->notice == SAVED_OVERRIDDEN || ui->notice == SAVED_MISMATCH ||
+                      ui->notice == RETRY_RELOAD_FILE)));
     gtk_image_set_from_icon_name(GTK_IMAGE(ui->status_icon), icon);
     gtk_label_set_text(GTK_LABEL(ui->status), text);
     if (problem)
@@ -309,6 +351,8 @@ static void update_state(Settings *ui)
         gtk_widget_remove_css_class(ui->footer, "error");
     gtk_widget_set_visible(ui->footer, changed || problem || ui->notice != NO_NOTICE);
     gtk_widget_set_visible(ui->footer_actions, changed);
+    gtk_widget_set_visible(ui->retry, !changed && retry_available(ui));
+    gtk_widget_set_visible(ui->retry_reload, !changed && !problem && ui->notice == RETRY_RELOAD_FILE);
     gtk_widget_set_visible(ui->reset_group, !ui->searching && ui->group != THEME_GROUP);
     gtk_widget_set_sensitive(ui->save, editable && changed);
     gtk_widget_set_sensitive(ui->discard, changed);
@@ -383,17 +427,19 @@ static const char *choice_label(const Field *field, const char *value)
     return value;
 }
 
+static char *pending_reason(const Field *field)
+{
+    const Settings *ui = field->ui;
+    if (field->rejected[ui->vi])
+        return g_strdup(field->rejected[ui->vi]);
+    return g_strdup_printf(tr(ui, "Enter a whole number from %d to %d.",
+                                 "Nhập số nguyên từ %d đến %d."), field->min, field->max);
+}
+
 static void field_error(Field *field)
 {
     const gboolean bad = field->pending != NULL;
-    const Settings *ui = field->ui;
-    g_autofree char *range = NULL;
-    const char *message = bad ? field->rejected[ui->vi] : NULL;
-    if (bad && !message) {
-        range = g_strdup_printf(tr(ui, "Enter a whole number from %d to %d.",
-                                       "Nhập số nguyên từ %d đến %d."), field->min, field->max);
-        message = range;
-    }
+    g_autofree char *message = bad ? pending_reason(field) : NULL;
     gtk_label_set_text(GTK_LABEL(field->error), message ? message : "");
     gtk_widget_set_visible(field->error, bad);
     if (bad) {
@@ -408,13 +454,240 @@ static void field_error(Field *field)
         bad ? GTK_ACCESSIBLE_INVALID_TRUE : GTK_ACCESSIBLE_INVALID_FALSE, -1);
 }
 
+static void focus_field(Settings *ui, Field *field);
+
+static void review_edit(GtkButton *button, gpointer data)
+{
+    (void)button;
+    Field *field = data;
+    gtk_menu_button_popdown(GTK_MENU_BUTTON(field->ui->review));
+    focus_field(field->ui, field);
+}
+
+static GtkWidget *review_label(const char *text, const char *css_class)
+{
+    GtkWidget *label = wrapped(text, css_class);
+    /* Keep ordinary line breaks, but don’t add hyphens inside names or values. */
+    g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
+    pango_attr_list_insert(attrs, pango_attr_insert_hyphens_new(FALSE));
+    gtk_label_set_attributes(GTK_LABEL(label), attrs);
+    return label;
+}
+
+static GtkWidget *review_group(const char *title, const char *css_class)
+{
+    GtkWidget *section = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    style(section, css_class);
+    gtk_box_append(GTK_BOX(section), review_label(title, "orbit-review-group-title"));
+    GtkWidget *list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    style(list, "orbit-review-group");
+    gtk_box_append(GTK_BOX(section), list);
+    return section;
+}
+
+static GtkWidget *review_value(const Field *field, const OrbitSettingRow *row, gboolean saved)
+{
+    const Settings *ui = field->ui;
+    const char *value = saved ? row->saved_value : row->value;
+    const gboolean explicit_value = saved ? row->saved_explicit : row->explicit_value;
+    if (!value || !*value)
+        value = tr(ui, "Not set", "Chưa đặt");
+    else if (row->kind == 0)
+        value = strcmp(value, "true") == 0 ? tr(ui, "On", "Bật") : tr(ui, "Off", "Tắt");
+    else if (row->kind == 2)
+        value = choice_label(field, value);
+    GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    style(box, saved ? "orbit-review-saved" : "orbit-review-draft");
+    gtk_size_group_add_widget(GTK_SIZE_GROUP(g_object_get_data(G_OBJECT(ui->review_list),
+                              "orbit-review-value-width")), box);
+    gtk_widget_set_hexpand(box, TRUE);
+    gtk_box_append(GTK_BOX(box), review_label(saved ? tr(ui, "Saved", "Đã lưu") : tr(ui, "Draft", "Bản nháp"),
+                                              "orbit-review-value-caption"));
+    gtk_box_append(GTK_BOX(box), review_label(value, "orbit-review-value"));
+    if (!explicit_value)
+        gtk_box_append(GTK_BOX(box), review_label(tr(ui, "Uses default", "Dùng mặc định"), "orbit-review-default"));
+    return box;
+}
+
+static void review_item(Settings *ui, GtkWidget *section, Field *field, const OrbitSettingRow *row)
+{
+    GtkWidget *list = gtk_widget_get_last_child(section);
+    GtkWidget *item = gtk_box_new(GTK_ORIENTATION_VERTICAL, 5);
+    style(item, "orbit-review-item");
+    if (gtk_widget_get_first_child(list))
+        gtk_box_append(GTK_BOX(list), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL));
+    gtk_box_append(GTK_BOX(list), item);
+    gtk_box_append(GTK_BOX(item), review_label(row->label, "orbit-row-title"));
+    if (field->pending) {
+        g_autofree char *reason = pending_reason(field);
+        gtk_box_append(GTK_BOX(item), review_label(reason, "error"));
+        GtkWidget *edit = gtk_button_new_with_label(tr(ui, "Edit setting", "Sửa tùy chọn"));
+        g_autofree char *label = g_strdup_printf(tr(ui, "Edit %s", "Sửa: %s"), row->label);
+        accessible_label(edit, label);
+        gtk_widget_set_halign(edit, GTK_ALIGN_START);
+        g_signal_connect(edit, "clicked", G_CALLBACK(review_edit), field);
+        gtk_box_append(GTK_BOX(item), edit);
+    } else {
+        GtkWidget *values = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+        gtk_box_append(GTK_BOX(values), review_value(field, row, TRUE));
+        GtkWidget *arrow = gtk_label_new("→");
+        style(arrow, "orbit-review-arrow");
+        gtk_widget_set_valign(arrow, GTK_ALIGN_CENTER);
+        gtk_accessible_update_state(GTK_ACCESSIBLE(arrow), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
+        gtk_box_append(GTK_BOX(values), arrow);
+        gtk_box_append(GTK_BOX(values), review_value(field, row, FALSE));
+        gtk_box_append(GTK_BOX(item), values);
+    }
+}
+
+static ReviewCounts update_review(Settings *ui, gboolean changed)
+{
+    ReviewCounts counts = {0};
+    const gboolean open = gtk_widget_get_visible(ui->review_popover);
+    GtkWidget *sections[3] = {NULL};
+    if (open) {
+        GtkWidget *child;
+        while ((child = gtk_widget_get_first_child(ui->review_list)))
+            gtk_box_remove(GTK_BOX(ui->review_list), child);
+        if (!ui->review_valid)
+            gtk_box_append(GTK_BOX(ui->review_list), review_label(tr(ui,
+                "The draft isn’t valid. Select Save to find the problem. Orbit won’t write an invalid configuration.",
+                "Bản nháp không hợp lệ. Chọn Lưu để xác định lỗi. Orbit sẽ không ghi cấu hình không hợp lệ."),
+                "orbit-review-validation"));
+    }
+    if (changed) {
+        for (int i = 0; i < ui->count; i++)
+            counts.invalid += ui->fields[i].pending != NULL;
+        for (int i = 0; i < ui->count; i++) {
+            Field *field = &ui->fields[i];
+            OrbitSettingRow row = {0};
+            if (!orbit_settings_row(ui->ctx, i, ui->vi, &row) || (!field->pending && !row.changed))
+                continue;
+            int group = field->pending ? 2 : row.live ? 0 : 1;
+            if (group == 0)
+                counts.live++;
+            else if (group == 1)
+                counts.restart++;
+            if (!open)
+                continue;
+            if (!sections[group]) {
+                if (group == 0)
+                    sections[group] = review_group(NULL, "orbit-review-live");
+                else if (group == 1)
+                    sections[group] = review_group(tr(ui, "Restart required", "Cần khởi động lại"),
+                                                   "orbit-review-restart");
+                else
+                    sections[group] = review_group(tr(ui, "Invalid edits", "Mục nhập không hợp lệ"),
+                                                   "orbit-review-invalid");
+            }
+            review_item(ui, sections[group], field, &row);
+        }
+    }
+    /* Errors come first; they must be fixed before either group can be saved. */
+    if (sections[2])
+        gtk_box_append(GTK_BOX(ui->review_list), sections[2]);
+    if (sections[0])
+        gtk_label_set_text(GTK_LABEL(gtk_widget_get_first_child(sections[0])),
+            counts.restart
+                ? tr(ui, "No restart required if saved separately", "Không cần khởi động lại nếu lưu riêng")
+                : counts.invalid || !ui->review_valid
+                ? tr(ui, "No restart required", "Không cần khởi động lại")
+                : tr(ui, "Can apply now", "Có thể áp dụng ngay"));
+    for (int i = 0; i < 2; i++)
+        if (sections[i])
+            gtk_box_append(GTK_BOX(ui->review_list), sections[i]);
+    if (!changed && open)
+        gtk_menu_button_popdown(GTK_MENU_BUTTON(ui->review));
+    if (changed) {
+        g_autofree char *label = g_strdup_printf(tr(ui, "Review changes (%d)", "Xem thay đổi (%d)"),
+                                                 counts.live + counts.restart);
+        gtk_label_set_text(GTK_LABEL(ui->review_trigger_text), label);
+        accessible_label(ui->review, label);
+    }
+    gtk_widget_set_visible(ui->review, changed);
+    if (counts.restart) {
+        gtk_label_set_text(GTK_LABEL(ui->restart_warning_text), counts.live
+            ? tr(ui, "Restart Orbit to apply all changes. Saving only writes to the file.",
+                     "Cần khởi động lại Orbit để áp dụng tất cả thay đổi. Lưu sẽ chỉ ghi tệp.")
+            : tr(ui, "Restart Orbit after saving to apply these changes.",
+                     "Sau khi lưu, hãy khởi động lại Orbit để áp dụng những thay đổi này."));
+        gtk_accessible_update_relation(GTK_ACCESSIBLE(ui->save), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
+                                       ui->restart_warning_text, NULL, -1);
+    } else {
+        gtk_accessible_reset_relation(GTK_ACCESSIBLE(ui->save), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY);
+    }
+    gtk_widget_set_visible(ui->restart_warning, counts.restart != 0);
+    return counts;
+}
+
+static void review_visibility(GObject *popover, GParamSpec *property, gpointer data)
+{
+    (void)property;
+    Settings *ui = data;
+    if (gtk_widget_get_visible(GTK_WIDGET(popover))) {
+        ui->review_valid = orbit_settings_review_valid(ui->ctx) != 0;
+        update_review(ui, dirty(ui));
+        gtk_adjustment_set_value(gtk_scrolled_window_get_vadjustment(GTK_SCROLLED_WINDOW(ui->review_scroll)), 0);
+    }
+}
+
+static void review_close_clicked(GtkButton *button, gpointer data)
+{
+    (void)button;
+    Settings *ui = data;
+    gtk_menu_button_popdown(GTK_MENU_BUTTON(ui->review));
+}
+
+static void init_review(Settings *ui)
+{
+    ui->review = gtk_menu_button_new();
+    style(ui->review, "orbit-review");
+    GtkWidget *trigger = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+    ui->review_trigger_text = review_label(NULL, NULL);
+    gtk_box_append(GTK_BOX(trigger), ui->review_trigger_text);
+    gtk_box_append(GTK_BOX(trigger), gtk_image_new_from_icon_name("pan-up-symbolic"));
+    gtk_menu_button_set_child(GTK_MENU_BUTTON(ui->review), trigger);
+    gtk_menu_button_set_direction(GTK_MENU_BUTTON(ui->review), GTK_ARROW_UP);
+    gtk_widget_set_valign(ui->review, GTK_ALIGN_CENTER);
+    ui->review_popover = gtk_popover_new();
+    style(ui->review_popover, "orbit-review-popover");
+    gtk_popover_set_position(GTK_POPOVER(ui->review_popover), GTK_POS_TOP);
+    GtkWidget *panel = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
+    GtkWidget *header = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
+    style(header, "orbit-review-header");
+    ui->review_title = review_label(NULL, "orbit-review-title");
+    gtk_widget_set_hexpand(ui->review_title, TRUE);
+    gtk_box_append(GTK_BOX(header), ui->review_title);
+    ui->review_close = gtk_button_new_from_icon_name("window-close-symbolic");
+    g_signal_connect(ui->review_close, "clicked", G_CALLBACK(review_close_clicked), ui);
+    gtk_box_append(GTK_BOX(header), ui->review_close);
+    gtk_box_append(GTK_BOX(panel), header);
+    ui->review_scroll = gtk_scrolled_window_new();
+    style(ui->review_scroll, "orbit-review-scroll");
+    gtk_widget_set_focusable(ui->review_scroll, TRUE);
+    gtk_scrolled_window_set_policy(GTK_SCROLLED_WINDOW(ui->review_scroll), GTK_POLICY_NEVER, GTK_POLICY_AUTOMATIC);
+    gtk_scrolled_window_set_overlay_scrolling(GTK_SCROLLED_WINDOW(ui->review_scroll), FALSE);
+    gtk_scrolled_window_set_propagate_natural_height(GTK_SCROLLED_WINDOW(ui->review_scroll), TRUE);
+    gtk_widget_set_size_request(ui->review_scroll, 245, -1);
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ui->review_scroll), 340);
+    ui->review_list = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
+    style(ui->review_list, "orbit-review-list");
+    g_object_set_data_full(G_OBJECT(ui->review_list), "orbit-review-value-width",
+                           gtk_size_group_new(GTK_SIZE_GROUP_HORIZONTAL), g_object_unref);
+    gtk_scrolled_window_set_child(GTK_SCROLLED_WINDOW(ui->review_scroll), ui->review_list);
+    gtk_box_append(GTK_BOX(panel), ui->review_scroll);
+    gtk_popover_set_child(GTK_POPOVER(ui->review_popover), panel);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(ui->review), ui->review_popover);
+    g_signal_connect(ui->review_popover, "notify::visible", G_CALLBACK(review_visibility), ui);
+}
+
 static void set_field(Field *field, const char *raw)
 {
     Settings *ui = field->ui;
     if (!writable(ui))
         return;
     forget_pending(field);
-    if ((ui->notice < READ_ERROR && ui->notice != SAVED_APPLYING) ||
+    if ((ui->notice < READ_ERROR && !has_save_notice(ui)) ||
         (ui->notice == SAVE_ERROR && !is_conflict(ui)))
         notice(ui, NO_NOTICE, FALSE);
     g_autofree char *number = NULL;
@@ -942,6 +1215,12 @@ static void refresh_language(Settings *ui)
     gtk_widget_set_tooltip_text(ui->actions, tr(ui, "Actions", "Thao tác"));
     gtk_button_set_label(GTK_BUTTON(ui->save), tr(ui, "Save", "Lưu"));
     accessible_label(ui->save, tr(ui, "Save changes", "Lưu thay đổi"));
+    gtk_label_set_text(GTK_LABEL(ui->review_title), tr(ui, "Review changes", "Xem thay đổi"));
+    accessible_label(ui->review_scroll, tr(ui, "Change list", "Danh sách thay đổi"));
+    accessible_label(ui->review_close, tr(ui, "Close review", "Đóng danh sách thay đổi"));
+    gtk_widget_set_tooltip_text(ui->review_close, tr(ui, "Close review", "Đóng danh sách thay đổi"));
+    gtk_button_set_label(GTK_BUTTON(ui->retry), tr(ui, "Try again", "Thử lại"));
+    gtk_button_set_label(GTK_BUTTON(ui->retry_reload), tr(ui, "Reload file", "Tải lại tệp"));
     gtk_button_set_label(GTK_BUTTON(ui->reset_group), tr(ui, "Reset group…", "Đặt lại nhóm…"));
     gtk_button_set_label(GTK_BUTTON(ui->reset_all), tr(ui, "Reset all settings…", "Đặt lại toàn bộ…"));
     gtk_button_set_label(GTK_BUTTON(ui->discard), tr(ui, "Discard changes", "Bỏ thay đổi"));
@@ -1041,7 +1320,9 @@ static void reload_finished(GObject *bus, GAsyncResult *result, gpointer data)
         if (ui->notice == SAVED_APPLYING) {
             const int outcome = applied == ORBIT_APPLY_CONFIRMED ? SAVED_APPLIED
                 : applied == ORBIT_APPLY_NOT_RUNNING ? SAVED_OFFLINE
-                : applied == ORBIT_APPLY_RESTART ? SAVED_RESTART : SAVED_UNCONFIRMED;
+                : applied == ORBIT_APPLY_RESTART ? SAVED_RESTART
+                : applied == ORBIT_APPLY_OVERRIDDEN ? SAVED_OVERRIDDEN
+                : applied == ORBIT_APPLY_MISMATCH ? SAVED_MISMATCH : SAVED_UNCONFIRMED;
             notice(ui, outcome, FALSE);
             if (ui->window) {
                 update_state(ui);
@@ -1072,6 +1353,25 @@ static void apply_saved(Settings *ui)
         g_free(request);
         notice(ui, SAVED_UNCONFIRMED, FALSE);
     }
+}
+
+static void retry_clicked(GtkButton *button, gpointer data)
+{
+    (void)button;
+    Settings *ui = data;
+    if (!retry_available(ui) || dirty(ui))
+        return;
+    if (!orbit_settings_can_retry(ui->ctx)) {
+        notice(ui, RETRY_RELOAD_FILE, FALSE);
+        update_state(ui);
+        gtk_widget_grab_focus(ui->retry_reload);
+        announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), TRUE);
+        return;
+    }
+    notice(ui, SAVED_APPLYING, FALSE);
+    apply_saved(ui);
+    update_state(ui);
+    announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), FALSE);
 }
 
 static gboolean save_draft(Settings *ui)
@@ -1126,7 +1426,7 @@ static void run_action(Settings *ui, int action)
             forget_pending(&ui->fields[i]);
     if (!writable(ui))
         notice(ui, READ_ERROR, TRUE);
-    else if (action == SETTINGS_RELOAD || ui->notice != SAVED_APPLYING)
+    else if (action == SETTINGS_RELOAD || !has_save_notice(ui))
         notice(ui, action == SETTINGS_RELOAD ? RELOADED : NO_NOTICE, FALSE);
     render_page(ui, FALSE);
     announce(ui->status, gtk_label_get_text(GTK_LABEL(ui->status)), FALSE);
@@ -1308,7 +1608,7 @@ static void layout_for_width(Settings *ui, int width)
         style(GTK_WIDGET(ui->window), "orbit-narrow");
     else
         gtk_widget_remove_css_class(GTK_WIDGET(ui->window), "orbit-narrow");
-    gtk_orientable_set_orientation(GTK_ORIENTABLE(ui->footer),
+    gtk_orientable_set_orientation(GTK_ORIENTABLE(ui->footer_row),
                                    narrow ? GTK_ORIENTATION_VERTICAL : GTK_ORIENTATION_HORIZONTAL);
     GtkWidget *container = narrow ? ui->narrow_search : ui->search_slot;
     GtkWidget *old = gtk_widget_get_parent(ui->search_row);
@@ -1336,6 +1636,11 @@ static void surface_size(GdkSurface *surface, int width, int height, gpointer da
                                                CLAMP(height - 105, 100, 410));
     gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ui->category_scroll),
                                                CLAMP(height - 125, 110, 460));
+    gtk_scrolled_window_set_max_content_height(GTK_SCROLLED_WINDOW(ui->review_scroll),
+                                                CLAMP(height - 150, 80, 380));
+    /* With no horizontal scrollbar, min-content-width does not set the popup width. */
+    gtk_widget_set_size_request(ui->review_scroll,
+                                width <= NARROW_WIDTH ? CLAMP(width - 76, 200, 245) : 355, -1);
     GtkWidget *window = GTK_WIDGET(ui->window);
     if (height < 560)
         style(window, "orbit-short");
@@ -1545,21 +1850,45 @@ static void activate(GtkApplication *app, gpointer data)
     style(ui->theme_page, "orbit-page");
     gtk_box_append(GTK_BOX(sheet), ui->theme_page);
 
-    ui->footer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    ui->footer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     style(ui->footer, "orbit-status");
     gtk_box_append(GTK_BOX(content), ui->footer);
-    GtkWidget *status_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    ui->restart_warning = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    style(ui->restart_warning, "orbit-restart-warning");
+    GtkWidget *warning_icon = gtk_image_new_from_icon_name("dialog-warning-symbolic");
+    gtk_widget_set_valign(warning_icon, GTK_ALIGN_START);
+    gtk_accessible_update_state(GTK_ACCESSIBLE(warning_icon), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
+    gtk_box_append(GTK_BOX(ui->restart_warning), warning_icon);
+    ui->restart_warning_text = review_label(NULL, NULL);
+    gtk_box_append(GTK_BOX(ui->restart_warning), ui->restart_warning_text);
+    gtk_box_append(GTK_BOX(ui->footer), ui->restart_warning);
+    ui->footer_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    gtk_box_append(GTK_BOX(ui->footer), ui->footer_row);
+    GtkWidget *status_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
     gtk_widget_set_hexpand(status_row, TRUE);
-    gtk_box_append(GTK_BOX(ui->footer), status_row);
+    gtk_box_append(GTK_BOX(ui->footer_row), status_row);
     ui->status_icon = gtk_image_new();
+    gtk_accessible_update_state(GTK_ACCESSIBLE(ui->status_icon), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
     ui->status = wrapped(NULL, "dim-label");
     gtk_widget_set_hexpand(ui->status, TRUE);
     gtk_label_set_xalign(GTK_LABEL(ui->status), 0);
     gtk_box_append(GTK_BOX(status_row), ui->status_icon);
     gtk_box_append(GTK_BOX(status_row), ui->status);
+    init_review(ui);
+    gtk_box_append(GTK_BOX(status_row), ui->review);
+    ui->retry = gtk_button_new();
+    style(ui->retry, "orbit-apply-retry");
+    gtk_widget_set_valign(ui->retry, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(status_row), ui->retry);
+    g_signal_connect(ui->retry, "clicked", G_CALLBACK(retry_clicked), ui);
+    ui->retry_reload = gtk_button_new();
+    style(ui->retry_reload, "orbit-apply-reload-file");
+    gtk_widget_set_valign(ui->retry_reload, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(status_row), ui->retry_reload);
     ui->footer_actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
     gtk_widget_set_halign(ui->footer_actions, GTK_ALIGN_END);
-    gtk_box_append(GTK_BOX(ui->footer), ui->footer_actions);
+    gtk_widget_set_valign(ui->footer_actions, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(ui->footer_row), ui->footer_actions);
     ui->actions = make_menu(&ui->action_menu, &ui->action_scroll);
     gtk_menu_button_set_icon_name(GTK_MENU_BUTTON(ui->actions), "view-more-symbolic");
     style(ui->actions, "orbit-actions");
@@ -1593,7 +1922,9 @@ static void activate(GtkApplication *app, gpointer data)
     g_object_set_data(G_OBJECT(ui->discard), "orbit-action", GINT_TO_POINTER(CONFIRM_DISCARD));
     g_object_set_data(G_OBJECT(ui->reload), "orbit-action", GINT_TO_POINTER(CONFIRM_RELOAD));
     g_object_set_data(G_OBJECT(ui->banner_reload), "orbit-action", GINT_TO_POINTER(CONFIRM_RELOAD));
+    g_object_set_data(G_OBJECT(ui->retry_reload), "orbit-action", GINT_TO_POINTER(CONFIRM_RELOAD));
     g_signal_connect(ui->banner_reload, "clicked", G_CALLBACK(action_clicked), ui);
+    g_signal_connect(ui->retry_reload, "clicked", G_CALLBACK(action_clicked), ui);
     /* Map with small minimums; expand after the compositor reports the actual width. */
     layout_for_width(ui, 0);
     if (!writable(ui))

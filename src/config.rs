@@ -51,10 +51,12 @@ fn read_config(path: &Path) -> Result<String, String> {
 }
 
 type Options = BTreeMap<String, OsString>;
+type ExplicitOptions = BTreeMap<String, Option<OsString>>;
 
 struct Merged {
     args: Vec<OsString>,
     restart_only: Options,
+    overridden: bool,
 }
 
 pub(super) struct Reload {
@@ -63,15 +65,22 @@ pub(super) struct Reload {
     restart_only: Options,
 }
 
+#[derive(Debug, PartialEq, Eq)]
+pub(super) enum ReloadError {
+    Invalid(String),
+    Restart(String),
+}
+
 impl Reload {
     pub(super) fn check<T>(
         &self,
         validate: impl FnOnce(Vec<OsString>) -> Result<T, String>,
-    ) -> Result<T, String> {
-        let candidate = merge(self.args.clone(), || load(self.path.as_deref()))?;
+    ) -> Result<(T, bool), ReloadError> {
+        let candidate = merge(self.args.clone(), || load(self.path.as_deref()))
+            .map_err(ReloadError::Invalid)?;
         // Prefer the native validation diagnostic, even if the same edit also
         // changed a restart-only setting.
-        let live = validate(candidate.args)?;
+        let live = validate(candidate.args).map_err(ReloadError::Invalid)?;
         let mut changed: Vec<_> = self
             .restart_only
             .keys()
@@ -82,25 +91,32 @@ impl Reload {
         changed.dedup();
         if !changed.is_empty() {
             let keys: Vec<_> = changed.iter().map(|key| key.replace('-', "_")).collect();
-            return Err(format!(
+            return Err(ReloadError::Restart(format!(
                 "Restart Orbit to apply changes to: {}.",
                 keys.join(", ")
-            ));
+            )));
         }
-        Ok(live)
+        Ok((live, candidate.overridden))
     }
 }
 
-fn load(path: Option<&Path>) -> Result<Options, String> {
+fn load(path: Option<&Path>) -> Result<ExplicitOptions, String> {
     let Some(path) = path else {
-        return Ok(Options::new());
+        return Ok(ExplicitOptions::new());
     };
     read_config(path)
-        .and_then(|text| parse(&text))
+        .and_then(|text| parse_explicit(&text))
         .map_err(|e| format!("{}: {e}", path.display()))
 }
 
 fn parse(text: &str) -> Result<Options, String> {
+    Ok(parse_explicit(text)?
+        .into_iter()
+        .filter_map(|(key, arg)| arg.map(|arg| (key, arg)))
+        .collect())
+}
+
+fn parse_explicit(text: &str) -> Result<ExplicitOptions, String> {
     // Never echo the source line into the service journal.
     let location = |e: toml::de::Error| {
         let offset = e.span().map_or(0, |span| span.start);
@@ -113,7 +129,7 @@ fn parse(text: &str) -> Result<Options, String> {
     };
     let de = toml::Deserializer::parse(text).map_err(location)?;
     let table = BTreeMap::<String, toml::Value>::deserialize(de).map_err(location)?;
-    let mut options = Options::new();
+    let mut options = ExplicitOptions::new();
     for (key, value) in table {
         if key.is_empty() || !key.bytes().all(|b| b.is_ascii_lowercase() || b == b'_') {
             return Err(format!(
@@ -130,6 +146,9 @@ fn parse(text: &str) -> Result<Options, String> {
                     .as_bool()
                     .ok_or_else(|| format!("{key} expects true or false"))?;
                 if Some(enabled) == setting.default_enabled() {
+                    // The default needs no native argument but is still an
+                    // explicit TOML key that a launch flag can mask.
+                    options.insert(name, None);
                     continue;
                 }
                 format!("--{native}")
@@ -149,7 +168,7 @@ fn parse(text: &str) -> Result<Options, String> {
                 format!("--{name}={value}")
             }
         };
-        options.insert(name, arg.into());
+        options.insert(name, Some(arg.into()));
     }
     Ok(options)
 }
@@ -158,7 +177,7 @@ fn parse(text: &str) -> Result<Options, String> {
 // never enable another feature or bypass configuration validation.
 fn merge(
     args: Vec<OsString>,
-    load: impl FnOnce() -> Result<Options, String>,
+    load: impl FnOnce() -> Result<ExplicitOptions, String>,
 ) -> Result<Merged, String> {
     let mut overrides = BTreeMap::new();
     let mut tail = Vec::new();
@@ -209,26 +228,29 @@ fn merge(
         }
         tail.push(arg);
     }
-    let mut options = if help { Options::new() } else { load()? };
+    let mut options = if help {
+        ExplicitOptions::new()
+    } else {
+        load()?
+    };
+    let overridden = overrides.keys().any(|key| options.contains_key(key));
     // Compare the effective TOML contribution, not the raw file or the
     // combined argv. Either CLI spelling of a flag masks its TOML setting.
     let restart_only = options
         .iter()
         .filter(|(key, _)| !overrides.contains_key(*key) && !settings::is_live(key))
-        .map(|(key, arg)| (key.clone(), arg.clone()))
+        .filter_map(|(key, arg)| arg.as_ref().map(|arg| (key.clone(), arg.clone())))
         .collect();
-    for (key, value) in overrides {
-        if let Some(arg) = value {
-            options.insert(key, arg);
-        } else {
-            options.remove(&key);
-        }
-    }
+    options.extend(overrides);
     let args = std::iter::once(program)
-        .chain(options.into_values())
+        .chain(options.into_values().flatten())
         .chain(tail)
         .collect();
-    Ok(Merged { args, restart_only })
+    Ok(Merged {
+        args,
+        restart_only,
+        overridden,
+    })
 }
 
 pub(super) fn arguments(args: Vec<OsString>) -> Result<(Vec<OsString>, Option<Reload>), String> {

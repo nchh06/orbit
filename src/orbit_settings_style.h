@@ -158,5 +158,34 @@ static const char *const css_rules[] = {
     ".orbit-window scale.hybrid-native:focus-visible { outline: 2px solid @orbit_app_accent; }",
     ".orbit-window dropdown.hybrid-native > button { font-size: .86em; padding: 2px 8px 2px 13px; }",
     ".orbit-window.orbit-narrow .hybrid-native.orbit-segments button, .orbit-window.orbit-narrow .hybrid-native.orbit-segments checkbutton { padding: 3px 5px; }",
+    ".orbit-window .orbit-review > button { background: transparent; border-color: @orbit_app_line;"
+    " color: @orbit_app_text; padding: 2px 8px; font-weight: 600; }"
+    ".orbit-window .orbit-review > button:hover, .orbit-window .orbit-review > button:checked {"
+    " background: @orbit_app_wash; border-color: @orbit_app_accent; }"
+    ".orbit-window .orbit-review > button image { color: @orbit_app_muted; }"
+    ".orbit-window .orbit-restart-warning { background: mix(@orbit_app_input,@orbit_app_accent,.10);"
+    " color: @orbit_app_text; border-radius: 7px; border-left: 2px solid @orbit_app_accent;"
+    " font-size: .86em; font-weight: 550; padding: 6px 8px; }"
+    ".orbit-window .orbit-restart-warning image { color: @orbit_app_muted; -gtk-icon-size: 14px; }"
+    ".orbit-window popover.orbit-review-popover > contents { padding: 11px; border-radius: 13px;"
+    " box-shadow: 0 9px 24px alpha(black,.26); }"
+    ".orbit-window .orbit-review-header { padding: 0 0 7px; border-bottom: 1px solid @orbit_app_line; }"
+    ".orbit-window .orbit-review-title { font-weight: 700; letter-spacing: -.015em; }"
+    ".orbit-window .orbit-review-scroll:focus-visible { outline: 1px solid @orbit_app_accent; outline-offset: 1px; }"
+    ".orbit-window .orbit-review-group-title { font-size: .87em; font-weight: 670; }"
+    ".orbit-window .orbit-review-invalid .orbit-review-group-title { color: @orbit_app_error; }"
+    ".orbit-window .orbit-review-validation { padding: 7px 9px; border-radius: 7px; font-size: .88em;"
+    " background: mix(@orbit_app_panel,@orbit_app_error,.10); border: 1px solid @orbit_app_error; }"
+    ".orbit-window .orbit-review-group { border: 1px solid @orbit_app_line; border-radius: 8px; }"
+    ".orbit-window .orbit-review-group > separator { background: alpha(@orbit_app_line,.8); margin: 0 9px; }"
+    ".orbit-window .orbit-review-item { padding: 7px 9px; }"
+    ".orbit-window .orbit-review-item .error { font-size: .88em; }"
+    ".orbit-window .orbit-review-saved, .orbit-window .orbit-review-draft { padding: 5px 7px; border-radius: 5px; }"
+    ".orbit-window .orbit-review-saved { background: @orbit_app_canvas; }"
+    ".orbit-window .orbit-review-draft { background: mix(@orbit_app_input,@orbit_app_accent,.09); }"
+    ".orbit-window .orbit-review-value { font-size: .88em; font-weight: 590; }"
+    ".orbit-window .orbit-review-arrow, .orbit-window .orbit-review-value-caption, .orbit-window .orbit-review-default {"
+    " color: @orbit_app_muted; font-size: .79em; }"
+    ".orbit-window .orbit-review-value-caption { font-weight: 660; }",
     NULL
 };

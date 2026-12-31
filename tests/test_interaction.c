@@ -195,25 +195,25 @@ static void test_control_command(void)
     gboolean expanded;
     init_preview(&p, MOTION_OFF);
     p.focus = ISLAND_FOCUS_GAME;
-    g_assert_nonnull(control_command(ORBIT_TOGGLE, &expanded, &p));
+    g_assert_nonnull(control_command(ORBIT_TOGGLE, &expanded, NULL, &p));
     g_assert_false(p.expanded);
     p.focus = ISLAND_FOCUS_NORMAL;
-    g_assert_null(control_command(ORBIT_EXPAND, &expanded, &p));
+    g_assert_null(control_command(ORBIT_EXPAND, &expanded, NULL, &p));
     g_assert_true(expanded);
     check_pointer(&p);
     g_assert_cmpuint(p.close_id, ==, 0);
     enter(&p);
     pointer_leave(NULL, &p);
     g_assert_cmpuint(p.close_id, !=, 0);
-    g_assert_null(control_command(ORBIT_EXPAND, &expanded, &p));
+    g_assert_null(control_command(ORBIT_EXPAND, &expanded, NULL, &p));
     g_assert_cmpuint(p.close_id, ==, 0);
     enter(&p);
     pointer_leave(NULL, &p);
     fire_timer(&p.close_id);
     g_assert_false(p.expanded);
     p.tools.view.recording = TRUE;
-    g_assert_nonnull(control_command(ORBIT_QUIT, &expanded, &p));
-    g_assert_null(control_command(ORBIT_STATUS, &expanded, &p));
+    g_assert_nonnull(control_command(ORBIT_QUIT, &expanded, NULL, &p));
+    g_assert_null(control_command(ORBIT_STATUS, &expanded, NULL, &p));
     g_assert_false(expanded);
     p.tools.view.recording = FALSE;
     clear_preview(&p);
@@ -230,11 +230,12 @@ static int fixture_reload(void *data, OrbitLiveOptions *options, char *error, si
         .background_opacity = 83,
         .notch_border = 1,
         .volume_step = 9,
+        .overridden = TRUE,
     };
     if (!*reject)
         return 0;
     g_strlcpy(error, "reserve_space requires a restart.", capacity);
-    return 2;
+    return ORBIT_RELOAD_RESTART;
 }
 
 static void test_control_reload(void)
@@ -242,6 +243,7 @@ static void test_control_reload(void)
     enum { COUNTDOWN = 0, TIMER_TOGGLE = 6 };
     Preview p;
     gboolean expanded = FALSE, reject = TRUE;
+    OrbitApplyResult apply;
     TestNotice notice = {.message = {.id = 42, .revision = 27, .app = "Test", .action = TRUE}};
     init_preview(&p, MOTION_DYNAMIC);
     p.scene.hide_border = TRUE;
@@ -264,8 +266,9 @@ static void test_control_reload(void)
     island_timer_action(&p.timer, COUNTDOWN, TIMER_TOGGLE, timer_start);
     g_assert_true(p.timer.modes[0].running);
 
-    g_assert_cmpstr(control_command(ORBIT_RELOAD, &expanded, &p), ==,
+    g_assert_cmpstr(control_command(ORBIT_RELOAD, &expanded, &apply, &p), ==,
                     "reserve_space requires a restart.");
+    g_assert_cmpint(apply, ==, ORBIT_APPLY_RESTART);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0);
     g_assert_cmpfloat(p.scene.surface_opacity, ==, 1.0);
     g_assert_cmpint(p.interaction.volume_step, ==, default_interaction.volume_step);
@@ -274,10 +277,12 @@ static void test_control_reload(void)
 
     reject = FALSE;
     p.notice_press.hit = NOTICE_ACTION;
-    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &p));
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_cmpint(apply, ==, ORBIT_APPLY_UNCONFIRMED);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0);
     p.notice_press.hit = 0;
-    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &p));
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &apply, &p));
+    g_assert_cmpint(apply, ==, ORBIT_APPLY_OVERRIDDEN);
     g_assert_true(expanded);
     g_assert_cmpuint(p.scene.background_rgb, ==, 0x01112233);
     g_assert_cmpuint(p.scene.accent_rgb, ==, 0x01445566);

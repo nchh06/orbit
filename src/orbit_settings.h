@@ -5,6 +5,9 @@
 typedef struct {
     const char *key, *label, *description, *value, *choices;
     int group, kind, min, max, live, explicit_value;
+    /* Values include inherited defaults; explicit flags distinguish a reset. */
+    const char *saved_value;
+    int saved_explicit, changed;
 } OrbitSettingRow;
 /* group: General, Appearance, Motion, Media, Notifications, Calendar, Shelf,
  * Quick Tools, Advanced (0..8). kind: 0 bool ("true"/"false"), 1 integer,
@@ -14,6 +17,10 @@ int orbit_settings_row(void *ctx, int index, int vi, OrbitSettingRow *out);
 /* Empty when editable; otherwise a localized explanation, valid until mutation. */
 const char *orbit_settings_reason(void *ctx, int index, int vi);
 int orbit_settings_dirty(void *ctx);
+/* Validate the combined draft without writing it or clearing earlier errors. */
+int orbit_settings_review_valid(void *ctx);
+/* On-demand disk check before retrying a saved configuration, never on redraw. */
+int orbit_settings_can_retry(void *ctx);
 /* Describes this draft, not the state or CLI overrides of a running overlay. */
 int orbit_settings_writable(void *ctx);
 /* Empty string = no error. Copy before next action. */

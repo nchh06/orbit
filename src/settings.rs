@@ -28,6 +28,9 @@ struct Row {
     max: c_int,
     live: c_int,
     explicit_value: c_int,
+    saved_value: *const c_char,
+    saved_explicit: c_int,
+    changed: c_int,
 }
 
 struct Control {
@@ -38,6 +41,8 @@ struct Control {
     choices: CString,
     value: CString,
     explicit: bool,
+    // Only edited rows need a second display value.
+    before: Option<(CString, bool)>,
 }
 
 fn string(text: &str) -> CString {
@@ -63,6 +68,7 @@ impl Control {
             choices: string(&choices),
             value: CString::default(),
             explicit: false,
+            before: None,
         }
     }
 
@@ -73,7 +79,15 @@ impl Control {
     fn refresh(&mut self, draft: Option<&Draft>) {
         let value = draft.and_then(|d| d.get(self.key()));
         self.explicit = value.is_some();
-        self.value = match self.item.kind {
+        self.value = self.display_value(value);
+        self.before = draft.filter(|d| d.changed(self.key())).map(|d| {
+            let original = d.original(self.key());
+            (self.display_value(original), original.is_some())
+        });
+    }
+
+    fn display_value(&self, value: Option<&Value>) -> CString {
+        match self.item.kind {
             Kind::Bool => {
                 let enabled = value
                     .and_then(Value::as_bool)
@@ -96,10 +110,16 @@ impl Control {
                     .or(default)
                     .unwrap_or_default(),
             ),
-        };
+        }
     }
 
     fn row(&self, lang: usize) -> Row {
+        let (saved_value, saved_explicit) = self
+            .before
+            .as_ref()
+            .map_or((self.value.as_ptr(), self.explicit), |(text, explicit)| {
+                (text.as_ptr(), *explicit)
+            });
         let (kind, min, max) = match self.item.kind {
             Kind::Bool => (0, 0, 0),
             Kind::Range(_, min, max) => (1, min, max),
@@ -118,6 +138,9 @@ impl Control {
             max,
             live: settings::is_live(self.item.name()).into(),
             explicit_value: self.explicit.into(),
+            saved_value,
+            saved_explicit: saved_explicit.into(),
+            changed: self.before.is_some().into(),
         }
     }
 
@@ -280,6 +303,20 @@ extern "C" fn orbit_settings_count(ctx: *mut c_void) -> c_int {
 extern "C" fn orbit_settings_dirty(ctx: *mut c_void) -> c_int {
     callback(ctx, 0, |w| {
         w.draft.as_ref().is_some_and(Draft::is_dirty).into()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn orbit_settings_review_valid(ctx: *mut c_void) -> c_int {
+    callback(ctx, 0, |w| {
+        w.draft.as_ref().is_some_and(Draft::review_valid).into()
+    })
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn orbit_settings_can_retry(ctx: *mut c_void) -> c_int {
+    callback(ctx, 0, |w| {
+        w.draft.as_ref().is_some_and(Draft::can_retry).into()
     })
 }
 

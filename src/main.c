@@ -4062,10 +4062,13 @@ static void apply_live_options(Preview *p, const OrbitLiveOptions *options)
         gtk_widget_queue_draw(gtk_window_get_child(p->notice_window));
 }
 
-static const char *control_command(OrbitCommand command, gboolean *expanded, gpointer data)
+static const char *control_command(OrbitCommand command, gboolean *expanded,
+                                   OrbitApplyResult *apply, gpointer data)
 {
     Preview *p = data;
     *expanded = p->expanded;
+    if (apply)
+        *apply = ORBIT_APPLY_UNCONFIRMED;
     if (command == ORBIT_STATUS)
         return NULL;
     /* A notification release still uses the coordinates captured at press time. */
@@ -4077,11 +4080,17 @@ static const char *control_command(OrbitCommand command, gboolean *expanded, gpo
         LiveSettings native = {0};
         OrbitLiveOptions options = { .native = &native };
         p->reload_error[0] = '\0';
-        if (p->reload(p->reload_data, &options, p->reload_error, sizeof p->reload_error)) {
+        const int status = p->reload(p->reload_data, &options, p->reload_error,
+                                     sizeof p->reload_error);
+        if (status) {
+            if (apply && status == ORBIT_RELOAD_RESTART)
+                *apply = ORBIT_APPLY_RESTART;
             p->reload_error[sizeof p->reload_error - 1] = '\0';
             return *p->reload_error ? p->reload_error : "Could not reload the configuration.";
         }
         apply_live_options(p, &options);
+        if (apply)
+            *apply = options.overridden ? ORBIT_APPLY_OVERRIDDEN : ORBIT_APPLY_CONFIRMED;
         return NULL;
     }
     if (command == ORBIT_QUIT) {

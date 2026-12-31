@@ -6,7 +6,8 @@ fn merged(text: &str, args: &[&str]) -> Vec<OsString> {
     let args = std::iter::once("orbit")
         .chain(args.iter().copied())
         .map(OsString::from);
-    merge(args.collect(), || parse(text)).unwrap().args
+    let merged = merge(args.collect(), || parse_explicit(text)).unwrap();
+    merged.args
 }
 
 #[test]
@@ -107,13 +108,14 @@ fn invalid_inputs_do_not_leak_secret_values() {
         let error = parse(text).unwrap_err();
         assert!(!error.contains("private"));
     }
-    assert!(merge(vec!["orbit".into(), "--webcam=false".into()], || parse("")).is_err());
+    let args = vec!["orbit".into(), "--webcam=false".into()];
+    assert!(merge(args, || parse_explicit("")).is_err());
 }
 
 #[test]
 fn launch_options_cannot_turn_into_commands() {
     let args = ["orbit", "--no-webcam", "quit"].map(OsString::from);
-    assert!(merge(args.into(), || parse("")).is_err());
+    assert!(merge(args.into(), || parse_explicit("")).is_err());
     assert_eq!(
         merged("", &["--game-apps", "quit"]),
         ["orbit", "--game-apps", "quit"]
@@ -191,10 +193,10 @@ fn reload_accepts_live_changes_and_removals() {
         file.write("motion = 'off'\nwebcam = true");
         Ok(17)
     });
-    assert_eq!(result, Ok(17));
+    assert_eq!(result, Ok((17, false)));
     assert_eq!(
         reload.check(Ok).unwrap_err(),
-        "Restart Orbit to apply changes to: webcam."
+        ReloadError::Restart("Restart Orbit to apply changes to: webcam.".into())
     );
 }
 
@@ -209,14 +211,16 @@ fn saved_restart_change_blocks_later_live_edits_until_reverted() {
         ));
         assert_eq!(
             reload.check(Ok).unwrap_err(),
-            "Restart Orbit to apply changes to: webcam."
+            ReloadError::Restart("Restart Orbit to apply changes to: webcam.".into())
         );
     }
     file.write("background_color = '#112233'\nexpanded_clock = false");
+    let (args, overridden) = reload.check(Ok).unwrap();
     assert_eq!(
-        reload.check(Ok).unwrap(),
+        args,
         ["orbit", "--background-color=#112233", "--no-expanded-clock"]
     );
+    assert!(!overridden);
 }
 
 #[test]
@@ -239,7 +243,8 @@ fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
     file.write(
         "motion = 'dynamic'\noffset_y = 9\nwebcam = false\ncover_accent = false\nvolume_step = 2",
     );
-    let candidate = reload.unwrap().check(Ok).unwrap();
+    let (candidate, overridden) = reload.unwrap().check(Ok).unwrap();
+    assert!(overridden);
     assert_eq!(candidate, startup);
     assert_eq!(
         candidate,
@@ -256,6 +261,26 @@ fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
 }
 
 #[test]
+fn reload_only_reports_overrides_for_explicit_keys_in_the_validated_snapshot() {
+    let file = ConfigFile::new("background_opacity = 80");
+    let (_, reload) = file.launch(&["--webcam"]).unwrap();
+    let reload = reload.unwrap();
+    assert_eq!(reload.check(|_| Ok(())).unwrap(), ((), false));
+
+    // A boolean equal to the built-in default is still an explicit file key.
+    file.write("background_opacity = 80\nwebcam = false");
+    assert_eq!(
+        reload.check(|args| {
+            assert_eq!(args, ["orbit", "--background-opacity=80", "--webcam"]);
+            file.write("background_opacity = 90");
+            Ok(())
+        }),
+        Ok(((), true))
+    );
+    assert_eq!(reload.check(|_| Ok(())).unwrap(), ((), false));
+}
+
+#[test]
 fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
     let file = ConfigFile::new("motion = 'smooth'\nwebcam = true");
     let (_, reload) = file.launch(&[]).unwrap();
@@ -264,17 +289,17 @@ fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
     let diagnostic = "Native diagnostic — use --help.\n";
     assert_eq!(
         reload.check::<()>(|_| Err(diagnostic.into())).unwrap_err(),
-        diagnostic
+        ReloadError::Invalid(diagnostic.into())
     );
     assert_eq!(
         reload.check(|_| Ok(())).unwrap_err(),
-        "Restart Orbit to apply changes to: monitor_mode, webcam."
+        ReloadError::Restart("Restart Orbit to apply changes to: monitor_mode, webcam.".into())
     );
 
     file.write("motion = 'private");
     assert_eq!(
         reload.check::<()>(|_| unreachable!()).unwrap_err(),
-        format!("{}: invalid TOML near line 1", file.0.display())
+        ReloadError::Invalid(format!("{}: invalid TOML near line 1", file.0.display()))
     );
 }
 

@@ -114,8 +114,19 @@ impl Draft {
         Ok(())
     }
 
-    fn original(&self, key: &str) -> Option<&Value> {
+    pub(crate) fn original(&self, key: &str) -> Option<&Value> {
         self.saved.as_ref()?.as_table().get(key)?.as_value()
+    }
+
+    pub(crate) fn changed(&self, key: &str) -> bool {
+        self.edits.contains_key(key)
+    }
+
+    pub(crate) fn can_retry(&self) -> bool {
+        !self.is_dirty()
+            && self.saved.as_ref().is_some_and(
+                |saved| matches!(disk::read(&self.path), Ok(Some(text)) if text == saved.raw()),
+            )
     }
 
     pub fn get(&self, key: &str) -> Option<&Value> {
@@ -235,6 +246,10 @@ impl Draft {
             }
         }
         text
+    }
+
+    pub(crate) fn review_valid(&self) -> bool {
+        document(self.text()).is_ok()
     }
 
     pub fn save(&mut self) -> Result<(), Error> {

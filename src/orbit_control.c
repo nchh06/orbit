@@ -4,11 +4,18 @@
 
 #define INTERFACE "io.github.nchh06.Orbit.Control1"
 #define OBJECT_PATH "/io/github/nchh06/Orbit"
+#define RELOAD_WITH_STATUS "ReloadWithStatus"
 
 static const char *const commands[] = {
     [ORBIT_TOGGLE] = "toggle", [ORBIT_EXPAND] = "expand",
     [ORBIT_COLLAPSE] = "collapse", [ORBIT_STATUS] = "status", [ORBIT_QUIT] = "quit",
     [ORBIT_RELOAD] = "reload"
+};
+
+static const char *const apply_status[] = {
+    [ORBIT_APPLY_CONFIRMED] = "applied", [ORBIT_APPLY_RESTART] = "restart",
+    [ORBIT_APPLY_UNCONFIRMED] = "unconfirmed", [ORBIT_APPLY_OVERRIDDEN] = "overridden",
+    [ORBIT_APPLY_MISMATCH] = "mismatch"
 };
 
 static gboolean parse_command(const char *name, OrbitCommand *out)
@@ -55,8 +62,9 @@ gboolean orbit_control_reload_async(GDBusConnection *bus, const char *display,
     g_autofree char *file = config_file();
     if (!name || !file || !g_utf8_validate(file, -1, NULL))
         return FALSE;
-    g_dbus_connection_call(bus, name, OBJECT_PATH, INTERFACE, "ReloadIfCurrent",
-        g_variant_new("(s)", file), G_VARIANT_TYPE("(b)"),
+    /* The old method returns the expanded state, not an apply status. */
+    g_dbus_connection_call(bus, name, OBJECT_PATH, INTERFACE, RELOAD_WITH_STATUS,
+        g_variant_new("(s)", file), G_VARIANT_TYPE("(s)"),
         G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, callback, data);
     return TRUE;
 }
@@ -65,14 +73,15 @@ OrbitApplyResult orbit_control_reload_finish(GDBusConnection *bus, GAsyncResult 
 {
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, result, &error);
-    /* The boolean is the bar's expanded state, not a success flag. */
-    if (reply)
-        return ORBIT_APPLY_CONFIRMED;
+    if (reply) {
+        const char *status;
+        g_variant_get(reply, "(&s)", &status);
+        for (guint i = 0; i < G_N_ELEMENTS(apply_status); ++i)
+            if (g_strcmp0(status, apply_status[i]) == 0)
+                return (OrbitApplyResult)i;
+    }
     if (no_owner(error))
         return ORBIT_APPLY_NOT_RUNNING;
-    if (g_dbus_error_strip_remote_error(error) &&
-        g_str_has_prefix(error->message, "Restart Orbit to apply changes to:"))
-        return ORBIT_APPLY_RESTART;
     return ORBIT_APPLY_UNCONFIRMED;
 }
 
@@ -124,11 +133,16 @@ static void handle_command(GDBusConnection *bus, const char *sender, const char 
     const char *name;
     OrbitCommand command;
     g_variant_get(args, "(&s)", &name);
-    if (g_str_equal(method, "ReloadIfCurrent")) {
+    const gboolean with_status = g_str_equal(method, RELOAD_WITH_STATUS);
+    if (with_status || g_str_equal(method, "ReloadIfCurrent")) {
         g_autofree char *file = config_file();
         if (g_strcmp0(name, file) != 0) {
-            g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR,
-                G_DBUS_ERROR_FAILED, "Orbit is using a different configuration file.");
+            if (with_status)
+                g_dbus_method_invocation_return_value(call,
+                    g_variant_new("(s)", apply_status[ORBIT_APPLY_MISMATCH]));
+            else
+                g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR,
+                    G_DBUS_ERROR_FAILED, "Orbit is using a different configuration file.");
             return;
         }
         command = ORBIT_RELOAD;
@@ -138,8 +152,12 @@ static void handle_command(GDBusConnection *bus, const char *sender, const char 
         return;
     }
     gboolean expanded = FALSE;
-    const char *error = control->dispatch(command, &expanded, control->data);
-    if (error)
+    OrbitApplyResult apply = ORBIT_APPLY_UNCONFIRMED;
+    const char *error = control->dispatch(command, &expanded, with_status ? &apply : NULL,
+                                          control->data);
+    if (with_status)
+        g_dbus_method_invocation_return_value(call, g_variant_new("(s)", apply_status[apply]));
+    else if (error)
         g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error);
     else
         g_dbus_method_invocation_return_value(call, g_variant_new("(b)", expanded));
@@ -162,6 +180,8 @@ OrbitControl *orbit_control_start(const char *display, OrbitDispatch dispatch, g
         "<arg type='s' direction='in'/><arg type='b' direction='out'/>"
         "</method><method name='ReloadIfCurrent'>"
         "<arg type='s' direction='in'/><arg type='b' direction='out'/>"
+        "</method><method name='" RELOAD_WITH_STATUS "'>"
+        "<arg name='file' type='s' direction='in'/><arg name='status' type='s' direction='out'/>"
         "</method></interface></node>", &error) : NULL;
     g_autofree OrbitControl *control = g_new0(OrbitControl, 1);
     if (info)

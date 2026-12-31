@@ -151,6 +151,94 @@ impl Drop for Fixture {
 }
 
 #[test]
+fn review_tracks_only_edits_including_resets_and_explicit_defaults() {
+    let mut f = Fixture::new("review");
+    let path = f.dir.join("orbit/config.toml");
+    let rows = |f: &Fixture| {
+        f.window
+            .controls
+            .iter()
+            .filter_map(|control| {
+                let row = control.row(0);
+                if row.changed == 0 {
+                    return None;
+                }
+                // SAFETY: copy both strings from the borrowed control before editing.
+                let text = |p| unsafe { CStr::from_ptr(p) }.to_str().unwrap().to_owned();
+                Some((
+                    text(row.key),
+                    (
+                        text(row.saved_value),
+                        row.saved_explicit,
+                        text(row.value),
+                        row.explicit_value,
+                        row.live,
+                    ),
+                ))
+            })
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    assert!(rows(&f).is_empty());
+    f.set("offset_y", c"45");
+    f.set("webcam", c"true");
+    let edits = rows(&f);
+    assert_eq!(edits.len(), 2);
+    assert_eq!(edits["offset_y"], ("45".into(), 0, "45".into(), 1, 1));
+    assert_eq!(edits["webcam"], ("false".into(), 0, "true".into(), 1, 0));
+    assert!(!path.exists());
+    f.action(SAVE, 0, c"");
+    assert!(rows(&f).is_empty());
+    f.set("offset_y", c"8");
+    f.set("offset_y", c"45");
+    assert!(rows(&f).is_empty());
+    f.action(RESET_ALL, 0, c"");
+    assert_eq!(rows(&f)["webcam"], ("true".into(), 1, "false".into(), 0, 0));
+    assert_eq!(rows(&f)["offset_y"], ("45".into(), 1, "45".into(), 0, 1));
+    f.action(DISCARD, 0, c"");
+    assert!(rows(&f).is_empty());
+    assert!(!path.with_extension("toml.bak").exists());
+}
+
+#[test]
+fn review_checks_combined_constraints_without_saving() {
+    let mut f = Fixture::new("invalid-review");
+    let valid = |f: &mut Fixture| orbit_settings_review_valid((&raw mut f.window).cast()) != 0;
+    f.set("app_notifications", c"true");
+    assert!(!valid(&mut f));
+    f.set("notification_backend", c"mirror");
+    assert!(valid(&mut f));
+    f.set("accent_color", c"not a color");
+    assert!(!valid(&mut f));
+    assert_eq!(f.value("accent_color"), "not a color");
+    assert!(!f.dir.join("orbit/config.toml").exists());
+}
+
+#[test]
+fn retry_checks_snapshot_without_writing_or_discarding_edits() {
+    let mut f = Fixture::new("retry");
+    let ready = |f: &mut Fixture| orbit_settings_can_retry((&raw mut f.window).cast()) != 0;
+    let path = f.dir.join("orbit/config.toml");
+    let backup = path.with_extension("toml.bak");
+    assert!(!ready(&mut f));
+    f.set("offset_y", c"9");
+    f.action(SAVE, 0, c"");
+    f.set("offset_y", c"10");
+    f.action(SAVE, 0, c"");
+    assert!(ready(&mut f));
+    f.set("offset_y", c"11");
+    assert!(!ready(&mut f));
+    assert_eq!(f.value("offset_y"), "11");
+    f.action(DISCARD, 0, c"");
+    assert!(ready(&mut f));
+    fs::write(&path, "# external\n").unwrap();
+    assert!(!ready(&mut f));
+    assert_eq!(fs::read_to_string(&path).unwrap(), "# external\n");
+    assert_eq!(fs::read_to_string(backup).unwrap(), "offset_y = 9\n");
+    fs::remove_file(path).unwrap();
+    assert!(!ready(&mut f));
+}
+
+#[test]
 fn availability_covers_the_catalog_without_locking_independent_controls() {
     let mut draft = Fixture::new("coverage");
     let keys: Vec<_> = draft

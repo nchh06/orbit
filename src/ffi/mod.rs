@@ -1,4 +1,4 @@
-use crate::config::Reload;
+use crate::config::{Reload, ReloadError};
 use std::ffi::{OsString, c_char, c_int, c_void};
 use std::os::unix::ffi::OsStringExt;
 use std::process::ExitCode;
@@ -16,6 +16,7 @@ pub(crate) struct OrbitLiveOptions {
     notch_border: c_int,
     cover_accent: c_int,
     volume_step: c_int,
+    overridden: c_int,
     native: *mut c_void,
 }
 
@@ -118,13 +119,15 @@ unsafe extern "C" fn reload_callback(
     error: *mut c_char,
     cap: usize,
 ) -> c_int {
-    let report = |message: &str| {
+    // Match OrbitReload's status in orbit_control.h.
+    const RESTART: c_int = 2;
+    let report = |message: &str, status| {
         // SAFETY: this buffer is borrowed from C for this callback only.
         unsafe { write_error(error, cap, message) };
-        1
+        status
     };
     if ctx.is_null() || options.is_null() {
-        return report("Invalid reload request");
+        return report("Invalid reload request", 1);
     }
     // SAFETY: run lends the reload state to C until its event loop returns.
     let reload = unsafe { &*ctx.cast::<Reload>() };
@@ -132,7 +135,8 @@ unsafe extern "C" fn reload_callback(
     // this callback returns. The caller ignores the snapshot on failure.
     let native = unsafe { (*options).native };
     match std::panic::catch_unwind(|| reload.check(|args| validate_reload(args, native))) {
-        Ok(Ok(live)) => {
+        Ok(Ok((mut live, overridden))) => {
+            live.overridden = c_int::from(overridden);
             // SAFETY: C provides writable storage for the result and error.
             unsafe {
                 options.write(live);
@@ -140,8 +144,9 @@ unsafe extern "C" fn reload_callback(
             }
             0
         }
-        Ok(Err(message)) => report(&message),
-        Err(_) => report("Could not reload Orbit configuration"),
+        Ok(Err(ReloadError::Invalid(message))) => report(&message, 1),
+        Ok(Err(ReloadError::Restart(message))) => report(&message, RESTART),
+        Err(_) => report("Could not reload Orbit configuration", 1),
     }
 }
 

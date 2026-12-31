@@ -121,6 +121,14 @@ expect_server_pid() {
         fail "expected Orbit control service PID $server, got $reply"
 }
 
+expect_apply() {
+    local expected=$1 file=${2:-$server_config} reply
+    reply=$(gdbus call --session --timeout 2 --dest "$control_name" \
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadWithStatus" "$file") ||
+        fail 'Settings reload did not return a status'
+    [[ $reply == "('$expected',)" ]] || fail "expected Settings status $expected, got $reply"
+}
+
 if [[ ${1:-} == rust ]]; then
     # Only the server should read its launch config, and only on launch/reload.
     mkdir -p -- "${server_config%/*}" "$client_config_home/orbit"
@@ -192,6 +200,8 @@ if [[ ${1:-} == rust ]]; then
         fail 'accepted a different Settings file'
     fi
     [[ $reply == *'different configuration file'* ]] || fail "unexpected guard error: $reply"
+    expect_apply mismatch "$client_config_home/orbit/config.toml"
+    expect_apply unconfirmed
     expect_exit 1 reload
     expect_error 'invalid TOML'
     expect_status expanded
@@ -200,6 +210,13 @@ if [[ ${1:-} == rust ]]; then
     replace_server_config 'notch_border = true' 'background_color = "#334466"'
     reply=$("${guard[@]}" "$server_config") || fail 'matching Settings file rejected'
     [[ $reply == '(true,)' ]] || fail "unexpected reload reply: $reply"
+    # An unrelated launch flag is not an override, even if the bar is closed.
+    expect_exit 0 collapse
+    reply=$("${guard[@]}" "$server_config") || fail 'matching Settings file rejected'
+    [[ $reply == '(false,)' ]] || fail "unexpected collapsed reload reply: $reply"
+    expect_apply applied
+    expect_status collapsed
+    expect_exit 0 expand
     expect_reload
     replace_server_config 'notch_border = false' 'accent_color = "#77ddcc"'
     expect_reload
@@ -207,6 +224,7 @@ if [[ ${1:-} == rust ]]; then
 
     # Launch --motion dynamic must mask the file's motion setting.
     replace_server_config 'background_opacity = 80' 'volume_step = 9' 'motion = "off"'
+    expect_apply overridden
     expect_reload
 
     replace_server_config 'reserve_space = true' 'offset_y = 12' 'expanded_clock = false' \
@@ -214,13 +232,16 @@ if [[ ${1:-} == rust ]]; then
         'page_order = "home,time,shelf,calendar,quick,notifications"' 'battery = false'
     expect_reload
     expect_server_pid
-    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'monitor_mode = "all"'
+    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'monitor_mode = "all"' \
+        'motion = "off"'
+    expect_apply restart
     expect_exit 1 reload
     expect_error monitor_mode
     expect_error restart
     expect_status expanded
 
-    replace_server_config 'background_opacity = 10'
+    replace_server_config 'background_opacity = 10' 'motion = "off"'
+    expect_apply unconfirmed
     expect_exit 1 reload
     expect_error background_opacity --background-opacity
     expect_status expanded
@@ -233,6 +254,7 @@ if [[ ${1:-} == rust ]]; then
     done
     # Removing the file reverts to defaults, still subject to launch options.
     rm -- "$server_config"
+    expect_apply applied
     expect_reload
     expect_server_pid
 else
