@@ -82,36 +82,70 @@ static const Interaction default_interaction = {
 
 /* Only configuration data crosses the validation boundary. No pointers to
  * the temporary parser, GTK objects or mutable session state are copied. */
+typedef enum { OUTPUT_AUTO, OUTPUT_FIXED, OUTPUT_POINTER, OUTPUT_ALL } OutputMode;
+
 typedef struct LiveSettings {
     Interaction interaction;
     Motion motion;
     IslandPage default_page, page_order[6];
     char font_family[129], clock_font[129], font_weight[16], cover_shape[16];
+    IslandFavoriteIds favorite_apps;
     int offset, ui_scale, corner_radius, font_scale, cover_scale, cover_radius;
-    int close_delay_ms, low_threshold;
+    int close_delay_ms, low_threshold, banner_seconds;
+    gboolean no_brightness, no_brightness_control, no_caps, no_extra_locks, no_keyboard_light;
+    gboolean no_layout, no_fcitx, no_profile, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
+    gboolean no_wifi, no_bluetooth, no_headset, no_hide_fullscreen, no_hide_games;
+    char *game_apps, *hide_exceptions;
+    guint game_allow, fullscreen_allow;
     gboolean reserve_space, shelf_edge, shadow, no_expanded_clock, no_resume_page;
     gboolean no_page_transition, no_context_open, no_button_hover, auto_sliders;
     gboolean no_month_slide, lunar_dates, no_shelf_add, no_shelf_paste;
     gboolean no_timer_progress, no_timer_alerts, banner_hold, banner_close;
+    gboolean time_tools;
+    int countdown, focus_minutes, break_minutes;
+    guint shelf_capacity;
     gboolean no_media_alerts, no_mic_level, no_device_alerts, no_audio_alerts, no_dnd_alerts;
     gboolean no_shuffle_control, no_repeat_control, no_cover_transition, no_player_badge;
     gboolean cover_zoom, cover_vinyl, blur_enabled, no_spectrum;
     gboolean show_battery, no_power_alerts, no_low_battery;
+    gboolean app_dnd, no_native_sound, no_fullscreen_alerts, no_quick_dnd, no_favorites;
+    guint quick_controls_mask, quick_metrics_mask;
+    gboolean no_quick_tools, quick_gpu_probe, clipboard_history, no_shelf_thumbnails;
+    IslandCameraSettings camera_settings;
+    gboolean no_media_volume, no_artwork, no_player_switcher, no_tab_sources;
+    gboolean no_raise_player, synced_lyrics, no_calendar, calendar_events;
+    guint calendar_holiday_groups;
+    OutputMode output_mode;
+    char *monitor_connector;
+    gboolean touchpad;
+    gboolean no_app_fallback, no_notification_center, hide_app_content;
+    char *allow_apps, *block_apps;
 } LiveSettings;
+
+static void live_settings_clear(LiveSettings *live)
+{
+    g_clear_pointer(&live->game_apps, g_free);
+    g_clear_pointer(&live->hide_exceptions, g_free);
+    g_clear_pointer(&live->monitor_connector, g_free);
+    g_clear_pointer(&live->allow_apps, g_free);
+    g_clear_pointer(&live->block_apps, g_free);
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(LiveSettings, live_settings_clear)
 
 typedef struct {
     char live_family[129], live_clock[129], live_weight[16], live_shape[16];
     GtkWindow *window;
     GtkWindow *notice_window;
     GtkWidget *area;
-    const char *connector;
+    char *connector;
     gboolean follow_pointer, all_monitors, touchpad;
     IslandPointer *pointer_watch;
     IslandVisibility *visibility;
     GHashTable *focus_outputs;
     IslandFocus focus;
     gboolean no_hide_games, no_hide_fullscreen, focus_deferred;
-    const char *game_apps, *hide_exceptions;
+    char *game_apps, *hide_exceptions;
     guint game_allow, fullscreen_allow;
     GListModel *monitors;
     GList *pending_connectors;
@@ -131,7 +165,10 @@ typedef struct {
     IslandSources *sources;
     IslandTimer timer;
     IslandTools tools;
+    IslandFavoriteIds favorite_apps; /* Applied (visible) favorites only. */
+    gboolean no_quick_dnd, no_quick_tools;
     IslandAgenda *agenda, *selected_agenda;
+    gboolean personal_calendar_events;
     gboolean no_month_slide, no_page_transition;
     gint64 month_started;
     gboolean no_timer_progress, no_timer_alerts;
@@ -144,7 +181,7 @@ typedef struct {
     IslandLyrics *lyrics;
     guint64 lyrics_revision;
     gboolean no_player_switcher, no_raise_player, no_shuffle_control, no_repeat_control;
-    gboolean tab_lookup;
+    gboolean no_artwork, synced_lyrics, no_tab_sources, tab_lookup;
     gboolean cover_accent, no_cover_transition;
     gboolean cover_zoom, blur_enabled, spinning;
     gint64 spin_frame, zoom_started;
@@ -174,7 +211,8 @@ typedef struct {
     guint banner_id;
     gint64 banner_until, banner_sample;
     int banner_seconds;
-    gboolean banner_hold, app_fallback;
+    gboolean banner_hold, app_fallback, no_native_sound;
+    gboolean app_dnd; /* Configured value; tools.view.state[3] is session DND. */
     char notice[128];
     IslandEvents events;
     IslandEventKind notice_kind;
@@ -192,6 +230,8 @@ typedef struct {
     gint64 notice_until;
     guint power_id, sensors_id;
     char *brightnessctl, *screen_device;
+    gboolean no_brightness_control, no_profile, no_layout, no_fcitx;
+    gboolean no_wifi, no_bluetooth, no_headset;
     guint screen_write_id, screen_child_id;
     gboolean no_power_alerts, no_low_battery, no_brightness, no_caps;
     gboolean no_extra_locks, no_keyboard_light, no_media_alerts, no_media_volume, no_mic_level;
@@ -200,7 +240,7 @@ typedef struct {
     guint64 last_track;
     int last_volume;
     GDBusConnection *profile_bus;
-    guint profile_watch;
+    guint profile_watch, profile_signal;
     GdkDevice *layout_keyboard;
     gulong layout_watch;
     IslandFcitx *fcitx;
@@ -319,6 +359,7 @@ static gboolean has_visible_output(const Preview *p)
 
 static void sync_focus(Preview *p);
 static void finish_deferred_focus(Preview *p);
+static void sync_visibility_watch(Preview *p, gboolean policy_changed);
 
 static void queue_compact_draw(Preview *p)
 {
@@ -605,8 +646,18 @@ static gboolean calendar_events_changed(gpointer data)
         island_agenda_snapshot(agenda, &events);
     for (guint i = 0; i < G_N_ELEMENTS(p->panel.events); i++)
         p->panel.events[i] = events.agenda_holidays ? NULL : events.agenda_lines[i];
-    gtk_widget_queue_draw(p->area);
+    if (p->area)
+        gtk_widget_queue_draw(p->area);
     return G_SOURCE_REMOVE;
+}
+
+static char *helper_beside_executable(const char *name)
+{
+    g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
+    if (!exe)
+        return NULL;
+    g_autofree char *dir = g_path_get_dirname(exe);
+    return g_build_filename(dir, name, NULL);
 }
 
 static void retarget_geometry(Preview *p, IslandMediaSnapshot media, double duration_us);
@@ -699,6 +750,7 @@ static gboolean update_clock(gpointer data)
     g_date_time_unref(now);
     if (strcmp(p->clock, next) != 0) {
         if (p->expanded) {
+            memset(p->panel.events, 0, sizeof p->panel.events);
             island_agenda_refresh(p->agenda);
             island_agenda_refresh(p->selected_agenda);
             calendar_events_changed(p);
@@ -764,7 +816,7 @@ static IslandScene scene_now(const Preview *p)
         scene.previous_cover = NULL;
     scene.cover_progress = scene.previous_cover ?
         CLAMP((now - p->cover_started) / (double)COVER_FADE_US, 0., 1.) : 1.;
-    if (p->lyrics && p->expanded && scene.page == PAGE_HOME &&
+    if (p->synced_lyrics && p->lyrics && p->expanded && scene.page == PAGE_HOME &&
         scene.media.track_revision == p->lyrics_revision)
         scene.lyric = island_lyrics_line(p->lyrics, scene.media.position_us);
     scene.audio = display_audio(p, now);
@@ -1335,11 +1387,11 @@ static GtkWindow *create_notice_window(Preview *p)
 
 static void sync_notice_layer(Preview *p)
 {
-    if (!p->window || p->no_fullscreen_alerts)
+    if (!p->window)
         return;
     /* The compact overlay cannot contain an expanded frame. Keep the
      * closing animation on the main surface until it has collapsed. */
-    const gboolean show = !p->expanded && p->scene.expansion == 0 &&
+    const gboolean show = !p->no_fullscreen_alerts && !p->expanded && p->scene.expansion == 0 &&
         (p->feedback != ISLAND_AUDIO_FEEDBACK_NONE || p->scene.system_notice ||
          (p->focus != ISLAND_FOCUS_NORMAL && p->scene.app_name && alert_allowed(p, ALERT_APPS)));
     if (show && !p->notice_window)
@@ -1387,10 +1439,12 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
         p->gauge_started = 0;
         p->scene.display_gauges_animated = FALSE;
     }
-    if (metrics_visible && !p->display_metrics) {
+    const guint32 mask = display_metric_mask(p);
+    if (metrics_visible && !island_controls_matches(p->display_metrics, 0, mask)) {
+        g_clear_pointer(&p->display_metrics, island_controls_free);
         p->scene.display_cpu = p->scene.display_ram = -1;
         p->scene.display_temp = p->scene.display_gpu = -1;
-        p->display_metrics = island_controls_new(0, display_metric_mask(p));
+        p->display_metrics = island_controls_new(0, mask);
         update_display_metrics(p);
     } else if (!metrics_visible) {
         g_clear_pointer(&p->display_metrics, island_controls_free);
@@ -1484,6 +1538,17 @@ static void cancel_notice(Preview *p, IslandEventKind kind, guint64 source)
 {
     island_events_cancel(&p->events, kind, source);
     if (notice_active(p) && kind == p->notice_kind && source == p->notice_source)
+        clear_notice(p);
+}
+
+static void cancel_sensor_notices(Preview *p, IslandEventKind kind)
+{
+    guint kept = 0;
+    for (guint i = 0; i < p->events.count; ++i)
+        if (p->events.items[i].kind != kind)
+            p->events.items[kept++] = p->events.items[i];
+    p->events.count = kept;
+    if (notice_active(p) && p->notice_kind == kind)
         clear_notice(p);
 }
 
@@ -1647,6 +1712,9 @@ static void radio_notice(IslandRadioEvent kind, const char *label, guint64 sourc
     submit_source_notice(p, type, source, label, 0, -1, FALSE);
 }
 
+#define PROFILE_NAME "org.freedesktop.UPower.PowerProfiles"
+#define PROFILE_PATH "/org/freedesktop/UPower/PowerProfiles"
+
 static void profile_changed(GDBusConnection *bus, const char *sender, const char *path,
                             const char *iface, const char *signal, GVariant *params, gpointer data)
 {
@@ -1662,6 +1730,33 @@ static void profile_changed(GDBusConnection *bus, const char *sender, const char
                         g_str_equal(profile, "power-saver") ? "Nguồn · Tiết kiệm" : NULL;
     if (label)
         queue_notice(data, EVENT_PROFILE, label);
+}
+
+static void clear_profile_signal(Preview *p)
+{
+    if (p->profile_signal) {
+        g_dbus_connection_signal_unsubscribe(p->profile_bus, p->profile_signal);
+        p->profile_signal = 0;
+    }
+    g_clear_object(&p->profile_bus);
+}
+
+static void profile_vanished(GDBusConnection *bus, const char *name, gpointer data)
+{
+    (void)bus;
+    (void)name;
+    clear_profile_signal(data);
+}
+
+static void profile_appeared(GDBusConnection *bus, const char *name, const char *owner, gpointer data)
+{
+    (void)name;
+    Preview *p = data;
+    clear_profile_signal(p);
+    p->profile_bus = g_object_ref(bus);
+    p->profile_signal = g_dbus_connection_signal_subscribe(bus,
+        owner, "org.freedesktop.DBus.Properties", "PropertiesChanged", PROFILE_PATH,
+        PROFILE_NAME, G_DBUS_SIGNAL_FLAGS_NONE, profile_changed, p, NULL);
 }
 
 enum { INPUT_PAIR_MS = 180 };
@@ -1766,6 +1861,23 @@ static void media_notice(Preview *p, IslandMediaSnapshot m)
     media_notice_at(p, m, island_events_now());
 }
 
+static void configure_media_volume(Preview *p, gboolean disabled)
+{
+    p->no_media_volume = disabled;
+    if (p->media)
+        island_media_watch_background_volume(p->media, disabled ? NULL : background_volume,
+                                             disabled ? NULL : p);
+    if (disabled) {
+        cancel_notice(p, EVENT_VOLUME, 0);
+        cancel_notice(p, EVENT_BG_VOLUME, 0);
+    } else {
+        /* Do not report a volume difference observed while alerts were disabled. */
+        const IslandMediaSnapshot m = live_media_snapshot(p);
+        p->had_volume = m.has_volume;
+        p->last_volume = m.has_volume ? (int)round(CLAMP(m.volume, 0, 10) * 100) : 0;
+    }
+}
+
 static void sync_screen(Preview *p)
 {
     int level = 0;
@@ -1774,6 +1886,8 @@ static void sync_screen(Preview *p)
      * that provided the reading, never a wildcard or a keyboard backlight. */
     if (!p->brightnessctl || (name && strpbrk(name, "*?[]\\")))
         name = NULL;
+    if (!name)
+        level = 0;
     if (g_strcmp0(name, p->screen_device)) {
         g_clear_handle_id(&p->screen_write_id, g_source_remove);
         if (p->drag_kind == DRAG_BRIGHTNESS)
@@ -1811,6 +1925,8 @@ static gboolean write_screen(gpointer data)
     if (p->screen_child_id)
         return G_SOURCE_CONTINUE;
     p->screen_write_id = 0;
+    if (!p->brightnessctl || !p->screen_device)
+        return G_SOURCE_REMOVE;
     char percent[8];
     g_snprintf(percent, sizeof percent, "%d%%", p->scene.screen_percent);
     char *argv[] = {p->brightnessctl, "-q", "-c", "backlight", "-d",
@@ -1839,38 +1955,220 @@ static void set_screen(Preview *p, int percent)
         p->screen_write_id = g_timeout_add(50, write_screen, p);
 }
 
-static gboolean check_sensors(gpointer data)
+static void sample_sensors(Preview *p, const char *backlight_root, const char *led_root)
 {
-    Preview *p = data;
     if (!p->no_brightness || p->brightnessctl) {
-        const int level = island_sensors_brightness(&p->sensors, NULL);
+        const int level = island_sensors_brightness(&p->sensors, backlight_root);
         if (p->brightnessctl)
             sync_screen(p);
         if (!p->no_brightness && level >= 0)
             show_notice(p, "Độ sáng", level);
     }
     if (!p->no_caps) {
-        const int caps = island_sensors_caps(&p->sensors, NULL);
+        const int caps = island_sensors_caps(&p->sensors, led_root);
         if (caps >= 0)
             queue_notice(p, EVENT_CAPS, caps ? "Caps Lock · Bật" : "Caps Lock · Tắt");
     }
     if (!p->no_extra_locks) {
-        int num = island_sensors_num(&p->sensors, NULL);
-        int scroll = island_sensors_scroll(&p->sensors, NULL);
+        int num = island_sensors_num(&p->sensors, led_root);
+        int scroll = island_sensors_scroll(&p->sensors, led_root);
         if (num >= 0)
             queue_notice(p, EVENT_NUM, num ? "Num Lock · Bật" : "Num Lock · Tắt");
         if (scroll >= 0)
             queue_notice(p, EVENT_SCROLL, scroll ? "Scroll Lock · Bật" : "Scroll Lock · Tắt");
     }
     if (!p->no_keyboard_light) {
-        int level = island_sensors_keyboard(&p->sensors, NULL);
+        int level = island_sensors_keyboard(&p->sensors, led_root);
         if (level >= 0) {
             char label[48];
             g_snprintf(label, sizeof label, "Đèn phím · %d%%", level);
             queue_notice(p, EVENT_KEY_LIGHT, label);
         }
     }
+}
+
+static gboolean check_sensors(gpointer data)
+{
+    sample_sensors(data, NULL, NULL);
     return G_SOURCE_CONTINUE;
+}
+
+static void sync_polled_sensors(Preview *p, gboolean baseline_brightness)
+{
+    const gboolean backlight = !p->no_brightness || p->brightnessctl;
+    island_sensors_keep(&p->sensors, backlight, !p->no_caps, !p->no_extra_locks, !p->no_keyboard_light);
+    /* Alerts and the control share one reader. Ignore changes made while
+     * alerts were disabled even if the control kept the reader alive. */
+    if (backlight && baseline_brightness)
+        island_sensors_brightness(&p->sensors, NULL);
+    sync_screen(p);
+    if (backlight || !p->no_caps || !p->no_extra_locks || !p->no_keyboard_light) {
+        if (!p->sensors_id)
+            p->sensors_id = g_timeout_add(200, check_sensors, p);
+    } else {
+        g_clear_handle_id(&p->sensors_id, g_source_remove);
+    }
+}
+
+static void stop_layout_watch(Preview *p)
+{
+    g_clear_handle_id(&p->layout_delay, g_source_remove);
+    if (p->layout_watch) {
+        g_signal_handler_disconnect(p->layout_keyboard, p->layout_watch);
+        p->layout_watch = 0;
+    }
+    g_clear_object(&p->layout_keyboard);
+}
+
+static void stop_profile_watch(Preview *p)
+{
+    g_clear_handle_id(&p->profile_watch, g_bus_unwatch_name);
+    clear_profile_signal(p);
+}
+
+static void sync_sensor_alert_sources(Preview *p)
+{
+    if (!p->no_camera_alerts || !p->no_capture_alerts || !p->no_sharing_alerts) {
+        if (!p->privacy)
+            p->privacy = island_privacy_new(privacy_changed, privacy_lost, p);
+    } else {
+        g_clear_pointer(&p->privacy, island_privacy_free);
+        p->privacy_ready = FALSE;
+        p->capture_mask = 0;
+    }
+    if (p->no_profile)
+        stop_profile_watch(p);
+    else if (!p->profile_watch)
+        p->profile_watch = g_bus_watch_name(G_BUS_TYPE_SYSTEM, PROFILE_NAME,
+            G_BUS_NAME_WATCHER_FLAGS_NONE, profile_appeared, profile_vanished, p, NULL);
+    if (p->no_fcitx)
+        g_clear_pointer(&p->fcitx, island_fcitx_free);
+    else if (!p->fcitx)
+        p->fcitx = island_fcitx_new(input_method_changed, p);
+    if (p->no_layout)
+        stop_layout_watch(p);
+#if GTK_CHECK_VERSION(4, 18, 0)
+    else if (!p->layout_watch) {
+        GdkSeat *seat = gdk_display_get_default_seat(gtk_widget_get_display(p->area));
+        GdkDevice *keyboard = seat ? gdk_seat_get_keyboard(seat) : NULL;
+        if (keyboard) {
+            p->layout_keyboard = g_object_ref(keyboard);
+            p->layout_watch = g_signal_connect(keyboard, "notify::active-layout-index",
+                                               G_CALLBACK(layout_changed), p);
+        }
+    }
+#endif
+    if (p->no_wifi && p->no_bluetooth && p->no_headset)
+        g_clear_pointer(&p->radio, island_radio_free);
+    else if (p->radio)
+        island_radio_configure(p->radio, !p->no_wifi, !p->no_bluetooth, !p->no_headset);
+    else
+        p->radio = island_radio_new(!p->no_wifi, !p->no_bluetooth, !p->no_headset, radio_notice, p);
+}
+
+typedef struct {
+    gboolean replace_visibility, replace_brightnessctl;
+    char *game_apps, *hide_exceptions, *brightnessctl;
+} PreparedSensorSettings;
+
+static void prepared_sensor_settings_clear(PreparedSensorSettings *prepared)
+{
+    g_free(prepared->game_apps);
+    g_free(prepared->hide_exceptions);
+    g_free(prepared->brightnessctl);
+}
+
+static void prepare_sensor_settings(const Preview *p, const LiveSettings *live,
+                                    PreparedSensorSettings *prepared)
+{
+    prepared->replace_visibility = g_strcmp0(p->game_apps, live->game_apps) ||
+                                  g_strcmp0(p->hide_exceptions, live->hide_exceptions);
+    if (prepared->replace_visibility) {
+        prepared->game_apps = g_strdup(live->game_apps);
+        prepared->hide_exceptions = g_strdup(live->hide_exceptions);
+    }
+    prepared->replace_brightnessctl = p->no_brightness_control != live->no_brightness_control;
+    if (prepared->replace_brightnessctl && !live->no_brightness_control &&
+        p->window && !p->smoke && !p->scene.demo_media)
+        prepared->brightnessctl = g_find_program_in_path("brightnessctl");
+}
+
+static void apply_sensor_settings(Preview *p, const LiveSettings *live,
+                                  PreparedSensorSettings *prepared)
+{
+    const gboolean visibility_changed = prepared->replace_visibility ||
+        p->no_hide_fullscreen != live->no_hide_fullscreen || p->no_hide_games != live->no_hide_games;
+    const gboolean had_light = !p->no_brightness || p->brightnessctl;
+    const gboolean enable_brightness_alerts = p->no_brightness && !live->no_brightness;
+    const gboolean enable_caps = p->no_caps && !live->no_caps;
+    const gboolean enable_extra_locks = p->no_extra_locks && !live->no_extra_locks;
+    const gboolean enable_keyboard_light = p->no_keyboard_light && !live->no_keyboard_light;
+    if (p->no_layout != live->no_layout || p->no_fcitx != live->no_fcitx) {
+        g_clear_handle_id(&p->layout_delay, g_source_remove);
+        p->last_im_change = 0;
+    }
+    p->no_brightness_control = live->no_brightness_control;
+    if (prepared->replace_brightnessctl) {
+        g_free(p->brightnessctl);
+        p->brightnessctl = g_steal_pointer(&prepared->brightnessctl);
+        if (p->no_brightness_control) {
+            g_clear_handle_id(&p->screen_write_id, g_source_remove);
+            if (p->context_slider == 2)
+                p->context_slider = 0;
+            sync_screen(p);
+        }
+    }
+    /* Invalidate every source of a disabled kind, including device-specific
+     * Bluetooth and headset notices. Leave unrelated history in place. */
+    const struct { gboolean disabled; IslandEventKind kind; } notices[] = {
+        {live->no_brightness, EVENT_BRIGHTNESS}, {live->no_caps, EVENT_CAPS},
+        {live->no_extra_locks, EVENT_NUM}, {live->no_extra_locks, EVENT_SCROLL},
+        {live->no_keyboard_light, EVENT_KEY_LIGHT}, {live->no_layout, EVENT_LAYOUT},
+        {live->no_fcitx, EVENT_INPUT_METHOD}, {live->no_profile, EVENT_PROFILE},
+        {live->no_camera_alerts, EVENT_CAMERA}, {live->no_capture_alerts, EVENT_MIC_USE},
+        {live->no_sharing_alerts, EVENT_SHARING}, {live->no_wifi, EVENT_WIFI},
+        {live->no_wifi, EVENT_WIFI_POWER}, {live->no_bluetooth, EVENT_BLUETOOTH},
+        {live->no_bluetooth, EVENT_BT_POWER}, {live->no_headset, EVENT_HEADSET},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(notices); ++i)
+        if (notices[i].disabled)
+            cancel_sensor_notices(p, notices[i].kind);
+    p->no_brightness = live->no_brightness;
+    p->no_caps = live->no_caps;
+    p->no_extra_locks = live->no_extra_locks;
+    p->no_keyboard_light = live->no_keyboard_light;
+    p->no_layout = live->no_layout;
+    p->no_fcitx = live->no_fcitx;
+    p->no_profile = live->no_profile;
+    p->no_camera_alerts = live->no_camera_alerts;
+    p->no_capture_alerts = live->no_capture_alerts;
+    p->no_sharing_alerts = live->no_sharing_alerts;
+    p->no_wifi = live->no_wifi;
+    p->no_bluetooth = live->no_bluetooth;
+    p->no_headset = live->no_headset;
+    p->no_hide_fullscreen = live->no_hide_fullscreen;
+    p->no_hide_games = live->no_hide_games;
+    if (prepared->replace_visibility) {
+        g_free(p->game_apps);
+        g_free(p->hide_exceptions);
+        p->game_apps = g_steal_pointer(&prepared->game_apps);
+        p->hide_exceptions = g_steal_pointer(&prepared->hide_exceptions);
+    }
+    if (p->window && !p->smoke && !p->scene.demo_media) {
+        sync_polled_sensors(p, !had_light || enable_brightness_alerts);
+        /* Establish only new baselines. Unchanged readers report through
+         * their ordinary poll and don't lose a pending edge. */
+        if (enable_caps)
+            island_sensors_caps(&p->sensors, NULL);
+        if (enable_extra_locks) {
+            island_sensors_num(&p->sensors, NULL);
+            island_sensors_scroll(&p->sensors, NULL);
+        }
+        if (enable_keyboard_light)
+            island_sensors_keyboard(&p->sensors, NULL);
+        sync_sensor_alert_sources(p);
+        sync_visibility_watch(p, visibility_changed);
+    }
 }
 
 static void power_notice(Preview *p, gboolean changed)
@@ -1931,8 +2229,10 @@ static void display_message(Preview *p, const IslandMessage *message, gint64 now
         p->banner_id = id;
         p->banner_revision = message ? message->revision : 0;
         if (message) {
+            const int seconds = p->notifications ?
+                island_notifications_banner_seconds(p->notifications, id) : p->banner_seconds;
             p->banner_sample = now;
-            p->banner_until = now + (p->banner_seconds ? p->banner_seconds : 4) * G_USEC_PER_SEC;
+            p->banner_until = now + (seconds ? seconds : 4) * G_USEC_PER_SEC;
             p->scene.app_icon = application_icon(p->area, message->desktop, message->icon);
             p->preview_hover = FALSE;
             g_clear_handle_id(&p->hover_id, g_source_remove);
@@ -1955,6 +2255,22 @@ static void sync_app_suppression(Preview *p)
         display_message(p, NULL, 0);
     if (p->notifications)
         island_notifications_suppress_banners(p->notifications, suppress);
+}
+
+static void sync_alert_policy(Preview *p)
+{
+    if (!alert_allowed(p, ALERT_AUDIO)) {
+        p->feedback = ISLAND_AUDIO_FEEDBACK_NONE;
+        p->feedback_until = 0;
+    }
+    if (notice_active(p) && !alert_allowed(p, event_group(p->notice_kind)))
+        clear_notice(p);
+    guint kept = 0;
+    for (guint i = 0; i < p->events.count; ++i)
+        if (alert_allowed(p, event_group(p->events.items[i].kind)))
+            p->events.items[kept++] = p->events.items[i];
+    p->events.count = kept;
+    sync_app_suppression(p);
 }
 
 static char *notification_activation_token(void)
@@ -2094,6 +2410,50 @@ static void update_vinyl(Preview *p, IslandMediaSnapshot media)
         p->spin_frame = 0;
 }
 
+static void update_lyrics(Preview *p, IslandMediaSnapshot media)
+{
+    if (!p->playback.holding && p->synced_lyrics && p->lyrics &&
+        p->expanded && p->scene.page == PAGE_HOME) {
+        island_lyrics_update(p->lyrics, media.track_url);
+        p->lyrics_revision = media.track_revision;
+    }
+}
+
+static void configure_artwork_and_lyrics(Preview *p, gboolean no_artwork, gboolean synced_lyrics)
+{
+    /* Reuse the loaders so a quick off/on waits for the cancelled worker. */
+    if (no_artwork != p->no_artwork || (!no_artwork && p->media && !p->artwork)) {
+        p->no_artwork = no_artwork;
+        if (no_artwork) {
+            p->scene.cover = NULL;
+            g_clear_pointer(&p->cover_uri, g_free);
+            g_clear_pointer(&p->scene.previous_cover, cairo_surface_destroy);
+            g_clear_pointer(&p->scene.cover_blur, cairo_surface_destroy);
+            p->cover_color = 0;
+            p->cover_started = p->spin_frame = p->zoom_started = 0;
+            p->spinning = FALSE;
+            p->scene.cover_angle = p->scene.cover_hover = p->zoom_target = 0;
+            island_artwork_update(p->artwork, NULL);
+        } else if (p->media) {
+            if (!p->artwork)
+                p->artwork = island_artwork_new(artwork_changed, p);
+            update_cover(p, media_snapshot(p).art_url);
+        }
+    }
+    if (synced_lyrics != p->synced_lyrics) {
+        p->synced_lyrics = synced_lyrics;
+        if (!synced_lyrics) {
+            p->scene.lyric = NULL;
+            p->lyrics_revision = 0;
+            island_lyrics_update(p->lyrics, NULL);
+        } else if (p->media) {
+            if (!p->lyrics)
+                p->lyrics = island_lyrics_new();
+            update_lyrics(p, media_snapshot(p));
+        }
+    }
+}
+
 /* A stream may update metadata without changing track ID. Don't retain
  * borrowed MPRIS pointers, or invalidate the compact view for seek progress. */
 static gboolean compact_media_changed(Preview *p, const IslandMediaSnapshot *media)
@@ -2129,15 +2489,12 @@ static gboolean refresh_backends(gpointer data)
         p->scene.player_icon = application_icon(p->area, p->player_entry, NULL);
         queue_compact_draw(p);
     }
-    if (p->artwork)
+    if (p->artwork && !p->no_artwork)
         update_cover(p, media.art_url);
     if (p->scene.cover_vinyl)
         update_vinyl(p, media);
     update_cover_hover(p);
-    if (!p->playback.holding && p->lyrics && p->expanded && p->scene.page == PAGE_HOME) {
-        island_lyrics_update(p->lyrics, media.track_url);
-        p->lyrics_revision = media.track_revision;
-    }
+    update_lyrics(p, media);
     const gint64 now = g_get_monotonic_time();
     /* The selected Media card uses that space for a title. Keep the spectrum
      * running only where the existing Auto/expanded renderer can show it. */
@@ -2254,6 +2611,51 @@ static gboolean sources_changed(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static void configure_player_helpers(Preview *p, gboolean no_switcher, gboolean no_tabs,
+                                     gboolean no_raise, gboolean initial)
+{
+    const gboolean switcher_changed = p->no_player_switcher != no_switcher;
+    const gboolean raise_changed = initial || p->no_raise_player != no_raise;
+    const gboolean want_tabs = !no_tabs && (!no_switcher || !no_raise);
+    const gboolean had_tabs = !p->no_tab_sources && (!p->no_player_switcher || !p->no_raise_player);
+    p->no_player_switcher = no_switcher;
+    p->no_raise_player = no_raise;
+    p->no_tab_sources = no_tabs;
+    if (switcher_changed && no_switcher) {
+        p->scene.sources_open = p->resume_sources = FALSE;
+        p->scene.source_offset = 0;
+        island_sources_cancel_switcher(p->sources);
+        if (live_media_snapshot(p).manual_player) {
+            island_media_select(p->media, NULL);
+            /* Rebaseline the selected source, without losing the notice dedupe history. */
+            p->playback.initialized = FALSE;
+            p->playback_command_until = 0;
+            media_notice(p, live_media_snapshot(p));
+            IslandMediaSnapshot media = media_snapshot(p);
+            compact_media_changed(p, &media);
+        }
+    }
+    if (raise_changed && p->media) {
+        const char *instance = g_getenv("HYPRLAND_INSTANCE_SIGNATURE");
+        g_autofree char *path = !no_raise && instance && *instance ?
+            g_find_program_in_path("hyprctl") : NULL;
+        if (no_raise)
+            island_sources_cancel_raise(p->sources);
+        island_media_set_hyprctl(p->media, path);
+    }
+    if (p->sources && (initial || want_tabs != had_tabs)) {
+        g_autofree char *helper = want_tabs ? helper_beside_executable("orbit-tabs") : NULL;
+        if (helper && !g_file_test(helper, G_FILE_TEST_IS_EXECUTABLE))
+            g_clear_pointer(&helper, g_free);
+        p->tab_lookup = helper != NULL;
+        if (island_sources_set_helper(p->sources, helper) && p->scene.sources_open) {
+            p->scene.source_offset = 0;
+            island_sources_open(p->sources);
+        }
+    }
+    p->scene.tab_sources = p->tab_lookup && !no_switcher;
+}
+
 static void close_sources(Preview *p)
 {
     if (!p->scene.sources_open)
@@ -2264,13 +2666,18 @@ static void close_sources(Preview *p)
     gtk_widget_queue_draw(p->area);
 }
 
+static void clear_selected_agenda(Preview *p)
+{
+    memset(p->panel.events, 0, sizeof p->panel.events);
+    g_clear_pointer(&p->selected_agenda, island_agenda_free);
+}
+
 static void leave_calendar(Preview *p)
 {
     p->month_started = 0;
     p->panel.slide_direction = 0;
     p->panel.hover_day = 0;
-    p->panel.events[0] = p->panel.events[1] = NULL;
-    g_clear_pointer(&p->selected_agenda, island_agenda_free);
+    clear_selected_agenda(p);
 }
 
 static void set_expanded(Preview *p, gboolean expanded)
@@ -2689,15 +3096,68 @@ static void start_drag(Preview *p, DragKind kind, double x, double y)
 
 static void request_calendar_events(Preview *p)
 {
-    g_clear_pointer(&p->selected_agenda, island_agenda_free);
+    clear_selected_agenda(p);
     IslandPanel *panel = &p->panel;
     /* Browsing or hovering a month never requests its personal events. */
-    if (panel->selected_day && p->agenda) {
+    if (!p->scene.no_calendar && panel->selected_day && p->agenda) {
         g_autoptr(GDateTime) date = g_date_time_new_local(panel->year, panel->month,
                                                          panel->selected_day, 12, 0, 0);
         p->selected_agenda = island_agenda_for_day(p->agenda, date);
     }
     calendar_events_changed(p);
+}
+
+static void configure_calendar(Preview *p, gboolean disabled, gboolean events,
+                               guint groups, gboolean lunar_dates)
+{
+    const gboolean wanted_events = events && !disabled && !p->scene.demo_media && !p->smoke;
+    const gboolean wanted_agenda = wanted_events || (!disabled && groups);
+    const guint wanted_groups = disabled ? 0 : groups;
+    const gboolean groups_changed = p->panel.holiday_groups != wanted_groups;
+    const gboolean replace = (!!p->agenda != wanted_agenda) ||
+        p->personal_calendar_events != wanted_events;
+    if (disabled && !p->scene.no_calendar)
+        leave_calendar(p);
+    p->scene.no_calendar = disabled;
+    p->panel.lunar_dates = lunar_dates && !disabled;
+    p->panel.holiday_groups = wanted_groups;
+    p->scene.agenda_enabled = wanted_agenda;
+    if (disabled && p->resume_page == PAGE_CALENDAR)
+        p->resume_saved = FALSE;
+    if ((p->scene.page == PAGE_CALENDAR || p->scene.page == PAGE_TIME) &&
+        !island_view_page_enabled(&p->scene, p->scene.page)) {
+        p->scene.page = PAGE_HOME;
+        p->context_slider = 0;
+        p->page_started = 0;
+        p->scene.page_transition = FALSE;
+        p->scene.page_progress = 1;
+    } else if (p->scene.page_transition &&
+        (p->scene.previous_page == PAGE_CALENDAR || p->scene.previous_page == PAGE_TIME) &&
+        !island_view_page_enabled(&p->scene, p->scene.previous_page)) {
+        p->page_started = 0;
+        p->scene.page_transition = FALSE;
+        p->scene.page_progress = 1;
+    }
+    if (!wanted_agenda && p->scene.time_tools && p->scene.time_mode == 3)
+        p->scene.time_mode = p->recent_timer;
+    if (replace) {
+        clear_selected_agenda(p);
+        g_clear_pointer(&p->agenda, island_agenda_free);
+        if (wanted_agenda) {
+            g_autofree char *script = wanted_events ? helper_beside_executable("orbit-agenda") : NULL;
+            p->agenda = island_agenda_new(wanted_events && !script ? "" : script,
+                                         wanted_groups, calendar_events_changed, p);
+        }
+        p->personal_calendar_events = wanted_events;
+        if (p->expanded)
+            island_agenda_refresh(p->agenda);
+        if (p->scene.page == PAGE_CALENDAR)
+            request_calendar_events(p);
+    } else if (groups_changed) {
+        memset(p->panel.events, 0, sizeof p->panel.events);
+        island_agenda_set_groups(p->agenda, wanted_groups);
+        calendar_events_changed(p);
+    }
 }
 
 static void show_page(Preview *p, IslandPage page)
@@ -2748,6 +3208,32 @@ static void show_page(Preview *p, IslandPage page)
     else
         retarget_geometry(p, media_snapshot(p), 180000);
     gtk_widget_queue_draw(p->area);
+}
+
+static void sync_quick_tools(Preview *p)
+{
+    if (!p->tools.area)
+        return;
+    p->tools.view.enabled[3] = p->notifications && !p->no_quick_dnd;
+    p->scene.quick = p->no_quick_tools ? NULL : island_tools_view(&p->tools);
+    if (!p->scene.quick && p->scene.page == PAGE_QUICK)
+        show_page(p, PAGE_HOME);
+}
+
+static void apply_tools_settings(Preview *p, const LiveSettings *live)
+{
+    p->no_quick_tools = live->no_quick_tools;
+    if (!p->tools.area)
+        return;
+    island_tools_set_camera_settings(&p->tools, &live->camera_settings);
+    const gboolean open = !p->no_quick_tools && p->expanded && p->scene.page == PAGE_QUICK;
+    island_tools_set_sampling(&p->tools, live->quick_controls_mask, live->quick_metrics_mask,
+                              live->quick_gpu_probe, open);
+    island_tools_set_history(&p->tools, live->clipboard_history, open);
+    if (p->no_quick_tools)
+        p->tools.view.gpu_sample_us = 0;
+    if (!p->tools.view.gpu_sample_us)
+        p->scene.display_gpu = -1;
 }
 
 static double panel_x(const Preview *p, double x)
@@ -2879,6 +3365,22 @@ static void shelf_cancel_preview(Preview *p)
         g_cancellable_cancel(p->shelf_job);
         g_clear_object(&p->shelf_job);
     }
+}
+
+static void apply_shelf_thumbnail_setting(Preview *p, gboolean disabled)
+{
+    if (p->no_shelf_thumbnails == disabled)
+        return;
+    shelf_cancel_preview(p);
+    p->no_shelf_thumbnails = disabled;
+    for (guint i = 0; i < p->panel.count; ++i) {
+        if (disabled)
+            g_clear_pointer(&p->panel.thumbnails[i], cairo_surface_destroy);
+        else if (!p->panel.thumbnails[i])
+            g_clear_pointer(&p->panel.details[i], g_free); /* Reprobe only visible rows. */
+    }
+    if (p->expanded)
+        shelf_next_preview(p);
 }
 
 static void shelf_restore(Preview *p, const char *path, gboolean persist)
@@ -3210,7 +3712,8 @@ static void finish_swipe(Preview *p, gboolean completed)
 
 static gboolean swipe_event(GtkEventControllerLegacy *controller, GdkEvent *event, Preview *p)
 {
-    if (controller && gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)) != p->area)
+    if (!p->touchpad ||
+        (controller && gtk_event_controller_get_widget(GTK_EVENT_CONTROLLER(controller)) != p->area))
         return FALSE;
     if (gdk_event_get_event_type(event) != GDK_TOUCHPAD_SWIPE)
         return FALSE;
@@ -3765,6 +4268,22 @@ static gboolean settings_tooltip(GtkWidget *area, int x, int y, gboolean keyboar
 }
 #endif
 
+static void sync_canvas_touchpad(Preview *p, GtkWidget *area)
+{
+    GtkEventController *swipe = g_object_get_data(G_OBJECT(area), "orbit-swipe-controller");
+    if (p->touchpad && !swipe) {
+        swipe = gtk_event_controller_legacy_new();
+        gtk_event_controller_set_propagation_phase(swipe, GTK_PHASE_CAPTURE);
+        g_signal_connect(swipe, "event", G_CALLBACK(swipe_event), p);
+        gtk_widget_add_controller(area, swipe);
+        /* The canvas owns the controller for exactly as long as it is attached. */
+        g_object_set_data(G_OBJECT(area), "orbit-swipe-controller", swipe);
+    } else if (!p->touchpad && swipe) {
+        g_object_set_data(G_OBJECT(area), "orbit-swipe-controller", NULL);
+        gtk_widget_remove_controller(area, swipe);
+    }
+}
+
 static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonitor *monitor,
                         int offset, gboolean reserve_space)
 {
@@ -3821,12 +4340,7 @@ static void bind_canvas(Preview *p, GtkWindow *window, GtkWidget *area, GdkMonit
         g_signal_connect(source, "drag-end", G_CALLBACK(export_end), p);
         gtk_widget_add_controller(area, GTK_EVENT_CONTROLLER(source));
     }
-    if (p->touchpad) {
-        GtkEventController *swipe = gtk_event_controller_legacy_new();
-        gtk_event_controller_set_propagation_phase(swipe, GTK_PHASE_CAPTURE);
-        g_signal_connect(swipe, "event", G_CALLBACK(swipe_event), p);
-        gtk_widget_add_controller(area, swipe);
-    }
+    sync_canvas_touchpad(p, area);
     GtkEventController *key = gtk_event_controller_key_new();
     gtk_event_controller_set_propagation_phase(key, GTK_PHASE_CAPTURE);
     g_signal_connect(key, "key-pressed", G_CALLBACK(key_pressed), p);
@@ -3867,6 +4381,25 @@ static GdkMonitor *target_monitor(const Preview *p)
     return best;
 }
 
+static const char *requested_monitor_connector(const LiveSettings *live)
+{
+    return live->output_mode == OUTPUT_FIXED && live->monitor_connector && *live->monitor_connector
+        ? live->monitor_connector : NULL;
+}
+
+static gboolean output_settings_available(const Preview *p, const LiveSettings *live)
+{
+    const char *connector = requested_monitor_connector(live);
+    if (!p->monitors || !connector)
+        return TRUE;
+    for (guint i = 0; i < g_list_model_get_n_items(p->monitors); ++i) {
+        g_autoptr(GdkMonitor) monitor = g_list_model_get_item(p->monitors, i);
+        if (gdk_monitor_is_valid(monitor) && g_strcmp0(gdk_monitor_get_connector(monitor), connector) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
 static gboolean output_busy(const Preview *p)
 {
     return p->exporting || p->panel.drop_active || p->swiping || p->drag_kind != DRAG_NONE ||
@@ -3885,11 +4418,157 @@ static void resize_canvas(Preview *p, GtkWindow *window, const LiveSettings *liv
     gtk_widget_set_size_request(gtk_window_get_child(window), width, height);
 }
 
-static void apply_settings(Preview *p, const LiveSettings *live)
+typedef struct {
+    gboolean replace_favorites;
+    IslandFavorites favorites;
+    PreparedSensorSettings sensors;
+    gboolean replace_monitor_connector;
+    char *monitor_connector;
+    IslandNotificationsSettings *notifications;
+} PreparedLiveSettings;
+
+static void prepared_live_settings_clear(PreparedLiveSettings *prepared)
+{
+    island_favorites_clear(&prepared->favorites);
+    prepared_sensor_settings_clear(&prepared->sensors);
+    g_free(prepared->monitor_connector);
+    g_clear_pointer(&prepared->notifications, island_notifications_settings_free);
+}
+
+G_DEFINE_AUTO_CLEANUP_CLEAR_FUNC(PreparedLiveSettings, prepared_live_settings_clear)
+
+static const IslandFavoriteIds empty_favorite_apps = {0};
+
+static const IslandFavoriteIds *visible_favorite_apps(const LiveSettings *live)
+{
+    return live->no_favorites || live->no_quick_tools ? &empty_favorite_apps : &live->favorite_apps;
+}
+
+static void prepare_live_settings(const Preview *p, const LiveSettings *live,
+                                  PreparedLiveSettings *prepared)
+{
+    const IslandFavoriteIds *ids = visible_favorite_apps(live);
+    prepared->replace_favorites = p->tools.area &&
+        memcmp(&p->favorite_apps, ids, sizeof *ids) != 0;
+    if (prepared->replace_favorites)
+        prepared->favorites = island_tools_prepare_favorites(p->tools.area, ids, app_image);
+    prepare_sensor_settings(p, live, &prepared->sensors);
+    prepared->notifications = island_notifications_prepare_settings(p->notifications,
+        !live->no_notification_center, !live->no_app_fallback, live->hide_app_content,
+        live->allow_apps, live->block_apps);
+    const char *connector = requested_monitor_connector(live);
+    prepared->replace_monitor_connector = g_strcmp0(p->connector, connector) != 0;
+    if (prepared->replace_monitor_connector)
+        prepared->monitor_connector = g_strdup(connector);
+}
+
+static gboolean sync_outputs(gpointer data);
+
+static void apply_output_settings(Preview *p, const LiveSettings *live, PreparedLiveSettings *prepared)
+{
+    const gboolean follow_pointer = live->output_mode == OUTPUT_POINTER;
+    const gboolean all_monitors = live->output_mode == OUTPUT_ALL;
+    const gboolean outputs_changed = prepared->replace_monitor_connector ||
+        p->follow_pointer != follow_pointer || p->all_monitors != all_monitors;
+    if (prepared->replace_monitor_connector) {
+        g_free(p->connector);
+        p->connector = g_steal_pointer(&prepared->monitor_connector);
+    }
+    p->follow_pointer = follow_pointer;
+    p->all_monitors = all_monitors;
+    if (p->touchpad != live->touchpad) {
+        p->touchpad = live->touchpad;
+        if (p->window) {
+            sync_canvas_touchpad(p, p->area);
+            for (GList *l = p->satellites; l; l = l->next)
+                sync_canvas_touchpad(p, gtk_window_get_child(l->data));
+        }
+    }
+    if (outputs_changed && p->window && p->monitors)
+        sync_outputs(p);
+
+}
+
+static void apply_inbox_settings(Preview *p, const LiveSettings *live,
+                                 IslandNotificationsSettings *prepared)
+{
+    if (!prepared)
+        return;
+    /* The scene borrows banner and center data, including secondary labels. */
+    p->scene.app_name = p->scene.app_title = p->scene.app_body = NULL;
+    p->scene.app_action = FALSE;
+    p->scene.notices = NULL;
+    for (guint i = 0; i < ISLAND_NOTICE_ROWS; ++i) {
+        g_clear_pointer(&p->notice_rows[i].icon, cairo_surface_destroy);
+        p->notice_rows[i] = (IslandNoticeRow){0};
+        p->notice_ids[i] = 0;
+        p->notice_revisions[i] = 0;
+    }
+    reset_center_detail(p);
+    island_notifications_apply_settings(p->notifications, prepared);
+    if (p->banner_id) {
+        const IslandMessage *head = island_notifications_peek(p->notifications);
+        /* Do not start a banner or restart the current deadline on reload. */
+        display_message(p, head && head->id == p->banner_id && head->revision == p->banner_revision ?
+                        head : NULL, 0);
+    }
+    p->scene.notification_center = !live->no_notification_center;
+    if (p->scene.notification_center)
+        sync_center(p);
+    else {
+        p->scene.notice_count = p->scene.notice_offset = p->scene.notice_unread = 0;
+        if (p->scene.page == PAGE_NOTIFICATIONS) {
+            /* Do not use the now-hidden center for an outgoing transition. */
+            p->scene.page = PAGE_HOME;
+            p->scene.previous_page = PAGE_HOME;
+            p->scene.page_progress = 1;
+            p->scene.page_transition = FALSE;
+            p->page_started = 0;
+        } else if (p->scene.previous_page == PAGE_NOTIFICATIONS) {
+            p->scene.previous_page = p->scene.page;
+            p->scene.page_progress = 1;
+            p->scene.page_transition = FALSE;
+            p->page_started = 0;
+        }
+    }
+}
+
+static void apply_policy_settings(Preview *p, const LiveSettings *live, PreparedLiveSettings *prepared)
+{
+    if (p->app_dnd != live->app_dnd)
+        p->tools.view.state[3] = live->app_dnd;
+    p->app_dnd = live->app_dnd;
+    p->no_quick_dnd = live->no_quick_dnd;
+    p->no_fullscreen_alerts = live->no_fullscreen_alerts;
+    p->game_allow = live->game_allow;
+    p->fullscreen_allow = live->fullscreen_allow;
+    p->banner_seconds = live->banner_seconds;
+    p->no_native_sound = live->no_native_sound;
+    island_notifications_set_banner_policy(p->notifications, p->banner_seconds, p->no_native_sound);
+    if (prepared->replace_favorites) {
+        island_tools_replace_favorites(&p->tools, &prepared->favorites);
+        p->favorite_apps = *visible_favorite_apps(live);
+    }
+    sync_quick_tools(p);
+}
+
+static void sync_backend_refresh(Preview *p)
+{
+    const gboolean needed = p->media || p->audio || p->power_id || p->sensors_id ||
+        p->radio || p->notifications || p->privacy || p->profile_watch ||
+        p->layout_watch || p->fcitx || p->scene.quick;
+    if (!needed)
+        g_clear_handle_id(&p->refresh_id, g_source_remove);
+    else if (!p->refresh_id)
+        p->refresh_id = g_timeout_add(REFRESH_MS, refresh_backends, p);
+}
+
+static void apply_settings(Preview *p, const LiveSettings *live, PreparedLiveSettings *prepared)
 {
     const gboolean radius_changed = p->corner_radius != live->corner_radius;
     const gboolean blur_changed = p->blur_enabled != live->blur_enabled;
     const gboolean motion_changed = p->motion != live->motion;
+    const int old_viewport_height = viewport_height(&p->scene);
     const gboolean resize = p->scene.dynamic_motion != (live->motion == MOTION_DYNAMIC) ||
         p->ui_scale != live->ui_scale || p->scene.shadow != live->shadow ||
         (p->window && (gtk_layer_get_margin(p->window, GTK_LAYER_SHELL_EDGE_TOP) != live->offset ||
@@ -3949,7 +4628,6 @@ static void apply_settings(Preview *p, const LiveSettings *live)
     p->scene.banner_close = live->banner_close;
     p->scene.cover_vinyl = live->cover_vinyl;
     p->scene.show_battery = live->show_battery;
-    p->panel.lunar_dates = live->lunar_dates;
     p->panel.no_shelf_add = live->no_shelf_add;
     p->panel.no_shelf_paste = live->no_shelf_paste;
     memcpy(p->scene.page_order, live->page_order, sizeof live->page_order);
@@ -4006,16 +4684,42 @@ static void apply_settings(Preview *p, const LiveSettings *live)
         if (p->area)
             gtk_widget_set_cursor_from_name(p->area, NULL);
     }
-    if (!p->window)
+    p->panel.capacity = live->shelf_capacity;
+    island_timer_set_defaults(&p->timer, live->countdown, live->focus_minutes, live->break_minutes);
+    if (p->scene.time_tools != live->time_tools) {
+        p->scene.time_tools = live->time_tools;
+        p->scene.time_mode = live->time_tools ? p->recent_timer : 3;
+        if (!live->time_tools)
+            cancel_notice(p, EVENT_TIMER, 0);
+    }
+    apply_tools_settings(p, live);
+    apply_shelf_thumbnail_setting(p, live->no_shelf_thumbnails);
+    apply_policy_settings(p, live, prepared);
+    apply_inbox_settings(p, live, prepared->notifications);
+    configure_player_helpers(p, live->no_player_switcher, live->no_tab_sources,
+                             live->no_raise_player, FALSE);
+    if (p->no_media_volume != live->no_media_volume)
+        configure_media_volume(p, live->no_media_volume);
+    configure_artwork_and_lyrics(p, live->no_artwork, live->synced_lyrics);
+    configure_calendar(p, live->no_calendar, live->calendar_events,
+                       live->calendar_holiday_groups, live->lunar_dates);
+    apply_sensor_settings(p, live, &prepared->sensors);
+    if (!p->window) {
+        apply_output_settings(p, live, prepared);
+        sync_alert_policy(p);
         return;
-    if (resize) {
+    }
+    const gboolean resize_viewport = resize || old_viewport_height != viewport_height(&p->scene);
+    if (resize_viewport) {
         resize_canvas(p, p->window, live);
         for (GList *l = p->satellites; l; l = l->next)
             resize_canvas(p, l->data, live);
         if (p->notice_window)
             resize_canvas(p, p->notice_window, live);
     }
-    if (blur_changed && p->artwork)
+    apply_output_settings(p, live, prepared);
+    sync_alert_policy(p);
+    if (blur_changed && p->artwork && !p->no_artwork)
         artwork_changed(p);
     if (!p->smoke && !p->scene.demo_media) {
         const gboolean need_power = !p->no_power_alerts || p->scene.show_battery || !p->no_low_battery;
@@ -4026,9 +4730,10 @@ static void apply_settings(Preview *p, const LiveSettings *live)
             p->power_id = g_timeout_add_seconds(2, check_power, p);
         }
     }
+    sync_backend_refresh(p);
     /* Never interpret an in-flight easing curve as a spring or vice versa. */
     IslandMediaSnapshot media = media_snapshot(p);
-    if (motion_changed || resize || radius_changed) {
+    if (motion_changed || resize_viewport || radius_changed) {
         p->animation_started = 0;
         p->auto_closing = FALSE;
         p->target = target_geometry(p, media);
@@ -4044,12 +4749,15 @@ static void apply_settings(Preview *p, const LiveSettings *live)
 
 static void apply_live_options(Preview *p, const OrbitLiveOptions *options)
 {
+    g_auto(PreparedLiveSettings) prepared = {0};
+    if (options->native)
+        prepare_live_settings(p, options->native, &prepared);
     p->scene.background_rgb = options->background_rgb;
     p->scene.accent_rgb = options->accent_rgb;
     p->scene.surface_opacity = options->background_opacity / 100.0;
     p->scene.hide_border = !options->notch_border;
     if (options->native)
-        apply_settings(p, options->native);
+        apply_settings(p, options->native, &prepared);
     p->interaction.volume_step = options->volume_step;
     if (p->cover_accent != options->cover_accent) {
         p->cover_accent = options->cover_accent;
@@ -4062,26 +4770,61 @@ static void apply_live_options(Preview *p, const OrbitLiveOptions *options)
         gtk_widget_queue_draw(gtk_window_get_child(p->notice_window));
 }
 
-static const char *control_command(OrbitCommand command, gboolean *expanded, gpointer data)
+static const char *control_command(OrbitCommand command, gboolean *expanded,
+                                   OrbitApplyResult *apply, const char *fingerprint, gpointer data)
 {
     Preview *p = data;
     *expanded = p->expanded;
+    if (apply)
+        *apply = ORBIT_APPLY_UNCONFIRMED;
     if (command == ORBIT_STATUS)
         return NULL;
     /* A notification release still uses the coordinates captured at press time. */
-    if (output_busy(p) || (command == ORBIT_RELOAD && p->notice_press.hit))
+    if (output_busy(p) || (command == ORBIT_RELOAD && (p->notice_press.hit ||
+        p->screen_write_id || p->screen_child_id || island_tools_photo_pending(&p->tools) ||
+        island_controls_command_pending(p->tools.controls)))) {
+        if (apply && command == ORBIT_RELOAD)
+            *apply = ORBIT_APPLY_BUSY;
         return "Finish the current drag, gesture or camera session first.";
+    }
     if (command == ORBIT_RELOAD) {
         if (!p->reload)
             return "Reload requires the Rust build.";
-        LiveSettings native = {0};
+        g_auto(LiveSettings) native = {0};
         OrbitLiveOptions options = { .native = &native };
         p->reload_error[0] = '\0';
-        if (p->reload(p->reload_data, &options, p->reload_error, sizeof p->reload_error)) {
+        const int status = p->reload(p->reload_data, fingerprint, &options, p->reload_error,
+                                     sizeof p->reload_error);
+        if (status) {
+            if (apply && status == ORBIT_RELOAD_RESTART)
+                *apply = ORBIT_APPLY_RESTART;
+            else if (apply && status == ORBIT_RELOAD_SNAPSHOT_MISMATCH)
+                *apply = ORBIT_APPLY_SNAPSHOT_MISMATCH;
             p->reload_error[sizeof p->reload_error - 1] = '\0';
             return *p->reload_error ? p->reload_error : "Could not reload the configuration.";
         }
+        /* Preflight the whole snapshot before changing even the first color.
+         * A callback without native storage only supplies the scalar options. */
+        if (options.native) {
+            if (!output_settings_available(p, &native)) {
+                if (apply)
+                    *apply = ORBIT_APPLY_BLOCKED;
+                return "Connect the requested display or choose another monitor.";
+            }
+            if (!native.time_tools && island_timer_in_use(&p->timer)) {
+                if (apply)
+                    *apply = ORBIT_APPLY_TIMER;
+                return "Reset active or paused timers before disabling time tools.";
+            }
+            if (native.shelf_capacity < p->panel.count) {
+                if (apply)
+                    *apply = ORBIT_APPLY_CAPACITY;
+                return "Remove shelf items or increase shelf capacity.";
+            }
+        }
         apply_live_options(p, &options);
+        if (apply)
+            *apply = options.overridden ? ORBIT_APPLY_OVERRIDDEN : ORBIT_APPLY_CONFIRMED;
         return NULL;
     }
     if (command == ORBIT_QUIT) {
@@ -4118,18 +4861,7 @@ static void apply_focus(Preview *p, IslandFocus focus)
         p->animation_started = 0;
         apply_geometry(p, p->target);
     }
-    if (!alert_allowed(p, ALERT_AUDIO)) {
-        p->feedback = ISLAND_AUDIO_FEEDBACK_NONE;
-        p->feedback_until = 0;
-    }
-    if (notice_active(p) && !alert_allowed(p, event_group(p->notice_kind)))
-        clear_notice(p);
-    guint kept = 0;
-    for (guint i = 0; i < p->events.count; ++i)
-        if (alert_allowed(p, event_group(p->events.items[i].kind)))
-            p->events.items[kept++] = p->events.items[i];
-    p->events.count = kept;
-    sync_app_suppression(p);
+    sync_alert_policy(p);
     if (p->window)
         update_input_region(p);
     retarget_geometry(p, media_snapshot(p), 180000);
@@ -4164,15 +4896,28 @@ static void visibility_changed(const char *monitors, const char *clients, gpoint
     sync_focus(p);
 }
 
+static void sync_visibility_watch(Preview *p, gboolean policy_changed)
+{
+    if (p->no_hide_games && p->no_hide_fullscreen) {
+        g_clear_pointer(&p->visibility, island_visibility_free);
+        if (p->focus_outputs || p->focus != ISLAND_FOCUS_NORMAL || p->focus_deferred)
+            visibility_changed(NULL, NULL, p);
+    } else if (!p->visibility) {
+        p->visibility = island_visibility_new(visibility_changed, p);
+    } else if (policy_changed) {
+        island_visibility_refresh(p->visibility);
+    }
+}
+
 static void move_output(Preview *p, GdkMonitor *monitor)
 {
-    if (!monitor || gtk_layer_get_monitor(p->window) == monitor)
+    if (!monitor || !gdk_monitor_is_valid(monitor) || gtk_layer_get_monitor(p->window) == monitor)
         return;
     pointer_leave(NULL, p);
     gtk_layer_set_monitor(p->window, monitor);
-    sync_focus(p);
     if (p->notice_window)
         gtk_layer_set_monitor(p->notice_window, monitor);
+    sync_focus(p);
     g_clear_pointer(&p->input_region, cairo_region_destroy);
     update_input_region(p);
     gtk_widget_queue_draw(p->area);
@@ -4181,13 +4926,15 @@ static void move_output(Preview *p, GdkMonitor *monitor)
 static void follow_position(int x, int y, gpointer data)
 {
     Preview *p = data;
-    if (output_busy(p) || p->expanded || p->scene.expansion > 0)
+    if (!p->follow_pointer || output_busy(p) || p->expanded || p->scene.expansion > 0)
         return;
     for (guint i = 0; i < g_list_model_get_n_items(p->monitors); i++) {
         g_autoptr(GdkMonitor) monitor = g_list_model_get_item(p->monitors, i);
+        if (!gdk_monitor_is_valid(monitor))
+            continue;
         GdkRectangle r;
         gdk_monitor_get_geometry(monitor, &r);
-        if (gdk_monitor_is_valid(monitor) && gdk_rectangle_contains_point(&r, x, y)) {
+        if (gdk_rectangle_contains_point(&r, x, y)) {
             move_output(p, monitor);
             return;
         }
@@ -4242,8 +4989,6 @@ static void destroy_satellites(Preview *p)
     }
 }
 
-static gboolean sync_outputs(gpointer data);
-
 static void connector_ready(GdkMonitor *monitor, GParamSpec *spec, gpointer data)
 {
     (void)monitor; (void)spec;
@@ -4263,43 +5008,55 @@ static void clear_connector_watches(Preview *p)
 static gboolean sync_outputs(gpointer data)
 {
     Preview *p = data;
-    p->monitor_idle = 0;
+    /* Reload may consume a queued hotplug update before its idle fires. */
+    g_clear_handle_id(&p->monitor_idle, g_source_remove);
     const guint count = g_list_model_get_n_items(p->monitors);
+    g_autoptr(GPtrArray) usable = g_ptr_array_new_with_free_func(g_object_unref);
     /* Wayland announces a new output before its connector name arrives. */
     clear_connector_watches(p);
     for (guint i = 0; i < count; i++) {
         g_autoptr(GdkMonitor) m = g_list_model_get_item(p->monitors, i);
+        if (!gdk_monitor_is_valid(m))
+            continue;
         if (!gdk_monitor_get_connector(m)) {
             g_signal_connect(m, "notify::connector", G_CALLBACK(connector_ready), p);
             p->pending_connectors = g_list_prepend(p->pending_connectors, g_object_ref(m));
         }
+        g_ptr_array_add(usable, g_steal_pointer(&m));
     }
     g_autoptr(GdkMonitor) preferred = target_monitor(p);
     GdkMonitor *current = gtk_layer_get_monitor(p->window);
-    if (p->follow_pointer && count > 1 && !p->smoke) {
+    if (p->follow_pointer && usable->len > 1 && !p->smoke) {
         if (!p->pointer_watch)
             p->pointer_watch = island_pointer_new(follow_position, p);
     } else {
         g_clear_pointer(&p->pointer_watch, island_pointer_free);
     }
-    if ((!p->all_monitors && !p->pointer_watch) || !current || !gdk_monitor_is_valid(current))
+    const gboolean select_preferred = (!p->all_monitors && !p->pointer_watch) ||
+                                      !g_ptr_array_find(usable, current, NULL);
+    GdkMonitor *destination = select_preferred && preferred ? preferred : current;
+    if (!p->all_monitors) {
+        destroy_satellites(p);
+    } else {
+        /* Keep unaffected surfaces mapped. Remove a passive surface on the
+         * new destination before moving the active one's exclusive zone. */
+        for (GList *l = p->satellites, *next; l; l = next) {
+            next = l->next;
+            GtkWindow *window = l->data;
+            GdkMonitor *m = gtk_layer_get_monitor(window);
+            if (m == destination || !g_ptr_array_find(usable, m, NULL)) {
+                p->satellites = g_list_delete_link(p->satellites, l);
+                gtk_window_destroy(window);
+            }
+        }
+    }
+    if (select_preferred)
         move_output(p, preferred);
     sync_focus(p);
     if (!p->all_monitors)
         return G_SOURCE_REMOVE;
-    /* Leave unaffected surfaces mapped: an output change must not drop
-     * their exclusive zones or interrupt an in-flight pointer sequence. */
-    for (GList *l = p->satellites, *next; l; l = next) {
-        next = l->next;
-        GtkWindow *window = l->data;
-        GdkMonitor *m = gtk_layer_get_monitor(window);
-        if (!m || !gdk_monitor_is_valid(m) || m == gtk_layer_get_monitor(p->window)) {
-            p->satellites = g_list_delete_link(p->satellites, l);
-            gtk_window_destroy(window);
-        }
-    }
-    for (guint i = 0; i < count; i++) {
-        g_autoptr(GdkMonitor) monitor = g_list_model_get_item(p->monitors, i);
+    for (guint i = 0; i < usable->len; i++) {
+        GdkMonitor *monitor = g_ptr_array_index(usable, i);
         if (!gdk_monitor_is_valid(monitor) || monitor == gtk_layer_get_monitor(p->window))
             continue;
         GList *existing = p->satellites;
@@ -4392,7 +5149,7 @@ static int config_error(char *error, size_t capacity, const char *format, ...)
     return 2;
 }
 
-/* A dry run returns only validated scalars before taking any session action.
+/* A dry run returns only owned configuration before taking any session action.
  * GLib can reorder argv but doesn't own it. The Rust callback's data stays
  * owned by the launcher for the lifetime of the GTK loop. */
 static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer reload_data,
@@ -4411,29 +5168,28 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     g_autofree char *family = NULL, *clock_font = NULL, *weight = NULL, *shape = NULL;
     p.scene.font_scale = p.scene.cover_scale = 100;
     p.scene.cover_radius = 20;
-    gboolean no_artwork = FALSE;
+    gboolean no_artwork = FALSE, no_media_volume = FALSE;
+    gboolean no_player_switcher = FALSE, no_raise_player = FALSE;
     gboolean auto_restart = FALSE;
     gboolean check_config = FALSE;
-    gboolean no_quick = FALSE, no_favorites = FALSE, history = FALSE;
+    gboolean no_favorites = FALSE, history = FALSE;
     gboolean no_webcam_capture = FALSE;
     gboolean no_webcam_video = FALSE;
-    p.tools.view.video_height = 720;
-    gboolean no_controls[4] = {0}, no_metrics = FALSE;
+    IslandCameraSettings camera_settings = { .video_height = 720 };
+    gboolean no_controls[3] = {0}, no_metrics = FALSE;
     gboolean hidden_metrics[METRIC_COUNT] = {0};
     g_autofree char *favorites = NULL;
     gboolean synced_lyrics = FALSE;
-    gboolean app_notifications = FALSE, app_dnd = FALSE, hide_content = FALSE;
+    gboolean app_notifications = FALSE, hide_content = FALSE;
     g_autofree char *notification_backend = NULL;
-    gboolean no_native_sound = FALSE;
     gboolean allow_noctalia_handoff = FALSE;
     gboolean no_banner_hold = FALSE, no_banner_close = FALSE, no_app_fallback = FALSE;
-    gboolean no_layout = FALSE, no_profile = FALSE, no_fcitx = FALSE;
     p.banner_seconds = 4;
     gboolean no_center = FALSE;
     gboolean no_auto_sliders = FALSE;
     g_autofree char *allow_apps = NULL, *block_apps = NULL;
     gboolean no_time_tools = FALSE;
-    gboolean no_lunar_dates = FALSE;
+    gboolean no_calendar = FALSE, no_lunar_dates = FALSE;
     gboolean personal_events = FALSE, no_vietnam = FALSE, no_international = FALSE, no_lunar = FALSE;
     int countdown = 5, focus = 25, rest = 5;
     int shelf_capacity = ISLAND_PANEL_FILE_LIMIT;
@@ -4441,8 +5197,6 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     gboolean no_tab_sources = FALSE;
     gboolean reserve_space = FALSE;
     gboolean no_shelf_edge = FALSE;
-    gboolean no_wifi = FALSE, no_bluetooth = FALSE, no_headset = FALSE;
-    gboolean no_brightness_control = FALSE;
     gboolean touchpad_gestures = FALSE, notch_border = FALSE, no_battery = FALSE;
     g_autofree char *monitor_mode = NULL, *connector = NULL;
     g_autofree char *game_apps = NULL, *hide_exceptions = NULL;
@@ -4463,14 +5217,14 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "app-notifications", 0, 0, G_OPTION_ARG_NONE, &app_notifications, "Enable notifications with --notification-backend", NULL },
         { "notification-backend", 0, 0, G_OPTION_ARG_STRING, &notification_backend, "Receiver: native or mirror (requires GetNotifications)", "MODE" },
         { "allow-noctalia-handoff", 0, 0, G_OPTION_ARG_NONE, &allow_noctalia_handoff, "Allow Native mode to take over notifications from Noctalia at startup", NULL },
-        { "no-native-sound", 0, 0, G_OPTION_ARG_NONE, &no_native_sound, "Mute Orbit Native notification sounds", NULL },
+        { "no-native-sound", 0, 0, G_OPTION_ARG_NONE, &p.no_native_sound, "Mute Orbit Native notification sounds", NULL },
         { "banner-seconds", 0, 0, G_OPTION_ARG_INT, &p.banner_seconds, "App banner duration (1–15 seconds)", "SECONDS" },
         { "no-banner-hold", 0, 0, G_OPTION_ARG_NONE, &no_banner_hold, "Do not pause app banners on hover", NULL },
         { "no-banner-close", 0, 0, G_OPTION_ARG_NONE, &no_banner_close, "Hide the banner close button", NULL },
         { "no-app-fallback", 0, 0, G_OPTION_ARG_NONE, &no_app_fallback, "Only invoke native notification actions", NULL },
         { "no-notification-center", 0, 0, G_OPTION_ARG_NONE, &no_center, "Disable in-memory notification center", NULL },
         { "no-expanded-clock", 0, 0, G_OPTION_ARG_NONE, &p.no_expanded_clock, "Hide the centered time in expanded headers", NULL },
-        { "app-dnd", 0, 0, G_OPTION_ARG_NONE, &app_dnd, "Start with Orbit app banners and sounds muted", NULL },
+        { "app-dnd", 0, 0, G_OPTION_ARG_NONE, &p.app_dnd, "Start with Orbit app banners and sounds muted", NULL },
         { "hide-app-content", 0, 0, G_OPTION_ARG_NONE, &hide_content, "Hide titles and bodies", NULL },
         { "allow-apps", 0, 0, G_OPTION_ARG_STRING, &allow_apps, "Allowed app names or desktop IDs", "CSV" },
         { "block-apps", 0, 0, G_OPTION_ARG_STRING, &block_apps, "Blocked app names or desktop IDs", "CSV" },
@@ -4483,7 +5237,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "shelf-capacity", 0, 0, G_OPTION_ARG_INT, &shelf_capacity, "Maximum local file references (1-16, default 4)", "COUNT" },
         { "no-shelf-thumbnails", 0, 0, G_OPTION_ARG_NONE, &p.no_shelf_thumbnails, "Disable local PNG and JPEG previews on the file shelf", NULL },
         { "persist-shelf", 0, 0, G_OPTION_ARG_NONE, &persist_shelf, "Remember local shelf paths and pins across restarts", NULL },
-        { "no-calendar", 0, 0, G_OPTION_ARG_NONE, &p.scene.no_calendar, "Disable calendar", NULL },
+        { "no-calendar", 0, 0, G_OPTION_ARG_NONE, &no_calendar, "Disable calendar", NULL },
         { "no-lunar-dates", 0, 0, G_OPTION_ARG_NONE, &no_lunar_dates, "Hide lunar dates in the month view", NULL },
         { "no-month-slide", 0, 0, G_OPTION_ARG_NONE, &p.no_month_slide, "Disable month transition", NULL },
         { "calendar-events", 0, 0, G_OPTION_ARG_NONE, &personal_events, "Show selected EDS calendars", NULL },
@@ -4499,16 +5253,16 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "no-power-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_power_alerts, "Disable charger alerts", NULL },
         { "no-fullscreen-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_fullscreen_alerts, "Keep compact alerts below fullscreen windows", NULL },
         { "no-brightness-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_brightness, "Disable brightness alerts", NULL },
-        { "no-brightness-control", 0, 0, G_OPTION_ARG_NONE, &no_brightness_control, "Hide the display brightness control", NULL },
+        { "no-brightness-control", 0, 0, G_OPTION_ARG_NONE, &p.no_brightness_control, "Hide the display brightness control", NULL },
         { "brightness-step", 0, 0, G_OPTION_ARG_INT, &prefs->brightness_step, "Brightness step when scrolling (1–15, default 5)", "PERCENT" },
         { "no-caps-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_caps, "Disable Caps Lock alerts", NULL },
         { "no-extra-locks", 0, 0, G_OPTION_ARG_NONE, &p.no_extra_locks, "Disable Num and Scroll Lock alerts", NULL },
         { "no-keyboard-light", 0, 0, G_OPTION_ARG_NONE, &p.no_keyboard_light, "Disable keyboard backlight alerts", NULL },
-        { "no-layout-alerts", 0, 0, G_OPTION_ARG_NONE, &no_layout, "Disable keyboard layout alerts", NULL },
-        { "no-fcitx-alerts", 0, 0, G_OPTION_ARG_NONE, &no_fcitx, "Disable Fcitx5 input method alerts", NULL },
-        { "no-profile-alerts", 0, 0, G_OPTION_ARG_NONE, &no_profile, "Disable power profile alerts", NULL },
+        { "no-layout-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_layout, "Disable keyboard layout alerts", NULL },
+        { "no-fcitx-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_fcitx, "Disable Fcitx5 input method alerts", NULL },
+        { "no-profile-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_profile, "Disable power profile alerts", NULL },
         { "no-media-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_media_alerts, "Disable playback alerts", NULL },
-        { "no-media-volume", 0, 0, G_OPTION_ARG_NONE, &p.no_media_volume, "Disable player volume alerts", NULL },
+        { "no-media-volume", 0, 0, G_OPTION_ARG_NONE, &no_media_volume, "Disable player volume alerts", NULL },
         { "no-mic-level", 0, 0, G_OPTION_ARG_NONE, &p.no_mic_level, "Disable mic level alerts", NULL },
         { "no-camera-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_camera_alerts, "Disable camera use alerts", NULL },
         { "no-capture-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_capture_alerts, "Disable microphone use alerts", NULL },
@@ -4516,9 +5270,9 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "no-device-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_device_alerts, "Disable audio route alerts", NULL },
         { "no-audio-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_audio_alerts, "Disable volume and mute alerts", NULL },
         { "no-dnd-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_dnd_alerts, "Disable Quick Tools Do Not Disturb alerts", NULL },
-        { "no-wifi-alerts", 0, 0, G_OPTION_ARG_NONE, &no_wifi, "Disable Wi-Fi alerts", NULL },
-        { "no-bluetooth-alerts", 0, 0, G_OPTION_ARG_NONE, &no_bluetooth, "Disable Bluetooth alerts", NULL },
-        { "no-headset-battery", 0, 0, G_OPTION_ARG_NONE, &no_headset, "Disable headset battery alerts", NULL },
+        { "no-wifi-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_wifi, "Disable Wi-Fi alerts", NULL },
+        { "no-bluetooth-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_bluetooth, "Disable Bluetooth alerts", NULL },
+        { "no-headset-battery", 0, 0, G_OPTION_ARG_NONE, &p.no_headset, "Disable headset battery alerts", NULL },
         { "no-low-battery-alerts", 0, 0, G_OPTION_ARG_NONE, &p.no_low_battery, "Disable low battery alerts", NULL },
         { "low-battery-threshold", 0, 0, G_OPTION_ARG_INT, &p.low_threshold, "Low battery threshold (5–50, default 20)", "PERCENT" },
         { "notch-border", 0, 0, G_OPTION_ARG_NONE, &notch_border, "Show a border in Orbit", NULL },
@@ -4559,9 +5313,9 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "cover-vinyl", 0, 0, G_OPTION_ARG_NONE, &p.scene.cover_vinyl, "Spin circular artwork while playing", NULL },
         { "cover-blur", 0, 0, G_OPTION_ARG_NONE, &p.blur_enabled, "Use a blurred local cover on Home", NULL },
         { "no-artwork", 0, 0, G_OPTION_ARG_NONE, &no_artwork, "Do not load album artwork", NULL },
-        { "no-player-switcher", 0, 0, G_OPTION_ARG_NONE, &p.no_player_switcher, "Use automatic player selection only", NULL },
+        { "no-player-switcher", 0, 0, G_OPTION_ARG_NONE, &no_player_switcher, "Use automatic player selection only", NULL },
         { "no-tab-sources", 0, 0, G_OPTION_ARG_NONE, &no_tab_sources, "Do not look up media tabs via accessibility", NULL },
-        { "no-raise-player", 0, 0, G_OPTION_ARG_NONE, &p.no_raise_player, "Disable raising the player from its cover", NULL },
+        { "no-raise-player", 0, 0, G_OPTION_ARG_NONE, &no_raise_player, "Disable raising the player from its cover", NULL },
         { "no-shuffle-control", 0, 0, G_OPTION_ARG_NONE, &p.no_shuffle_control, "Hide the shuffle control", NULL },
         { "no-repeat-control", 0, 0, G_OPTION_ARG_NONE, &p.no_repeat_control, "Hide the repeat control", NULL },
         { "no-cover-transition", 0, 0, G_OPTION_ARG_NONE, &p.no_cover_transition, "Switch covers without a crossfade", NULL },
@@ -4569,11 +5323,11 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "synced-lyrics", 0, 0, G_OPTION_ARG_NONE, &synced_lyrics, "Read synchronized lyrics from local LRC files", NULL },
         { "no-player-badge", 0, 0, G_OPTION_ARG_NONE, &p.no_player_badge, "Hide the player icon in Orbit", NULL },
         { "auto-restart", 0, 0, G_OPTION_ARG_NONE, &auto_restart, "Retry exit status 1 up to three times per minute", NULL },
-        { "no-quick-tools", 0, 0, G_OPTION_ARG_NONE, &no_quick, "Hide quick tools", NULL },
+        { "no-quick-tools", 0, 0, G_OPTION_ARG_NONE, &p.no_quick_tools, "Hide quick tools", NULL },
         { "no-quick-wifi", 0, 0, G_OPTION_ARG_NONE, &no_controls[0], "Hide Wi-Fi control", NULL },
         { "no-quick-bluetooth", 0, 0, G_OPTION_ARG_NONE, &no_controls[1], "Hide Bluetooth control", NULL },
         { "no-quick-mic", 0, 0, G_OPTION_ARG_NONE, &no_controls[2], "Hide microphone control", NULL },
-        { "no-quick-dnd", 0, 0, G_OPTION_ARG_NONE, &no_controls[3], "Hide Orbit Do Not Disturb control", NULL },
+        { "no-quick-dnd", 0, 0, G_OPTION_ARG_NONE, &p.no_quick_dnd, "Hide Orbit Do Not Disturb control", NULL },
         { "no-system-metrics", 0, 0, G_OPTION_ARG_NONE, &no_metrics, "Hide all system gauges", NULL },
         { "no-metric-cpu", 0, 0, G_OPTION_ARG_NONE, &hidden_metrics[METRIC_CPU], "Hide CPU usage", NULL },
         { "no-metric-ram", 0, 0, G_OPTION_ARG_NONE, &hidden_metrics[METRIC_RAM], "Hide RAM usage", NULL },
@@ -4582,14 +5336,14 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "no-metric-gpu-temp", 0, 0, G_OPTION_ARG_NONE, &hidden_metrics[METRIC_GPU_TEMP], "Hide GPU temperature", NULL },
         { "no-metric-vram", 0, 0, G_OPTION_ARG_NONE, &hidden_metrics[METRIC_VRAM], "Hide VRAM usage", NULL },
         { "gpu-probe", 0, 0, G_OPTION_ARG_NONE, &p.tools.view.gpu_probe, "Query an active GPU while tools are open (may increase power usage)", NULL },
-        { "webcam", 0, 0, G_OPTION_ARG_NONE, &p.tools.view.enabled[4], "Offer manual camera preview", NULL },
-        { "webcam-mirror", 0, 0, G_OPTION_ARG_NONE, &p.tools.view.camera_mirror, "Mirror the camera preview and photos", NULL },
-        { "webcam-large", 0, 0, G_OPTION_ARG_NONE, &p.tools.view.camera_large, "Start with an enlarged camera preview", NULL },
+        { "webcam", 0, 0, G_OPTION_ARG_NONE, &camera_settings.enabled, "Offer manual camera preview", NULL },
+        { "webcam-mirror", 0, 0, G_OPTION_ARG_NONE, &camera_settings.mirror, "Mirror the camera preview and photos", NULL },
+        { "webcam-large", 0, 0, G_OPTION_ARG_NONE, &camera_settings.large, "Start with an enlarged camera preview", NULL },
         { "no-webcam-capture", 0, 0, G_OPTION_ARG_NONE, &no_webcam_capture, "Disable still photos", NULL },
         { "no-webcam-video", 0, 0, G_OPTION_ARG_NONE, &no_webcam_video, "Disable video recording", NULL },
-        { "webcam-mic", 0, 0, G_OPTION_ARG_NONE, &p.tools.view.video_mic, "Include microphone audio when recording", NULL },
-        { "webcam-quality", 0, 0, G_OPTION_ARG_INT, &p.tools.view.video_height, "Video resolution (480, 720 or 1080)", "HEIGHT" },
-        { "webcam-delay", 0, 0, G_OPTION_ARG_INT, &p.tools.view.camera_delay, "Shutter delay (0, 3, 5 or 10)", "SECONDS" },
+        { "webcam-mic", 0, 0, G_OPTION_ARG_NONE, &camera_settings.video_mic, "Include microphone audio when recording", NULL },
+        { "webcam-quality", 0, 0, G_OPTION_ARG_INT, &camera_settings.video_height, "Video resolution (480, 720 or 1080)", "HEIGHT" },
+        { "webcam-delay", 0, 0, G_OPTION_ARG_INT, &camera_settings.delay, "Shutter delay (0, 3, 5 or 10)", "SECONDS" },
         { "clipboard-history", 0, 0, G_OPTION_ARG_NONE, &history, "Offer manual clipboard text history", NULL },
         { "no-favorites", 0, 0, G_OPTION_ARG_NONE, &no_favorites, "Hide favorite app shortcuts", NULL },
         { "favorite-apps", 0, 0, G_OPTION_ARG_STRING, &favorites, "Up to three comma-separated desktop IDs", "IDS" },
@@ -4626,12 +5380,12 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
             strspn(connector, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_.-") != strlen(connector)))) {
         return config_error(diagnostic, capacity, "Check --monitor-mode (auto, fixed, pointer or all) and --monitor-connector. See --help.\n");
     }
-    p.connector = g_strcmp0(monitor_mode, "fixed") == 0 ? connector : NULL;
-    p.follow_pointer = g_strcmp0(monitor_mode, "pointer") == 0;
-    p.all_monitors = g_strcmp0(monitor_mode, "all") == 0;
+    const OutputMode output_mode = g_strcmp0(monitor_mode, "fixed") == 0 ? OUTPUT_FIXED :
+        g_strcmp0(monitor_mode, "pointer") == 0 ? OUTPUT_POINTER :
+        g_strcmp0(monitor_mode, "all") == 0 ? OUTPUT_ALL : OUTPUT_AUTO;
+    p.follow_pointer = output_mode == OUTPUT_POINTER;
+    p.all_monitors = output_mode == OUTPUT_ALL;
     p.touchpad = touchpad_gestures;
-    p.game_apps = game_apps;
-    p.hide_exceptions = hide_exceptions;
     if (!parse_alerts(game_allow, &p.game_allow) || !parse_alerts(fullscreen_allow, &p.fullscreen_allow)) {
         return config_error(diagnostic, capacity, "Invalid alert group in --game-allow or --fullscreen-allow. See --help for accepted groups.\n");
     }
@@ -4653,13 +5407,13 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     p.banner_hold = !no_banner_hold;
     p.scene.banner_close = !no_banner_close;
     p.app_fallback = !no_app_fallback;
-    const int delay = p.tools.view.camera_delay;
+    const int delay = camera_settings.delay;
     if (delay != 0 && delay != 3 && delay != 5 && delay != 10) {
         return config_error(diagnostic, capacity, "--webcam-delay must be 0, 3, 5 or 10 seconds.\n");
     }
-    p.tools.view.camera_capture = !no_webcam_capture;
-    p.tools.view.video_enabled = !no_webcam_video;
-    const int quality = p.tools.view.video_height;
+    camera_settings.capture = !no_webcam_capture;
+    camera_settings.video = !no_webcam_video;
+    const int quality = camera_settings.video_height;
     if (quality != 480 && quality != 720 && quality != 1080) {
         return config_error(diagnostic, capacity, "--webcam-quality must be 480, 720 or 1080.\n");
     }
@@ -4688,13 +5442,9 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     p.panel.capacity = shelf_capacity;
     p.shelf_edge = reserve_space && !no_shelf_edge;
     p.scene.time_tools = !no_time_tools;
-    p.panel.lunar_dates = !no_lunar_dates && !p.scene.no_calendar;
     p.scene.time_mode = no_time_tools ? 3 : 0;
-    personal_events = personal_events && !p.scene.no_calendar && !p.scene.demo_media && !p.smoke;
-    if (!p.scene.no_calendar)
-        p.panel.holiday_groups = (no_vietnam ? 0 : ISLAND_HOLIDAY_VN) |
-            (no_international ? 0 : ISLAND_HOLIDAY_WORLD) | (no_lunar ? 0 : ISLAND_HOLIDAY_LUNAR);
-    p.scene.agenda_enabled = personal_events || p.panel.holiday_groups;
+    const guint calendar_holiday_groups = (no_vietnam ? 0 : ISLAND_HOLIDAY_VN) |
+        (no_international ? 0 : ISLAND_HOLIDAY_WORLD) | (no_lunar ? 0 : ISLAND_HOLIDAY_LUNAR);
     island_timer_init(&p.timer, countdown, focus, rest);
     if (prefs->brightness_step < 1 || prefs->brightness_step > 15) {
         return config_error(diagnostic, capacity, "--brightness-step must be between 1 and 15.\n");
@@ -4758,11 +5508,23 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     p.scene.page_progress = 1;
     p.scene.hide_border = !notch_border;
     p.scene.elastic_motion = p.motion == MOTION_SMOOTH || p.scene.dynamic_motion;
+    const IslandFavoriteIds favorite_apps = island_tools_parse_favorites(favorites);
+    guint quick_controls_mask = 0, quick_metrics_mask = no_metrics ? 0 : METRICS_ALL;
+    for (guint i = 0; i < G_N_ELEMENTS(no_controls); ++i)
+        if (!no_controls[i])
+            quick_controls_mask |= 1u << i;
+    for (int i = 0; i < METRIC_COUNT; ++i)
+        if (hidden_metrics[i])
+            quick_metrics_mask &= ~METRIC_BIT(i);
     if (checked) {
         LiveSettings *live = checked->native;
         if (live) {
+            live_settings_clear(live);
             *live = (LiveSettings) {
                 .offset = offset, .reserve_space = reserve_space,
+                .output_mode = output_mode,
+                .monitor_connector = g_steal_pointer(&connector),
+                .touchpad = p.touchpad,
                 .interaction = p.interaction,
                 .motion = p.motion,
                 .default_page = p.default_page,
@@ -4770,6 +5532,27 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
                 .corner_radius = p.corner_radius,
                 .close_delay_ms = p.close_delay_ms,
                 .low_threshold = p.low_threshold,
+                .time_tools = p.scene.time_tools,
+                .countdown = countdown, .focus_minutes = focus, .break_minutes = rest,
+                .shelf_capacity = p.panel.capacity,
+                .no_brightness = p.no_brightness,
+                .no_brightness_control = p.no_brightness_control,
+                .no_caps = p.no_caps,
+                .no_extra_locks = p.no_extra_locks,
+                .no_keyboard_light = p.no_keyboard_light,
+                .no_layout = p.no_layout,
+                .no_fcitx = p.no_fcitx,
+                .no_profile = p.no_profile,
+                .no_camera_alerts = p.no_camera_alerts,
+                .no_capture_alerts = p.no_capture_alerts,
+                .no_sharing_alerts = p.no_sharing_alerts,
+                .no_wifi = p.no_wifi,
+                .no_bluetooth = p.no_bluetooth,
+                .no_headset = p.no_headset,
+                .no_hide_fullscreen = p.no_hide_fullscreen,
+                .no_hide_games = p.no_hide_games,
+                .game_apps = g_steal_pointer(&game_apps),
+                .hide_exceptions = g_steal_pointer(&hide_exceptions),
                 .shelf_edge = p.shelf_edge,
                 .no_expanded_clock = p.no_expanded_clock,
                 .no_resume_page = p.no_resume_page,
@@ -4802,9 +5585,39 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
                 .banner_close = p.scene.banner_close,
                 .cover_vinyl = p.scene.cover_vinyl,
                 .show_battery = p.scene.show_battery,
-                .lunar_dates = p.panel.lunar_dates,
+                .lunar_dates = !no_lunar_dates,
                 .no_shelf_add = p.panel.no_shelf_add,
                 .no_shelf_paste = p.panel.no_shelf_paste,
+                .banner_seconds = p.banner_seconds,
+                .app_dnd = p.app_dnd,
+                .no_native_sound = p.no_native_sound,
+                .no_fullscreen_alerts = p.no_fullscreen_alerts,
+                .game_allow = p.game_allow,
+                .fullscreen_allow = p.fullscreen_allow,
+                .no_quick_dnd = p.no_quick_dnd,
+                .no_favorites = no_favorites,
+                .favorite_apps = favorite_apps,
+                .quick_controls_mask = quick_controls_mask,
+                .quick_metrics_mask = quick_metrics_mask,
+                .no_quick_tools = p.no_quick_tools,
+                .quick_gpu_probe = p.tools.view.gpu_probe,
+                .clipboard_history = history,
+                .no_shelf_thumbnails = p.no_shelf_thumbnails,
+                .camera_settings = camera_settings,
+                .no_media_volume = no_media_volume,
+                .no_artwork = no_artwork,
+                .no_player_switcher = no_player_switcher,
+                .no_tab_sources = no_tab_sources,
+                .no_raise_player = no_raise_player,
+                .synced_lyrics = synced_lyrics,
+                .no_calendar = no_calendar,
+                .calendar_events = personal_events,
+                .calendar_holiday_groups = calendar_holiday_groups,
+                .no_app_fallback = no_app_fallback,
+                .no_notification_center = no_center,
+                .hide_app_content = hide_content,
+                .allow_apps = g_steal_pointer(&allow_apps),
+                .block_apps = g_steal_pointer(&block_apps),
             };
             G_STATIC_ASSERT(sizeof live->page_order == sizeof p.scene.page_order);
             memcpy(live->page_order, p.scene.page_order, sizeof live->page_order);
@@ -4854,40 +5667,14 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         shelf_restore(&p, shelf_path, persist_shelf);
     p.started = g_get_monotonic_time();
     p.scene.date_time = p.clock;
-    if (p.scene.agenda_enabled) {
-        g_autofree char *script = NULL;
-        g_autofree char *exe = personal_events ? g_file_read_link("/proc/self/exe", NULL) : NULL;
-        if (exe) {
-            g_autofree char *dir = g_path_get_dirname(exe);
-            script = g_build_filename(dir, "orbit-agenda", NULL);
-        }
-        p.agenda = island_agenda_new(personal_events && !script ? "" : script,
-                                     p.panel.holiday_groups, calendar_events_changed, &p);
-    }
+    configure_calendar(&p, no_calendar, personal_events, calendar_holiday_groups, !no_lunar_dates);
     if (!p.scene.demo_media && !p.smoke) {
         p.media = island_media_new();
-        if (p.media && !p.no_media_volume)
-            island_media_watch_background_volume(p.media, background_volume, &p);
-        const char *instance = g_getenv("HYPRLAND_INSTANCE_SIGNATURE");
-        if (!p.no_raise_player && instance && *instance) {
-            g_autofree char *helper = g_find_program_in_path("hyprctl");
-            island_media_set_hyprctl(p.media, helper);
-        }
         p.audio = island_audio_new();
-        g_autofree char *helper = NULL;
-        if (!no_tab_sources && (!p.no_player_switcher || !p.no_raise_player)) {
-            g_autofree char *exe = g_file_read_link("/proc/self/exe", NULL);
-            if (exe) {
-                g_autofree char *dir = g_path_get_dirname(exe);
-                helper = g_build_filename(dir, "orbit-tabs", NULL);
-                if (!g_file_test(helper, G_FILE_TEST_IS_EXECUTABLE))
-                    g_clear_pointer(&helper, g_free);
-            }
-        }
-        p.tab_lookup = helper != NULL;
-        p.scene.tab_sources = p.tab_lookup && !p.no_player_switcher;
-        p.sources = island_sources_new(p.media, p.audio, helper, sources_changed, &p);
+        p.sources = island_sources_new(p.media, p.audio, NULL, sources_changed, &p);
     }
+    configure_player_helpers(&p, no_player_switcher, no_tab_sources, no_raise_player, TRUE);
+    configure_media_volume(&p, no_media_volume);
     p.last_audio = island_audio_snapshot(p.audio);
     const IslandMediaSnapshot initial_media = media_snapshot(&p);
     p.target = target_geometry(&p, initial_media);
@@ -4902,30 +5689,27 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     IslandCanvas *canvas = g_object_new(island_canvas_get_type(), NULL);
     canvas->preview = &p;
     p.area = GTK_WIDGET(canvas);
-    p.tools.view.state[3] = app_dnd;
-    if (!no_quick && !p.smoke && !p.scene.demo_media) {
-        for (guint i = 0; i < 4; i++)
-            p.tools.view.enabled[i] = !no_controls[i];
-        p.tools.view.enabled[3] &= app_notifications;
-        p.tools.view.metrics = no_metrics ? 0 : METRICS_ALL;
-        for (int i = 0; i < METRIC_COUNT; i++)
-            if (hidden_metrics[i])
-                p.tools.view.metrics &= ~METRIC_BIT(i);
+    p.tools.view.state[3] = p.app_dnd;
+    if (!p.smoke && !p.scene.demo_media) {
         p.tools.motion = p.motion != MOTION_OFF;
         p.tools.bounce = p.scene.dynamic_motion;
-        p.scene.quick = island_tools_init(&p.tools, p.area, no_favorites ? NULL : favorites, history);
-        for (guint i = 0; i < G_N_ELEMENTS(p.tools.apps); i++)
-            if (p.tools.apps[i])
-                p.tools.view.icons[i] = app_image(p.area, g_app_info_get_icon(p.tools.apps[i]),
-                                                 "application-x-executable");
+        island_tools_init(&p.tools, p.area, history);
+        island_tools_set_camera_settings(&p.tools, &camera_settings);
+        island_tools_set_sampling(&p.tools, quick_controls_mask, quick_metrics_mask,
+                                  p.tools.view.gpu_probe, FALSE);
+        if (!p.no_quick_tools && !no_favorites) {
+            g_auto(IslandFavorites) prepared = island_tools_prepare_favorites(p.area, &favorite_apps, app_image);
+            island_tools_replace_favorites(&p.tools, &prepared);
+            p.favorite_apps = favorite_apps;
+        }
+        sync_quick_tools(&p);
     }
-    if (p.media && !no_artwork)
-        p.artwork = island_artwork_new(artwork_changed, &p);
-    if (p.media && synced_lyrics)
-        p.lyrics = island_lyrics_new();
+    configure_artwork_and_lyrics(&p, no_artwork, synced_lyrics);
     p.scene.accent = ISLAND_DEFAULT_ACCENT;
     GdkDisplay *display = gtk_widget_get_display(GTK_WIDGET(p.window));
     p.monitors = gdk_display_get_monitors(display);
+    if (output_mode == OUTPUT_FIXED)
+        p.connector = g_steal_pointer(&connector);
     g_autoptr(GdkMonitor) monitor = target_monitor(&p);
     g_autoptr(GtkCssProvider) css = gtk_css_provider_new();
     gtk_css_provider_load_from_string(css,
@@ -4948,42 +5732,16 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     if (p.scene.demo_media)
         ensure_tick(&p);
     if (!p.smoke && !p.scene.demo_media) {
-        if (!p.no_camera_alerts || !p.no_capture_alerts || !p.no_sharing_alerts)
-            p.privacy = island_privacy_new(privacy_changed, privacy_lost, &p);
         if (!p.no_power_alerts || p.scene.show_battery || !p.no_low_battery) {
             check_power(&p);
             p.power_id = g_timeout_add_seconds(2, check_power, &p);
         }
-        if (!no_brightness_control)
+        if (!p.no_brightness_control)
             p.brightnessctl = g_find_program_in_path("brightnessctl");
-        if (!no_profile) {
-            p.profile_bus = g_bus_get_sync(G_BUS_TYPE_SYSTEM, NULL, NULL);
-            if (p.profile_bus)
-                p.profile_watch = g_dbus_connection_signal_subscribe(p.profile_bus,
-                    "org.freedesktop.UPower.PowerProfiles", "org.freedesktop.DBus.Properties",
-                    "PropertiesChanged", "/org/freedesktop/UPower/PowerProfiles",
-                    "org.freedesktop.UPower.PowerProfiles", G_DBUS_SIGNAL_FLAGS_NONE,
-                    profile_changed, &p, NULL);
-        }
-        if (!no_fcitx)
-            p.fcitx = island_fcitx_new(input_method_changed, &p);
-#if GTK_CHECK_VERSION(4, 18, 0)
-        if (!no_layout) {
-            GdkSeat *seat = gdk_display_get_default_seat(gdk_display_get_default());
-            GdkDevice *keyboard = seat ? gdk_seat_get_keyboard(seat) : NULL;
-            if (keyboard) {
-                p.layout_keyboard = g_object_ref(keyboard);
-                p.layout_watch = g_signal_connect(keyboard, "notify::active-layout-index",
-                                                  G_CALLBACK(layout_changed), &p);
-            }
-        }
-#endif
-        if (!p.no_brightness || p.brightnessctl || !p.no_caps || !p.no_extra_locks || !p.no_keyboard_light) {
+        sync_sensor_alert_sources(&p);
+        sync_polled_sensors(&p, FALSE);
+        if (p.sensors_id)
             check_sensors(&p);
-            p.sensors_id = g_timeout_add(200, check_sensors, &p);
-        }
-        if (!no_wifi || !no_bluetooth || !no_headset)
-            p.radio = island_radio_new(!no_wifi, !no_bluetooth, !no_headset, radio_notice, &p);
     }
     gtk_window_present(p.window);
     p.monitor_watch = g_signal_connect(p.monitors, "items-changed", G_CALLBACK(outputs_changed), &p);
@@ -4991,7 +5749,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     if (!p.smoke && !p.scene.demo_media && app_notifications) {
         if (native && gtk_widget_get_mapped(GTK_WIDGET(p.window))) {
             p.notifications = island_notifications_native(allow_apps, block_apps, hide_content,
-                p.banner_seconds, no_native_sound, FALSE,
+                p.banner_seconds, p.no_native_sound, FALSE,
                 allow_noctalia_handoff ? ISLAND_NATIVE_ALLOW_NOCTALIA_HANDOFF : ISLAND_NATIVE_FREE_ONLY);
             island_notifications_set_activation_provider(p.notifications, notification_activation_token);
             if (!p.notifications) {
@@ -5000,8 +5758,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
             }
         } else if (mirror)
             p.notifications = island_notifications_new(allow_apps, block_apps, hide_content);
-        if (!p.notifications)
-            p.tools.view.enabled[3] = FALSE;
+        island_notifications_set_banner_policy(p.notifications, p.banner_seconds, p.no_native_sound);
         sync_app_suppression(&p);
         if (p.notifications && p.app_fallback)
             island_notifications_enable_fallback(p.notifications);
@@ -5010,11 +5767,12 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
             island_notifications_enable_center(p.notifications);
         }
     }
-    if (!p.smoke && !p.scene.demo_media && (!p.no_hide_games || !p.no_hide_fullscreen))
-        p.visibility = island_visibility_new(visibility_changed, &p);
-    if (p.media || p.audio || p.power_id || p.sensors_id || p.radio || p.notifications ||
-        p.privacy || p.profile_watch || p.layout_watch || p.fcitx || p.scene.quick)
-        p.refresh_id = g_timeout_add(REFRESH_MS, refresh_backends, &p);
+    sync_quick_tools(&p);
+    p.game_apps = g_steal_pointer(&game_apps);
+    p.hide_exceptions = g_steal_pointer(&hide_exceptions);
+    if (!p.smoke && !p.scene.demo_media)
+        sync_visibility_watch(&p, FALSE);
+    sync_backend_refresh(&p);
     if (p.smoke)
         p.smoke_timeout_id = g_timeout_add_seconds(4, smoke_timeout, &p);
     OrbitControl *control = p.smoke ? NULL : orbit_control_start(
@@ -5026,20 +5784,18 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     g_clear_pointer(&p.display_metrics, island_controls_free);
     g_clear_pointer(&p.visibility, island_visibility_free);
     g_clear_pointer(&p.focus_outputs, g_hash_table_unref);
+    g_free(p.game_apps);
+    g_free(p.hide_exceptions);
     g_signal_handler_disconnect(p.monitors, p.monitor_watch);
     clear_connector_watches(&p);
     g_clear_handle_id(&p.monitor_idle, g_source_remove);
+    g_free(p.connector);
     g_clear_pointer(&p.pointer_watch, island_pointer_free);
     destroy_satellites(&p);
     island_privacy_free(p.privacy);
-    if (p.profile_watch)
-        g_dbus_connection_signal_unsubscribe(p.profile_bus, p.profile_watch);
-    g_clear_object(&p.profile_bus);
-    g_clear_handle_id(&p.layout_delay, g_source_remove);
+    stop_profile_watch(&p);
+    stop_layout_watch(&p);
     g_clear_pointer(&p.fcitx, island_fcitx_free);
-    if (p.layout_watch)
-        g_signal_handler_disconnect(p.layout_keyboard, p.layout_watch);
-    g_clear_object(&p.layout_keyboard);
     island_tools_clear(&p.tools);
     g_source_remove(int_id);
     g_source_remove(term_id);

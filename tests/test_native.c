@@ -619,6 +619,47 @@ static void test_queue_deadlines(void)
     island_native_free(native);
 }
 
+static void test_hot_banner_policy(void)
+{
+    g_autoptr(GDBusConnection) client = client_new();
+    IslandNative *native = island_native_new();
+    g_assert_nonnull(native);
+    g_assert_true(island_native_acquire(native, ISLAND_NATIVE_FREE_ONLY));
+    island_native_configure(native, FALSE, 0);
+    const guint old = notify(client, 0, "", "Old title", "Old body", TRUE, NULL, -1);
+    island_native_sync_queue(native, &old, 1);
+    const guint64 revision = island_native_revision(native);
+
+    island_native_set_banner_policy(native, 1, TRUE);
+    g_assert_cmpuint(island_native_revision(native), ==, revision);
+    const guint recent = notify(client, 0, "", "New title", "New body", TRUE, NULL, -1);
+    g_assert_cmpint(island_native_banner_seconds(native, old), ==, 0);
+    g_assert_cmpint(island_native_banner_seconds(native, recent), ==, 1);
+    g_autoptr(GVariant) snapshot = island_native_snapshot(native);
+    g_autoptr(GVariant) old_row = g_variant_get_child_value(snapshot, 0);
+    g_autoptr(GVariant) new_row = g_variant_get_child_value(snapshot, 1);
+    gboolean silent = TRUE;
+    g_assert_true(g_variant_lookup(old_row, "suppress_sound", "b", &silent));
+    g_assert_false(silent);
+    g_assert_true(g_variant_lookup(new_row, "suppress_sound", "b", &silent));
+    g_assert_true(silent);
+
+    island_native_set_hidden(native, TRUE);
+    g_assert_cmpint(island_native_banner_seconds(native, old), ==, 0);
+    g_assert_cmpint(island_native_banner_seconds(native, recent), ==, 1);
+    island_native_sync_queue(native, NULL, 0);
+    g_usleep(1100 * 1000);
+    g_autoptr(GVariant) remaining = island_native_snapshot(native);
+    g_assert_cmpuint(g_variant_n_children(remaining), ==, 1);
+    g_autoptr(GVariant) row = g_variant_get_child_value(remaining, 0);
+    guint id = 0;
+    g_assert_true(g_variant_lookup(row, "id", "u", &id));
+    g_assert_cmpuint(id, ==, old);
+    const char *summary;
+    g_assert_false(g_variant_lookup(row, "summary", "&s", &summary));
+    island_native_free(native);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -631,6 +672,7 @@ int main(int argc, char **argv)
     g_test_add_func("/native/invoke-key", test_invoke_key);
     g_test_add_func("/native/actionless-queue-after-disconnect", test_actionless_queue_after_disconnect);
     g_test_add_func("/native/queue-deadlines", test_queue_deadlines);
+    g_test_add_func("/native/hot-banner-policy", test_hot_banner_policy);
     int result = g_test_run();
     g_test_dbus_down(bus);
     g_clear_object(&bus);

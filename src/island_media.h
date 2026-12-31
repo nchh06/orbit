@@ -39,6 +39,7 @@ void island_media_next(IslandMedia *media);
 void island_media_seek(IslandMedia *media, double fraction);
 void island_media_cycle(IslandMedia *media);
 void island_media_enable_tab_pids(IslandMedia *media);
+void island_media_set_tab_pids(IslandMedia *media, gboolean enabled);
 typedef void (*IslandPlayerFunc)(const IslandMediaSnapshot *player, gpointer data);
 void island_media_foreach(const IslandMedia *media, IslandPlayerFunc visit, gpointer data);
 gboolean island_media_select(IslandMedia *media, const char *owner); /* NULL = auto */

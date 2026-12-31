@@ -14,10 +14,13 @@ enum {
 struct IslandInbox {
     GQueue queue;
     GHashTable *active;
-    GHashTable *allow;
-    GHashTable *block;
+    IslandInboxFilter *filter;
     gboolean hide;
     guint capacity;
+};
+
+struct IslandInboxFilter {
+    GHashTable *allow, *block;
 };
 
 static char *filter_key(const char *value)
@@ -51,14 +54,30 @@ static gboolean filter_matches(GHashTable *set, const char *app, const char *des
     return (app && g_hash_table_contains(set, app)) || (desktop && g_hash_table_contains(set, desktop));
 }
 
-static gboolean allows(const IslandInbox *inbox, const char *app, const char *desktop)
+IslandInboxFilter *island_inbox_filter_new(const char *allow, const char *block)
 {
-    if (!g_hash_table_size(inbox->allow) && !g_hash_table_size(inbox->block))
+    IslandInboxFilter *filter = g_new(IslandInboxFilter, 1);
+    *filter = (IslandInboxFilter){filter_parse(allow), filter_parse(block)};
+    return filter;
+}
+
+void island_inbox_filter_free(IslandInboxFilter *filter)
+{
+    if (!filter)
+        return;
+    g_hash_table_unref(filter->allow);
+    g_hash_table_unref(filter->block);
+    g_free(filter);
+}
+
+gboolean island_inbox_allows_message(const IslandInbox *inbox, const IslandMessage *message)
+{
+    const IslandInboxFilter *filter = inbox->filter;
+    if (!g_hash_table_size(filter->allow) && !g_hash_table_size(filter->block))
         return TRUE;
-    g_autofree char *app_key = filter_key(app);
-    g_autofree char *desktop_key = filter_key(desktop);
-    return !filter_matches(inbox->block, app_key, desktop_key) &&
-           (!g_hash_table_size(inbox->allow) || filter_matches(inbox->allow, app_key, desktop_key));
+    const char *app_key = message->filter_app, *desktop_key = message->filter_desktop;
+    return !filter_matches(filter->block, app_key, desktop_key) &&
+           (!g_hash_table_size(filter->allow) || filter_matches(filter->allow, app_key, desktop_key));
 }
 
 static char *single_line(const char *value, gsize limit)
@@ -130,7 +149,10 @@ IslandMessage *island_inbox_decode(const IslandInbox *inbox, GVariant *dict, gui
 {
     const char *app = string_field(dict, "app_name");
     const char *desktop = string_field(dict, "desktop_entry");
-    if (!allows(inbox, app, desktop))
+    g_autofree char *app_key = filter_key(app);
+    g_autofree char *desktop_key = filter_key(desktop);
+    if (!island_inbox_allows_message(inbox,
+            &(IslandMessage){.filter_app = app_key, .filter_desktop = desktop_key}))
         return NULL;
 
     IslandMessage *message = g_new0(IslandMessage, 1);
@@ -138,6 +160,8 @@ IslandMessage *island_inbox_decode(const IslandInbox *inbox, GVariant *dict, gui
     g_variant_lookup(dict, "arrival_revision", "t", &message->revision);
     message->app = single_line(app, APP_BYTES);
     message->desktop = single_line(desktop, DESKTOP_BYTES);
+    message->filter_app = g_steal_pointer(&app_key);
+    message->filter_desktop = g_steal_pointer(&desktop_key);
     message->icon = theme_icon(string_field(dict, "icon"));
     message->action = has_default_action(dict);
     g_variant_lookup(dict, "transient", "b", &message->transient);
@@ -163,14 +187,15 @@ void island_inbox_message_free(gpointer data)
     g_free(message->body);
     g_free(message->desktop);
     g_free(message->icon);
+    g_free(message->filter_app);
+    g_free(message->filter_desktop);
     g_free(message);
 }
 
 static IslandInbox *new_inbox(const char *allow, const char *block, gboolean hide, guint capacity)
 {
     IslandInbox *inbox = g_new0(IslandInbox, 1);
-    inbox->allow = filter_parse(allow);
-    inbox->block = filter_parse(block);
+    inbox->filter = island_inbox_filter_new(allow, block);
     inbox->hide = hide;
     inbox->capacity = capacity;
     return inbox;
@@ -192,9 +217,34 @@ void island_inbox_free(IslandInbox *inbox)
         return;
     island_inbox_clear(inbox);
     g_clear_pointer(&inbox->active, g_hash_table_unref);
-    g_hash_table_unref(inbox->allow);
-    g_hash_table_unref(inbox->block);
+    island_inbox_filter_free(inbox->filter);
     g_free(inbox);
+}
+
+void island_inbox_set_filter(IslandInbox *inbox, IslandInboxFilter *filter)
+{
+    island_inbox_filter_free(inbox->filter);
+    inbox->filter = filter;
+    for (GList *link = inbox->queue.head; link;) {
+        GList *next = link->next;
+        const IslandMessage *message = link->data;
+        if (!island_inbox_allows_message(inbox, message)) {
+            island_inbox_message_free(link->data);
+            g_queue_delete_link(&inbox->queue, link);
+        }
+        link = next;
+    }
+}
+
+void island_inbox_set_hidden(IslandInbox *inbox, gboolean hide)
+{
+    inbox->hide = hide;
+    if (hide)
+        for (GList *link = inbox->queue.head; link; link = link->next) {
+            IslandMessage *message = link->data;
+            g_clear_pointer(&message->title, g_free);
+            g_clear_pointer(&message->body, g_free);
+        }
 }
 
 static GList *find_message(GQueue *queue, guint id)
@@ -214,7 +264,7 @@ static void enqueue(GQueue *queue, IslandMessage *message, guint capacity)
     g_queue_push_tail(queue, message);
 }
 
-void island_inbox_update(IslandInbox *inbox, GVariant *list)
+static void update(IslandInbox *inbox, GVariant *list, gboolean boundary)
 {
     if (!list || !g_variant_is_of_type(list, G_VARIANT_TYPE("aa{sv}")))
         return;
@@ -240,7 +290,7 @@ void island_inbox_update(IslandInbox *inbox, GVariant *list)
                 link->data = replacement;
             else
                 g_queue_delete_link(&inbox->queue, link);
-        } else if (!g_hash_table_contains(inbox->active, GUINT_TO_POINTER(id))) {
+        } else if (!boundary && !g_hash_table_contains(inbox->active, GUINT_TO_POINTER(id))) {
             IslandMessage *message = island_inbox_decode(inbox, entry, id);
             if (message)
                 enqueue(&pending, message, inbox->capacity);
@@ -260,6 +310,16 @@ void island_inbox_update(IslandInbox *inbox, GVariant *list)
         enqueue(&inbox->queue, g_queue_pop_head(&pending), inbox->capacity);
     g_clear_pointer(&inbox->active, g_hash_table_unref);
     inbox->active = active;
+}
+
+void island_inbox_update(IslandInbox *inbox, GVariant *list)
+{
+    update(inbox, list, FALSE);
+}
+
+void island_inbox_update_boundary(IslandInbox *inbox, GVariant *list)
+{
+    update(inbox, list, TRUE);
 }
 
 const IslandMessage *island_inbox_peek(IslandInbox *inbox)

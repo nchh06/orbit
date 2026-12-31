@@ -547,13 +547,22 @@ static void bluez_properties(GDBusObjectManagerClient *manager, GDBusObjectProxy
         bluez_sync(radio, G_DBUS_OBJECT(object), connection_changed, percentage_changed, TRUE);
 }
 
+typedef struct {
+    IslandRadio *radio;
+    GCancellable *cancel;
+} BluezRequest;
+
 static void bluez_ready(GObject *source, GAsyncResult *result, gpointer data)
 {
     (void)source;
-    IslandRadio *radio = data;
+    g_autofree BluezRequest *request = data;
+    IslandRadio *radio = request->radio;
     g_autoptr(GDBusObjectManager) manager = g_dbus_object_manager_client_new_for_bus_finish(result, NULL);
-    g_clear_object(&radio->bluez_cancel);
-    if (manager && !radio->stopped) {
+    const gboolean current = !radio->stopped && request->cancel == radio->bluez_cancel;
+    g_object_unref(request->cancel);
+    if (current)
+        g_clear_object(&radio->bluez_cancel);
+    if (manager && current) {
         radio->bluez = g_steal_pointer(&manager);
         g_signal_connect(radio->bluez, "object-added", G_CALLBACK(bluez_object_added), radio);
         g_signal_connect(radio->bluez, "object-removed", G_CALLBACK(bluez_object_removed), radio);
@@ -568,6 +577,78 @@ static void bluez_ready(GObject *source, GAsyncResult *result, gpointer data)
     radio_unref(radio);
 }
 
+static void stop_bluez(IslandRadio *radio)
+{
+    if (radio->bluez_cancel) {
+        g_cancellable_cancel(radio->bluez_cancel);
+        g_clear_object(&radio->bluez_cancel);
+    }
+    if (radio->bluez) {
+        g_signal_handlers_disconnect_by_data(radio->bluez, radio);
+        g_clear_object(&radio->bluez);
+    }
+    g_clear_pointer(&radio->bluetooth_devices, g_hash_table_unref);
+}
+
+void island_radio_configure(IslandRadio *radio, gboolean wifi, gboolean bluetooth,
+                            gboolean headset)
+{
+    if (wifi && !radio->nm_watch) {
+        radio->wifi_devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+        radio->nm_watch = g_bus_watch_name(G_BUS_TYPE_SYSTEM, NM_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
+                                           nm_appeared, nm_vanished, radio_ref(radio), radio_unref);
+    } else if (!wifi && radio->nm_watch) {
+        g_clear_handle_id(&radio->nm_watch, g_bus_unwatch_name);
+        nm_clear(radio);
+        g_clear_pointer(&radio->wifi_devices, g_hash_table_unref);
+    }
+
+    const gboolean bt_changed = radio->bluetooth != bluetooth;
+    const gboolean headset_changed = radio->headset != headset;
+    radio->bluetooth = bluetooth;
+    radio->headset = headset;
+    if (bt_changed) {
+        if (bluetooth)
+            radio->bluetooth_adapters = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+        else
+            g_clear_pointer(&radio->bluetooth_adapters, g_hash_table_unref);
+    }
+    if (!bluetooth && !headset) {
+        stop_bluez(radio);
+        return;
+    }
+    if (!radio->bluetooth_devices) {
+        radio->bluetooth_devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+        radio->bluez_cancel = g_cancellable_new();
+        BluezRequest *request = g_new(BluezRequest, 1);
+        *request = (BluezRequest){radio_ref(radio), g_object_ref(radio->bluez_cancel)};
+        g_dbus_object_manager_client_new_for_bus(
+            G_BUS_TYPE_SYSTEM, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_DO_NOT_AUTO_START,
+            BLUEZ_NAME, "/", NULL, NULL, NULL, radio->bluez_cancel, bluez_ready, request);
+    } else if (radio->bluez && (bt_changed || headset_changed)) {
+        if (headset_changed) {
+            GHashTableIter iter;
+            gpointer value;
+            g_hash_table_iter_init(&iter, radio->bluetooth_devices);
+            while (g_hash_table_iter_next(&iter, NULL, &value)) {
+                BluetoothDevice *device = value;
+                device->waiting_for_battery = device->headset_notified = FALSE;
+                device->percent = -1;
+            }
+        }
+        if ((bt_changed && bluetooth) || (headset_changed && headset)) {
+            GList *objects = g_dbus_object_manager_get_objects(radio->bluez);
+            for (GList *item = objects; item; item = item->next) {
+                if (bt_changed && bluetooth)
+                    bluez_sync_adapter(radio, item->data, FALSE);
+                if (headset_changed && headset)
+                    bluez_sync(radio, item->data, FALSE, FALSE, FALSE);
+            }
+            g_list_free_full(objects, g_object_unref);
+        }
+    }
+}
+
 IslandRadio *island_radio_new(gboolean wifi, gboolean bluetooth, gboolean headset,
                              void (*notify)(IslandRadioEvent kind, const char *label,
                                             guint64 source, gpointer data),
@@ -580,22 +661,7 @@ IslandRadio *island_radio_new(gboolean wifi, gboolean bluetooth, gboolean headse
     radio->refs = 1;
     radio->notify = notify;
     radio->data = data;
-    radio->bluetooth = bluetooth;
-    radio->headset = headset;
-    if (bluetooth)
-        radio->bluetooth_adapters = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    if (wifi) {
-        radio->wifi_devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-        radio->nm_watch = g_bus_watch_name(G_BUS_TYPE_SYSTEM, NM_NAME, G_BUS_NAME_WATCHER_FLAGS_NONE,
-                                           nm_appeared, nm_vanished, radio_ref(radio), radio_unref);
-    }
-    if (bluetooth || headset) {
-        radio->bluetooth_devices = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
-        radio->bluez_cancel = g_cancellable_new();
-        g_dbus_object_manager_client_new_for_bus(
-            G_BUS_TYPE_SYSTEM, G_DBUS_OBJECT_MANAGER_CLIENT_FLAGS_DO_NOT_AUTO_START,
-            BLUEZ_NAME, "/", NULL, NULL, NULL, radio->bluez_cancel, bluez_ready, radio_ref(radio));
-    }
+    island_radio_configure(radio, wifi, bluetooth, headset);
     return radio;
 }
 
@@ -604,17 +670,6 @@ void island_radio_free(IslandRadio *radio)
     if (!radio || radio->stopped)
         return;
     radio->stopped = TRUE;
-    if (radio->nm_watch) {
-        g_bus_unwatch_name(radio->nm_watch);
-        nm_clear(radio);
-    }
-    if (radio->bluez_cancel) {
-        g_cancellable_cancel(radio->bluez_cancel);
-        g_clear_object(&radio->bluez_cancel);
-    }
-    if (radio->bluez) {
-        g_signal_handlers_disconnect_by_data(radio->bluez, radio);
-        g_clear_object(&radio->bluez);
-    }
+    island_radio_configure(radio, FALSE, FALSE, FALSE);
     radio_unref(radio);
 }

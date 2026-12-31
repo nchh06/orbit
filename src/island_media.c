@@ -47,7 +47,7 @@ struct IslandMedia {
     guint subscription, timer;
     Player *selected, *automatic, *manual;
     char *hyprctl;
-    gboolean tab_pids;
+    GCancellable *tab_lookup, *raise_lookup;
     int player_count;
     guint64 track_revision;
     void (*background_volume_changed)(double volume, gpointer data);
@@ -486,36 +486,69 @@ static void root_ready(GObject *source, GAsyncResult *result, gpointer data)
     player_unref(player);
 }
 
-static void pid_ready(GObject *source, GAsyncResult *result, gpointer data)
+typedef struct {
+    Player *player;
+    GCancellable *lookup;
+} PidRequest;
+
+static void free_pid_request(PidRequest *request)
 {
-    Player *player = data;
-    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(
-        G_DBUS_CONNECTION(source), result, NULL);
-    if (reply && player->media)
-        g_variant_get(reply, "(u)", &player->pid);
-    player_unref(player);
+    player_unref(request->player);
+    g_object_unref(request->lookup);
+    g_free(request);
 }
 
-static void query_pid(Player *player, GAsyncReadyCallback callback)
+static void cancel_lookup(GCancellable **lookup)
 {
+    if (*lookup) {
+        g_cancellable_cancel(*lookup);
+        g_clear_object(lookup);
+    }
+}
+
+static void pid_ready(GObject *source, GAsyncResult *result, gpointer data)
+{
+    PidRequest *request = data;
+    Player *player = request->player;
+    g_autoptr(GVariant) reply = g_dbus_connection_call_finish(
+        G_DBUS_CONNECTION(source), result, NULL);
+    if (reply && player->media && !g_cancellable_is_cancelled(request->lookup))
+        g_variant_get(reply, "(u)", &player->pid);
+    free_pid_request(request);
+}
+
+static void query_pid(Player *player, GCancellable *lookup, GAsyncReadyCallback callback)
+{
+    PidRequest *request = g_new(PidRequest, 1);
+    *request = (PidRequest){player_ref(player), g_object_ref(lookup)};
     g_dbus_connection_call(player->media->bus, BUS_NAME, BUS_PATH, BUS_NAME,
         "GetConnectionUnixProcessID", g_variant_new("(s)", player->owner),
         G_VARIANT_TYPE("(u)"), G_DBUS_CALL_FLAGS_NO_AUTO_START,
-        CALL_TIMEOUT_MS, player->cancel, callback, player_ref(player));
+        CALL_TIMEOUT_MS, lookup, callback, request);
 }
 
 void island_media_enable_tab_pids(IslandMedia *media)
 {
-    if (media->tab_pids)
+    island_media_set_tab_pids(media, TRUE);
+}
+
+void island_media_set_tab_pids(IslandMedia *media, gboolean enabled)
+{
+    if (!media || !!media->tab_lookup == enabled)
         return;
-    media->tab_pids = TRUE;
+    if (enabled)
+        media->tab_lookup = g_cancellable_new();
+    else
+        cancel_lookup(&media->tab_lookup);
     GHashTableIter iter;
     gpointer value;
     g_hash_table_iter_init(&iter, media->players);
     while (g_hash_table_iter_next(&iter, NULL, &value)) {
         Player *player = value;
-        if (player->owner)
-            query_pid(player, pid_ready);
+        if (!enabled)
+            player->pid = 0;
+        else if (player->owner)
+            query_pid(player, media->tab_lookup, pid_ready);
     }
 }
 
@@ -528,8 +561,8 @@ static void proxy_ready(GObject *source, GAsyncResult *result, gpointer data)
         char *owner = g_dbus_proxy_get_name_owner(proxy);
         if (owner) {
             player->owner = owner;
-            if (player->media->tab_pids)
-                query_pid(player, pid_ready);
+            if (player->media->tab_lookup)
+                query_pid(player, player->media->tab_lookup, pid_ready);
             player->proxy = g_steal_pointer(&proxy);
             g_signal_connect(player->proxy, "g-properties-changed",
                              G_CALLBACK(properties_changed), player);
@@ -645,6 +678,8 @@ void island_media_free(IslandMedia *media)
         return;
     media->closed = TRUE;
     g_cancellable_cancel(media->cancel);
+    cancel_lookup(&media->tab_lookup);
+    cancel_lookup(&media->raise_lookup);
     if (media->timer)
         g_source_remove(media->timer);
     if (media->subscription)
@@ -799,8 +834,11 @@ void island_media_cycle(IslandMedia *media)
 
 void island_media_set_hyprctl(IslandMedia *media, const char *path)
 {
-    g_free(media->hyprctl);
-    media->hyprctl = g_strdup(path);
+    if (!media || !g_set_str(&media->hyprctl, path))
+        return;
+    cancel_lookup(&media->raise_lookup);
+    if (path)
+        media->raise_lookup = g_cancellable_new();
 }
 
 void island_media_focus_pid(IslandMedia *media, guint32 pid)
@@ -815,16 +853,18 @@ void island_media_focus_pid(IslandMedia *media, guint32 pid)
 
 static void focus_owner(GObject *source, GAsyncResult *result, gpointer data)
 {
-    Player *player = data;
+    PidRequest *request = data;
+    Player *player = request->player;
     IslandMedia *media = player->media;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(
         G_DBUS_CONNECTION(source), result, NULL);
-    if (reply && media && media->selected == player && media->hyprctl) {
+    if (reply && media && media->selected == player &&
+        !g_cancellable_is_cancelled(request->lookup)) {
         guint32 pid;
         g_variant_get(reply, "(u)", &pid);
         island_media_focus_pid(media, pid);
     }
-    player_unref(player);
+    free_pid_request(request);
 }
 
 void island_media_raise(IslandMedia *media)
@@ -835,8 +875,8 @@ void island_media_raise(IslandMedia *media)
     if (player->can_raise)
         send_command(player, ROOT_IFACE, "Raise", NULL);
     /* Native Raise can select a tab without activating its Wayland workspace. */
-    if (media->hyprctl)
-        query_pid(player, focus_owner);
+    if (media->raise_lookup)
+        query_pid(player, media->raise_lookup, focus_owner);
 }
 
 void island_media_shuffle(IslandMedia *media)

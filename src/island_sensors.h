@@ -32,6 +32,10 @@ int island_sensors_keyboard(IslandSensors *s, const char *root);
 /* The threshold is inclusive; <= 0 disables and resets low-battery detection. */
 gboolean island_sensors_low(IslandSensors *s, int percent, gboolean online, int threshold);
 
+/* Release only unused caches; unrelated sensors keep their baselines. */
+void island_sensors_keep(IslandSensors *s, gboolean backlight, gboolean caps,
+                         gboolean extra_locks, gboolean keyboard);
+
 /* Releases caches and resets all baselines. */
 void island_sensors_clear(IslandSensors *s);
 

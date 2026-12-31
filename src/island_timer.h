@@ -25,11 +25,15 @@ typedef struct IslandTimer {
     int countdown_minutes;
     int focus_minutes;
     int break_minutes;
+    int configured_countdown, configured_focus, configured_break;
+    int next_countdown, next_focus, next_break;
     gboolean notice_pending;
 } IslandTimer;
 
 void island_timer_init(IslandTimer *t, int countdown_minutes,
                        int focus_minutes, int break_minutes);
+void island_timer_set_defaults(IslandTimer *t, int countdown, int focus, int rest);
+gboolean island_timer_in_use(const IslandTimer *t);
 void island_timer_action(IslandTimer *t, int mode, int action, gint64 now_us);
 
 /* Coalesces completions observed in one update into a single notice. */

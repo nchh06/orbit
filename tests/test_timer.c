@@ -133,6 +133,32 @@ static void test_idle_duration_bounds(void)
     assert_snapshot(&t, POMODORO, 60 * SEC, TRUE, TRUE, FALSE, TRUE, 60, 0);
 }
 
+static void test_live_defaults(void)
+{
+    IslandTimer t;
+    island_timer_init(&t, 1, 2, 1);
+    island_timer_action(&t, COUNTDOWN, PLUS_MINUTE, 0);
+    island_timer_set_defaults(&t, 1, 2, 1);
+    assert_snapshot(&t, COUNTDOWN, 0, FALSE, FALSE, FALSE, FALSE, 120, 0);
+    island_timer_action(&t, COUNTDOWN, TOGGLE, 0);
+    island_timer_action(&t, POMODORO, TOGGLE, 0);
+    island_timer_action(&t, COUNTDOWN, TOGGLE, 30 * SEC);
+    island_timer_set_defaults(&t, 8, 3, 4);
+    island_timer_set_defaults(&t, 6, 3, 4);
+    assert_snapshot(&t, COUNTDOWN, 120 * SEC, TRUE, FALSE, FALSE, FALSE, 90, .25);
+    assert_snapshot(&t, POMODORO, 120 * SEC, TRUE, TRUE, FALSE, TRUE, 60, 0);
+    island_timer_action(&t, POMODORO, RESET, 121 * SEC);
+    assert_snapshot(&t, POMODORO, 121 * SEC, FALSE, FALSE, FALSE, FALSE, 180, 0);
+    g_assert_true(island_timer_in_use(&t));
+    island_timer_action(&t, COUNTDOWN, TOGGLE, 130 * SEC);
+    g_assert_true(island_timer_update(&t, 220 * SEC));
+    g_assert_false(island_timer_in_use(&t));
+    island_timer_action(&t, COUNTDOWN, TOGGLE, 221 * SEC);
+    assert_snapshot(&t, COUNTDOWN, 221 * SEC, TRUE, TRUE, FALSE, FALSE, 360, 0);
+    island_timer_action(&t, POMODORO, TOGGLE, 221 * SEC);
+    assert_snapshot(&t, POMODORO, 401 * SEC, TRUE, TRUE, FALSE, TRUE, 240, 0);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -140,5 +166,6 @@ int main(int argc, char **argv)
     g_test_add_func("/timer/stopwatch-independent", test_stopwatch_independent);
     g_test_add_func("/timer/pomodoro", test_pomodoro);
     g_test_add_func("/timer/idle-duration-bounds", test_idle_duration_bounds);
+    g_test_add_func("/timer/live-defaults", test_live_defaults);
     return g_test_run();
 }

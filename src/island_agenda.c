@@ -154,6 +154,17 @@ IslandAgenda *island_agenda_for_day(const IslandAgenda *home, GDateTime *date)
     return a;
 }
 
+void island_agenda_set_groups(IslandAgenda *a, guint groups)
+{
+    if (!a || a->groups == groups)
+        return;
+    a->groups = groups;
+    if (a->day && !a->child) {
+        g_autoptr(GDateTime) now = g_date_time_new_now_local();
+        format_events(a, now);
+    }
+}
+
 void island_agenda_refresh(IslandAgenda *a)
 {
     if (!a || a->child)

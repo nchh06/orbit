@@ -1,14 +1,26 @@
 #include "orbit_control.h"
 #include "island_session.h"
 #include <gio/gio.h>
+#include <string.h>
 
 #define INTERFACE "io.github.nchh06.Orbit.Control1"
 #define OBJECT_PATH "/io/github/nchh06/Orbit"
+#define RELOAD_WITH_STATUS "ReloadWithStatus"
+#define RELOAD_SNAPSHOT "ReloadSnapshot"
 
 static const char *const commands[] = {
     [ORBIT_TOGGLE] = "toggle", [ORBIT_EXPAND] = "expand",
     [ORBIT_COLLAPSE] = "collapse", [ORBIT_STATUS] = "status", [ORBIT_QUIT] = "quit",
     [ORBIT_RELOAD] = "reload"
+};
+
+static const char *const apply_status[] = {
+    [ORBIT_APPLY_CONFIRMED] = "applied", [ORBIT_APPLY_RESTART] = "restart",
+    [ORBIT_APPLY_UNCONFIRMED] = "unconfirmed", [ORBIT_APPLY_OVERRIDDEN] = "overridden",
+    [ORBIT_APPLY_MISMATCH] = "mismatch", [ORBIT_APPLY_BUSY] = "busy",
+    [ORBIT_APPLY_BLOCKED] = "blocked", [ORBIT_APPLY_TIMER] = "timer",
+    [ORBIT_APPLY_CAPACITY] = "capacity",
+    [ORBIT_APPLY_SNAPSHOT_MISMATCH] = "snapshot-mismatch"
 };
 
 static gboolean parse_command(const char *name, OrbitCommand *out)
@@ -46,17 +58,30 @@ static char *config_file(void)
         ? g_build_filename(home, ".config", "orbit", "config.toml", NULL) : NULL;
 }
 
-gboolean orbit_control_reload_async(GDBusConnection *bus, const char *display,
-                                    GAsyncReadyCallback callback, gpointer data)
+void orbit_snapshot_fingerprint(const guint8 *bytes, size_t len, char out[ORBIT_FINGERPRINT_SIZE])
 {
-    if (!bus || !display || !*display)
+    g_autofree char *digest = g_compute_checksum_for_data(G_CHECKSUM_SHA256, bytes, len);
+    g_strlcpy(out, digest, ORBIT_FINGERPRINT_SIZE);
+}
+
+static gboolean valid_fingerprint(const char *fingerprint)
+{
+    return fingerprint && strlen(fingerprint) == ORBIT_FINGERPRINT_SIZE - 1 &&
+           strspn(fingerprint, "0123456789abcdef") == ORBIT_FINGERPRINT_SIZE - 1;
+}
+
+gboolean orbit_control_reload_async(GDBusConnection *bus, const char *display,
+                                    const char *fingerprint, GAsyncReadyCallback callback, gpointer data)
+{
+    if (!bus || !display || !*display || !valid_fingerprint(fingerprint))
         return FALSE;
     g_autofree char *name = bus_name(display, NULL);
     g_autofree char *file = config_file();
     if (!name || !file || !g_utf8_validate(file, -1, NULL))
         return FALSE;
-    g_dbus_connection_call(bus, name, OBJECT_PATH, INTERFACE, "ReloadIfCurrent",
-        g_variant_new("(s)", file), G_VARIANT_TYPE("(b)"),
+    /* A path-only reply cannot confirm this saved snapshot. Never fall back. */
+    g_dbus_connection_call(bus, name, OBJECT_PATH, INTERFACE, RELOAD_SNAPSHOT,
+        g_variant_new("(ss)", file, fingerprint), G_VARIANT_TYPE("(s)"),
         G_DBUS_CALL_FLAGS_NO_AUTO_START, 2000, NULL, callback, data);
     return TRUE;
 }
@@ -65,14 +90,15 @@ OrbitApplyResult orbit_control_reload_finish(GDBusConnection *bus, GAsyncResult 
 {
     g_autoptr(GError) error = NULL;
     g_autoptr(GVariant) reply = g_dbus_connection_call_finish(bus, result, &error);
-    /* The boolean is the bar's expanded state, not a success flag. */
-    if (reply)
-        return ORBIT_APPLY_CONFIRMED;
+    if (reply) {
+        const char *status;
+        g_variant_get(reply, "(&s)", &status);
+        for (guint i = 0; i < G_N_ELEMENTS(apply_status); ++i)
+            if (g_strcmp0(status, apply_status[i]) == 0)
+                return (OrbitApplyResult)i;
+    }
     if (no_owner(error))
         return ORBIT_APPLY_NOT_RUNNING;
-    if (g_dbus_error_strip_remote_error(error) &&
-        g_str_has_prefix(error->message, "Restart Orbit to apply changes to:"))
-        return ORBIT_APPLY_RESTART;
     return ORBIT_APPLY_UNCONFIRMED;
 }
 
@@ -121,14 +147,28 @@ static void handle_command(GDBusConnection *bus, const char *sender, const char 
 {
     (void)bus; (void)sender; (void)path; (void)interface;
     OrbitControl *control = data;
-    const char *name;
+    const char *name, *fingerprint = NULL;
     OrbitCommand command;
-    g_variant_get(args, "(&s)", &name);
-    if (g_str_equal(method, "ReloadIfCurrent")) {
+    const gboolean snapshot = g_str_equal(method, RELOAD_SNAPSHOT);
+    const gboolean with_status = snapshot || g_str_equal(method, RELOAD_WITH_STATUS);
+    if (snapshot)
+        g_variant_get(args, "(&s&s)", &name, &fingerprint);
+    else
+        g_variant_get(args, "(&s)", &name);
+    if (with_status || g_str_equal(method, "ReloadIfCurrent")) {
         g_autofree char *file = config_file();
         if (g_strcmp0(name, file) != 0) {
+            if (with_status)
+                g_dbus_method_invocation_return_value(call,
+                    g_variant_new("(s)", apply_status[ORBIT_APPLY_MISMATCH]));
+            else
+                g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR,
+                    G_DBUS_ERROR_FAILED, "Orbit is using a different configuration file.");
+            return;
+        }
+        if (snapshot && !valid_fingerprint(fingerprint)) {
             g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR,
-                G_DBUS_ERROR_FAILED, "Orbit is using a different configuration file.");
+                G_DBUS_ERROR_INVALID_ARGS, "Expected a SHA-256 snapshot fingerprint.");
             return;
         }
         command = ORBIT_RELOAD;
@@ -138,8 +178,12 @@ static void handle_command(GDBusConnection *bus, const char *sender, const char 
         return;
     }
     gboolean expanded = FALSE;
-    const char *error = control->dispatch(command, &expanded, control->data);
-    if (error)
+    OrbitApplyResult apply = ORBIT_APPLY_UNCONFIRMED;
+    const char *error = control->dispatch(command, &expanded, with_status ? &apply : NULL,
+                                          fingerprint, control->data);
+    if (with_status)
+        g_dbus_method_invocation_return_value(call, g_variant_new("(s)", apply_status[apply]));
+    else if (error)
         g_dbus_method_invocation_return_error_literal(call, G_DBUS_ERROR, G_DBUS_ERROR_FAILED, error);
     else
         g_dbus_method_invocation_return_value(call, g_variant_new("(b)", expanded));
@@ -162,6 +206,11 @@ OrbitControl *orbit_control_start(const char *display, OrbitDispatch dispatch, g
         "<arg type='s' direction='in'/><arg type='b' direction='out'/>"
         "</method><method name='ReloadIfCurrent'>"
         "<arg type='s' direction='in'/><arg type='b' direction='out'/>"
+        "</method><method name='" RELOAD_WITH_STATUS "'>"
+        "<arg name='file' type='s' direction='in'/><arg name='status' type='s' direction='out'/>"
+        "</method><method name='" RELOAD_SNAPSHOT "'>"
+        "<arg name='file' type='s' direction='in'/><arg name='fingerprint' type='s' direction='in'/>"
+        "<arg name='status' type='s' direction='out'/>"
         "</method></interface></node>", &error) : NULL;
     g_autofree OrbitControl *control = g_new0(OrbitControl, 1);
     if (info)

@@ -121,6 +121,18 @@ expect_server_pid() {
         fail "expected Orbit control service PID $server, got $reply"
 }
 
+expect_apply() {
+    local expected=$1 file=${2:-$server_config} hash=${3:-} reply
+    if [[ -z $hash ]]; then
+        hash=$(sha256sum <"$server_config")
+        hash=${hash%% *}
+    fi
+    reply=$(gdbus call --session --timeout 2 --dest "$control_name" \
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadSnapshot" "$file" "$hash") ||
+        fail 'Settings reload did not return a status'
+    [[ $reply == "('$expected',)" ]] || fail "expected Settings status $expected, got $reply"
+}
+
 if [[ ${1:-} == rust ]]; then
     # Only the server should read its launch config, and only on launch/reload.
     mkdir -p -- "${server_config%/*}" "$client_config_home/orbit"
@@ -188,18 +200,38 @@ if [[ ${1:-} == rust ]]; then
     replace_server_config 'motion = ['
     guard=(gdbus call --session --timeout 2 --dest "$control_name"
         --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadIfCurrent")
+    legacy_apply=(gdbus call --session --timeout 2 --dest "$control_name"
+        --object-path /io/github/nchh06/Orbit --method "$control_iface.ReloadWithStatus")
     if reply=$("${guard[@]}" "$client_config_home/orbit/config.toml" 2>&1); then
         fail 'accepted a different Settings file'
     fi
     [[ $reply == *'different configuration file'* ]] || fail "unexpected guard error: $reply"
+    reply=$("${legacy_apply[@]}" "$client_config_home/orbit/config.toml")
+    [[ $reply == "('mismatch',)" ]] || fail "unexpected legacy path status: $reply"
+    expect_apply mismatch "$client_config_home/orbit/config.toml"
+    expect_apply unconfirmed
     expect_exit 1 reload
     expect_error 'invalid TOML'
     expect_status expanded
 
     # Both enabling and explicitly disabling the bar border must be reloadable.
     replace_server_config 'notch_border = true' 'background_color = "#334466"'
+    saved_hash=$(sha256sum <"$server_config")
+    saved_hash=${saved_hash%% *}
+    expect_apply applied "$server_config" "$saved_hash"
+    replace_server_config 'notch_border = true' 'background_color = "#334466"' '# New comment'
+    expect_apply snapshot-mismatch "$server_config" "$saved_hash"
+    reply=$("${legacy_apply[@]}" "$server_config")
+    [[ $reply == "('applied',)" ]] || fail "unexpected legacy reload status: $reply"
     reply=$("${guard[@]}" "$server_config") || fail 'matching Settings file rejected'
     [[ $reply == '(true,)' ]] || fail "unexpected reload reply: $reply"
+    # An unrelated launch flag is not an override, even if the bar is closed.
+    expect_exit 0 collapse
+    reply=$("${guard[@]}" "$server_config") || fail 'matching Settings file rejected'
+    [[ $reply == '(false,)' ]] || fail "unexpected collapsed reload reply: $reply"
+    expect_apply applied
+    expect_status collapsed
+    expect_exit 0 expand
     expect_reload
     replace_server_config 'notch_border = false' 'accent_color = "#77ddcc"'
     expect_reload
@@ -207,6 +239,7 @@ if [[ ${1:-} == rust ]]; then
 
     # Launch --motion dynamic must mask the file's motion setting.
     replace_server_config 'background_opacity = 80' 'volume_step = 9' 'motion = "off"'
+    expect_apply overridden
     expect_reload
 
     replace_server_config 'reserve_space = true' 'offset_y = 12' 'expanded_clock = false' \
@@ -214,13 +247,43 @@ if [[ ${1:-} == rust ]]; then
         'page_order = "home,time,shelf,calendar,quick,notifications"' 'battery = false'
     expect_reload
     expect_server_pid
-    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'monitor_mode = "all"'
+    replace_server_config 'native_sound = false' 'banner_seconds = 6' 'app_dnd = true' \
+        'fullscreen_alerts = false' 'game_allow = "timer"' 'fullscreen_allow = "battery"' \
+        'quick_dnd = false' 'favorites = false' 'favorite_apps = "org.example.Test.desktop"'
+    expect_apply applied
+    expect_reload
+    expect_server_pid
+    # Changing subscriptions and removing their settings must not restart the bar.
+    replace_server_config 'camera_alerts = false' 'wifi_alerts = false' 'headset_battery = false' \
+        'hide_fullscreen = false' 'game_apps = "synthetic"' 'hide_exceptions = "example"' \
+        'system_metrics = false' 'quick_wifi = false' 'quick_mic = false' 'clipboard_history = true' \
+        'shelf_thumbnails = false' 'brightness_control = false' 'calendar_events = true' \
+        'holiday_lunar = false' 'artwork = false' 'synced_lyrics = true' 'tab_sources = false'
+    expect_apply applied
+    replace_server_config 'quick_tools = false' 'calendar = false' 'media_volume = false'
+    expect_apply applied
+    expect_server_pid
+    # A missing fixed output blocks the entire batch, but the file can be corrected.
+    replace_server_config 'offset_y = 22' 'monitor_mode = "fixed"' 'monitor_connector = "Missing-99"'
+    expect_apply blocked
     expect_exit 1 reload
-    expect_error monitor_mode
+    replace_server_config 'monitor_mode = "all"' 'touchpad_gestures = true' 'countdown_minutes = 9' \
+        'focus_minutes = 32' 'break_minutes = 7' 'shelf_capacity = 6' 'webcam = true' \
+        'webcam_quality = 1080' 'webcam_delay = 3' 'webcam_mirror = true' 'webcam_mic = true' \
+        'hide_app_content = true' 'app_fallback = false' 'notification_center = false' \
+        'allow_apps = "sample"' 'block_apps = "other"'
+    expect_apply applied
+    expect_server_pid
+    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'persist_shelf = true' \
+        'motion = "off"'
+    expect_apply restart
+    expect_exit 1 reload
+    expect_error persist_shelf
     expect_error restart
     expect_status expanded
 
-    replace_server_config 'background_opacity = 10'
+    replace_server_config 'background_opacity = 10' 'motion = "off"'
+    expect_apply unconfirmed
     expect_exit 1 reload
     expect_error background_opacity --background-opacity
     expect_status expanded
@@ -233,6 +296,8 @@ if [[ ${1:-} == rust ]]; then
     done
     # Removing the file reverts to defaults, still subject to launch options.
     rm -- "$server_config"
+    empty_hash=$(printf '' | sha256sum)
+    expect_apply snapshot-mismatch "$server_config" "${empty_hash%% *}"
     expect_reload
     expect_server_pid
 else

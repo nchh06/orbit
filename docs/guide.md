@@ -85,7 +85,13 @@ If Settings cannot confirm the update, check that both processes use the same ve
 
 The current source build can apply colors, opacity, fonts, the border, scale, corner radius, top offset, reserved space, motion, page order, the expanded clock, volume and brightness steps, and several alert and media options without restarting. The 0.2.0 download supports live changes only to `notch_border`, `accent_color`, `background_color`, `background_opacity` and `volume_step`. The running instance reads the configuration path it used at startup. Command-line options still override the file.
 
-If the file is invalid or any change needs a restart, Orbit applies **none** of the changes. For example, changing the notification backend or monitor mode requires a restart. Run `orbit reload` to see which settings are blocking the update. Undo those changes and save again, or restart Orbit when ready. A live update preserves timers, Shelf items and notification history. A restart can clear in-memory state. The C-only build can send commands to a running Rust instance but cannot read TOML itself.
+Use **Review changes** before saving. Timer lengths and camera defaults apply to the next session, not one already in progress. If Orbit is busy, finish the current task and choose **Try again**. This reads the saved file without replacing its backup. If the file has changed outside Settings, reload it first.
+
+![Settings before and after adding Review changes, with a saved and draft top offset in the review panel](images/settings-review.png)
+
+If the file is invalid or any change needs a restart, Orbit applies **none** of the changes. Restarting is still required for `app_notifications`, `notification_backend`, `allow_noctalia_handoff`, `auto_restart`, `file_shelf` and `persist_shelf`. Run `orbit reload` to see what is blocking the update. Undo those changes and save again, or restart Orbit when ready. Saving never restarts Orbit.
+
+Live changes keep timers, Shelf items and notification history in memory. Turning on **Hide notification content** permanently removes notification text held by Orbit. Restarting can clear timers and in-memory history. The C-only build can send commands to a running Rust instance but cannot read TOML itself.
 
 ## Launcher files
 

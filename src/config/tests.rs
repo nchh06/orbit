@@ -6,7 +6,8 @@ fn merged(text: &str, args: &[&str]) -> Vec<OsString> {
     let args = std::iter::once("orbit")
         .chain(args.iter().copied())
         .map(OsString::from);
-    merge(args.collect(), || parse(text)).unwrap().args
+    let merged = merge(args.collect(), || parse_explicit(text)).unwrap();
+    merged.args
 }
 
 #[test]
@@ -107,13 +108,14 @@ fn invalid_inputs_do_not_leak_secret_values() {
         let error = parse(text).unwrap_err();
         assert!(!error.contains("private"));
     }
-    assert!(merge(vec!["orbit".into(), "--webcam=false".into()], || parse("")).is_err());
+    let args = vec!["orbit".into(), "--webcam=false".into()];
+    assert!(merge(args, || parse_explicit("")).is_err());
 }
 
 #[test]
 fn launch_options_cannot_turn_into_commands() {
     let args = ["orbit", "--no-webcam", "quit"].map(OsString::from);
-    assert!(merge(args.into(), || parse("")).is_err());
+    assert!(merge(args.into(), || parse_explicit("")).is_err());
     assert_eq!(
         merged("", &["--game-apps", "quit"]),
         ["orbit", "--game-apps", "quit"]
@@ -180,22 +182,66 @@ fn reload_accepts_live_changes_and_removals() {
     let (_, reload) = file.launch(&[]).unwrap();
     let reload = reload.unwrap();
 
-    file.write("motion = \"smooth\" # same parsed value\nbackground_color = '#AABBCC'");
-    let result = reload.check(|args| {
+    let next = "motion = \"smooth\" # same parsed value\nbackground_color = '#AABBCC'";
+    file.write(next);
+    let fingerprint = crate::ffi::snapshot_fingerprint(next.as_bytes());
+    let result = reload.check(Some(&fingerprint), |args| {
         assert_eq!(
             args,
             ["orbit", "--background-color=#AABBCC", "--motion=smooth"]
         );
         // The validated arguments came from one snapshot, even if the file
         // changes while native validation is in progress.
-        file.write("motion = 'off'\nwebcam = true");
+        file.write("motion = 'off'\npersist_shelf = true");
         Ok(17)
     });
-    assert_eq!(result, Ok(17));
+    assert_eq!(result, Ok((17, false)));
     assert_eq!(
-        reload.check(Ok).unwrap_err(),
-        "Restart Orbit to apply changes to: webcam."
+        reload.check::<()>(Some(&fingerprint), |_| unreachable!()),
+        Err(ReloadError::SnapshotMismatch)
     );
+    assert_eq!(
+        reload.check(None, Ok).unwrap_err(),
+        ReloadError::Restart("Restart Orbit to apply changes to: persist_shelf.".into())
+    );
+}
+
+#[test]
+fn reload_callback_requires_matching_present_snapshot() {
+    use crate::ffi::{OrbitLiveOptions, reload_callback, snapshot_fingerprint};
+    use std::ffi::c_char;
+    use std::ptr;
+
+    let saved = "background_opacity = 80\r\n# Saved bytes\r\n";
+    let file = ConfigFile::new(saved);
+    let (_, reload) = file.launch(&[]).unwrap();
+    let reload = reload.unwrap();
+    let fingerprint = snapshot_fingerprint(saved.as_bytes());
+    let mut options = OrbitLiveOptions::default();
+    let mut diagnostic = [0 as c_char; 128];
+    let mut invoke = |fingerprint: *const c_char| {
+        // SAFETY: the reload state, digest and outputs outlive the callback.
+        unsafe {
+            reload_callback(
+                ptr::from_ref(&reload).cast_mut().cast(),
+                fingerprint,
+                &mut options,
+                diagnostic.as_mut_ptr(),
+                diagnostic.len(),
+            )
+        }
+    };
+    assert_eq!(invoke(fingerprint.as_ptr().cast()), 0);
+    // Equivalent TOML values aren't enough; the saved raw bytes must match.
+    file.write("background_opacity = 80\n# External edit\n");
+    assert_eq!(invoke(fingerprint.as_ptr().cast()), 3);
+    // Legacy callers may still apply the current file without a fingerprint.
+    assert_eq!(invoke(ptr::null()), 0);
+    fs::remove_file(&file.0).unwrap();
+    let empty = snapshot_fingerprint(b"");
+    assert_eq!(invoke(empty.as_ptr().cast()), 3);
+    file.write("");
+    assert_eq!(invoke(empty.as_ptr().cast()), 0);
 }
 
 #[test]
@@ -205,31 +251,33 @@ fn saved_restart_change_blocks_later_live_edits_until_reverted() {
     let reload = reload.unwrap();
     for color in ["#613583", "#112233"] {
         file.write(&format!(
-            "background_color = '{color}'\nexpanded_clock = false\nwebcam = true"
+            "background_color = '{color}'\nexpanded_clock = false\npersist_shelf = true"
         ));
         assert_eq!(
-            reload.check(Ok).unwrap_err(),
-            "Restart Orbit to apply changes to: webcam."
+            reload.check(None, Ok).unwrap_err(),
+            ReloadError::Restart("Restart Orbit to apply changes to: persist_shelf.".into())
         );
     }
     file.write("background_color = '#112233'\nexpanded_clock = false");
+    let (args, overridden) = reload.check(None, Ok).unwrap();
     assert_eq!(
-        reload.check(Ok).unwrap(),
+        args,
         ["orbit", "--background-color=#112233", "--no-expanded-clock"]
     );
+    assert!(!overridden);
 }
 
 #[test]
 fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
     let file = ConfigFile::new(
-        "motion = 'off'\noffset_y = 12\nwebcam = true\nmedia_alerts = false\nvolume_step = 10",
+        "motion = 'off'\noffset_y = 12\npersist_shelf = true\nmedia_alerts = false\nvolume_step = 10",
     );
     let (startup, reload) = file
         .launch(&[
             "--motion",
             "smooth",
             "--offset-y=8",
-            "--no-webcam",
+            "--no-persist-shelf",
             "--media-alerts",
             "--cover-accent",
             "--volume-step",
@@ -237,9 +285,10 @@ fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
         ])
         .unwrap();
     file.write(
-        "motion = 'dynamic'\noffset_y = 9\nwebcam = false\ncover_accent = false\nvolume_step = 2",
+        "motion = 'dynamic'\noffset_y = 9\npersist_shelf = false\ncover_accent = false\nvolume_step = 2",
     );
-    let candidate = reload.unwrap().check(Ok).unwrap();
+    let (candidate, overridden) = reload.unwrap().check(None, Ok).unwrap();
+    assert!(overridden);
     assert_eq!(candidate, startup);
     assert_eq!(
         candidate,
@@ -256,25 +305,49 @@ fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
 }
 
 #[test]
+fn reload_only_reports_overrides_for_explicit_keys_in_the_validated_snapshot() {
+    let file = ConfigFile::new("background_opacity = 80");
+    let (_, reload) = file.launch(&["--webcam"]).unwrap();
+    let reload = reload.unwrap();
+    assert_eq!(reload.check(None, |_| Ok(())).unwrap(), ((), false));
+
+    // A boolean equal to the built-in default is still an explicit file key.
+    file.write("background_opacity = 80\nwebcam = false");
+    assert_eq!(
+        reload.check(None, |args| {
+            assert_eq!(args, ["orbit", "--background-opacity=80", "--webcam"]);
+            file.write("background_opacity = 90");
+            Ok(())
+        }),
+        Ok(((), true))
+    );
+    assert_eq!(reload.check(None, |_| Ok(())).unwrap(), ((), false));
+}
+
+#[test]
 fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
-    let file = ConfigFile::new("motion = 'smooth'\nwebcam = true");
+    let file = ConfigFile::new("motion = 'smooth'\npersist_shelf = true");
     let (_, reload) = file.launch(&[]).unwrap();
     let reload = reload.unwrap();
-    file.write("motion = 'off'\nfont_family = 'private font'\nmonitor_mode = 'all'");
+    file.write("motion = 'off'\nfont_family = 'private font'\nauto_restart = true");
     let diagnostic = "Native diagnostic — use --help.\n";
     assert_eq!(
-        reload.check::<()>(|_| Err(diagnostic.into())).unwrap_err(),
-        diagnostic
+        reload
+            .check::<()>(None, |_| Err(diagnostic.into()))
+            .unwrap_err(),
+        ReloadError::Invalid(diagnostic.into())
     );
     assert_eq!(
-        reload.check(|_| Ok(())).unwrap_err(),
-        "Restart Orbit to apply changes to: monitor_mode, webcam."
+        reload.check(None, |_| Ok(())).unwrap_err(),
+        ReloadError::Restart(
+            "Restart Orbit to apply changes to: auto_restart, persist_shelf.".into()
+        )
     );
 
     file.write("motion = 'private");
     assert_eq!(
-        reload.check::<()>(|_| unreachable!()).unwrap_err(),
-        format!("{}: invalid TOML near line 1", file.0.display())
+        reload.check::<()>(None, |_| unreachable!()).unwrap_err(),
+        ReloadError::Invalid(format!("{}: invalid TOML near line 1", file.0.display()))
     );
 }
 
@@ -344,20 +417,25 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         .filter(|(_, s)| settings::is_live(s.name()))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(live.len(), 62);
+    assert_eq!(live.len(), 135);
     for key in [
         "expanded_clock",
         "offset_y",
         "font_family",
         "motion",
         "page_order",
+        "app_dnd",
+        "favorite_apps",
+        "banner_seconds",
     ] {
         assert!(live.contains(&key), "{key}");
     }
     for key in [
-        "monitor_mode",
+        "app_notifications",
         "notification_backend",
-        "webcam",
+        "allow_noctalia_handoff",
+        "auto_restart",
+        "file_shelf",
         "persist_shelf",
     ] {
         assert!(!live.contains(&key), "{key}");

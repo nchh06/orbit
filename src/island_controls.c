@@ -354,7 +354,7 @@ static void sample_gpu(const char *root, guint mask, double *values, GCancellabl
         if (!g_str_has_prefix(name, "card") || !name[4] || name[4 + strspn(name + 4, "0123456789")])
             continue;
         g_autofree char *device = g_build_filename(path, name, "device", NULL);
-        if (!active_device(device))
+        if (!active_device(device) || g_cancellable_is_cancelled(cancel))
             continue;
         g_autofree char *vendor = attribute(device, "vendor");
         if (g_strcmp0(vendor, "0x10de") == 0) {
@@ -363,20 +363,21 @@ static void sample_gpu(const char *root, guint mask, double *values, GCancellabl
         }
         if (g_strcmp0(vendor, "0x1002") != 0)
             continue;
-        if (mask & METRIC_BIT(METRIC_GPU)) {
+        if ((mask & METRIC_BIT(METRIC_GPU)) && !g_cancellable_is_cancelled(cancel)) {
             g_autofree char *load = attribute(device, "gpu_busy_percent");
             values[METRIC_GPU] = number(load, 100);
         }
-        if (mask & METRIC_BIT(METRIC_VRAM)) {
+        if ((mask & METRIC_BIT(METRIC_VRAM)) && !g_cancellable_is_cancelled(cancel)) {
             g_autofree char *used = attribute(device, "mem_info_vram_used");
             g_autofree char *total = attribute(device, "mem_info_vram_total");
             values[METRIC_VRAM] = memory_percent(used, total);
         }
-        if (mask & METRIC_BIT(METRIC_GPU_TEMP)) {
+        if ((mask & METRIC_BIT(METRIC_GPU_TEMP)) && !g_cancellable_is_cancelled(cancel)) {
             g_autofree char *dir = g_build_filename(device, "hwmon", NULL);
             g_autoptr(GDir) sensors = g_dir_open(dir, 0, NULL);
             const char *sensor;
-            while (sensors && (sensor = g_dir_read_name(sensors))) {
+            while (sensors && !g_cancellable_is_cancelled(cancel) &&
+                   (sensor = g_dir_read_name(sensors))) {
                 g_autofree char *hwmon = g_build_filename(dir, sensor, NULL);
                 values[METRIC_GPU_TEMP] = read_temp(hwmon, "temp1_input");
                 if (values[METRIC_GPU_TEMP] >= 0)
@@ -474,6 +475,22 @@ void island_controls_toggle(IslandControls *controls, guint index)
         start_command(controls, index, TRUE);
     else if (!command->toggle)
         controls->toggle_pending[index] = TRUE;
+}
+
+gboolean island_controls_matches(const IslandControls *controls, guint mask, guint metrics)
+{
+    return controls && controls->mask == mask && controls->metrics_mask == metrics;
+}
+
+gboolean island_controls_command_pending(const IslandControls *controls)
+{
+    if (!controls)
+        return FALSE;
+    for (guint i = 0; i < N_CONTROLS; i++)
+        if (controls->toggle_pending[i] ||
+            (controls->commands[i] && controls->commands[i]->toggle))
+            return TRUE;
+    return FALSE;
 }
 
 void island_controls_read(IslandControls *controls, int state[3], double values[METRIC_COUNT])

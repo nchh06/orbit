@@ -56,11 +56,54 @@ static void advance_mode(IslandTimer *t, int mode, gint64 now_us)
 void island_timer_init(IslandTimer *t, int countdown_minutes,
                        int focus_minutes, int break_minutes)
 {
-    *t = (IslandTimer) {
-        .countdown_minutes = CLAMP(countdown_minutes, 1, 180),
-        .focus_minutes = CLAMP(focus_minutes, 1, 90),
-        .break_minutes = CLAMP(break_minutes, 1, 30),
-    };
+    *t = (IslandTimer){0};
+    island_timer_set_defaults(t, countdown_minutes, focus_minutes, break_minutes);
+}
+
+gboolean island_timer_in_use(const IslandTimer *t)
+{
+    for (guint i = 0; i < G_N_ELEMENTS(t->modes); ++i)
+        if (t->modes[i].active && !t->modes[i].done)
+            return TRUE;
+    return FALSE;
+}
+
+/* A running or paused session owns its durations until reset. An unrelated
+ * reload must not undo a manual +/- adjustment on the Time page either. */
+static void set_default(int value, int *configured, int *minutes, int *pending, gboolean active)
+{
+    if (value == *configured)
+        return;
+    *configured = value;
+    if (active)
+        *pending = value;
+    else
+        *minutes = value;
+}
+
+void island_timer_set_defaults(IslandTimer *t, int countdown, int focus, int rest)
+{
+    set_default(CLAMP(countdown, 1, 180), &t->configured_countdown, &t->countdown_minutes,
+                &t->next_countdown, t->modes[COUNTDOWN].active);
+    set_default(CLAMP(focus, 1, 90), &t->configured_focus, &t->focus_minutes,
+                &t->next_focus, t->modes[POMODORO].active);
+    set_default(CLAMP(rest, 1, 30), &t->configured_break, &t->break_minutes,
+                &t->next_break, t->modes[POMODORO].active);
+}
+
+static void reset_session(IslandTimer *t, int mode)
+{
+    t->modes[mode] = (struct IslandTimerModeState){0};
+    if (mode == COUNTDOWN && t->next_countdown) {
+        t->countdown_minutes = t->next_countdown;
+        t->next_countdown = 0;
+    } else if (mode == POMODORO) {
+        if (t->next_focus)
+            t->focus_minutes = t->next_focus;
+        if (t->next_break)
+            t->break_minutes = t->next_break;
+        t->next_focus = t->next_break = 0;
+    }
 }
 
 void island_timer_action(IslandTimer *t, int mode, int action, gint64 now_us)
@@ -76,7 +119,7 @@ void island_timer_action(IslandTimer *t, int mode, int action, gint64 now_us)
             state->running = FALSE;
         } else {
             if (state->done)
-                *state = (struct IslandTimerModeState) {0};
+                reset_session(t, mode);
             state->active = TRUE;
             state->running = TRUE;
             state->started_us = now_us;
@@ -84,7 +127,7 @@ void island_timer_action(IslandTimer *t, int mode, int action, gint64 now_us)
         break;
     case RESET:
         advance_mode(t, mode, now_us);
-        *state = (struct IslandTimerModeState) {0};
+        reset_session(t, mode);
         break;
     case MINUS_MINUTE:
     case PLUS_MINUTE: {
