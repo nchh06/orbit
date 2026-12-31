@@ -33,6 +33,7 @@ typedef struct {
     gboolean resident, transient, suppress_sound, default_timeout;
     gboolean held, action_invalidated;
     guchar urgency;
+    int banner_seconds;
     gint64 expires_at;
     guint64 arrival_revision;
 } Notice;
@@ -45,7 +46,7 @@ struct IslandNative {
     guint registration, owner_subscription, last_id;
     guint64 revision;
     int seconds;
-    gboolean owned, hide, track_arrivals;
+    gboolean owned, hide, track_arrivals, silent;
 };
 
 static const char introspection[] =
@@ -327,10 +328,12 @@ static guint notify(IslandNative *native, const char *sender, GVariant *paramete
     g_variant_lookup(hints, "resident", "b", &notice->resident);
     g_variant_lookup(hints, "transient", "b", &notice->transient);
     g_variant_lookup(hints, "suppress-sound", "b", &notice->suppress_sound);
+    notice->suppress_sound |= native->silent;
     if (!g_variant_lookup(hints, "urgency", "y", &notice->urgency) || notice->urgency > 2)
         notice->urgency = 1;
     notice->default_timeout = timeout < 0;
-    gint64 usec = notice->default_timeout ? (gint64)native->seconds * G_USEC_PER_SEC
+    notice->banner_seconds = native->seconds;
+    gint64 usec = notice->default_timeout ? (gint64)notice->banner_seconds * G_USEC_PER_SEC
                                           : (gint64)timeout * G_TIME_SPAN_MILLISECOND;
     if (usec > 0)
         notice->expires_at = g_get_monotonic_time() + usec;
@@ -417,7 +420,8 @@ static void invalidate_actions(IslandNative *native, const char *sender)
         notice->actions = g_variant_ref_sink(g_variant_new_strv(NULL, 0));
         if (notice->held) {
             notice->held = FALSE;
-            notice->expires_at = native->seconds ? now + (gint64)native->seconds * G_USEC_PER_SEC : 0;
+            notice->expires_at = notice->banner_seconds ?
+                now + (gint64)notice->banner_seconds * G_USEC_PER_SEC : 0;
             reschedule = TRUE;
         }
         changed = TRUE;
@@ -648,7 +652,14 @@ GVariant *island_native_snapshot(IslandNative *native)
 
 void island_native_enable_arrivals(IslandNative *native)
 {
-    native->track_arrivals = TRUE;
+    island_native_set_arrivals(native, TRUE);
+}
+
+void island_native_set_arrivals(IslandNative *native, gboolean enabled)
+{
+    native->track_arrivals = enabled;
+    if (!enabled)
+        g_queue_clear_full(&native->arrivals, (GDestroyNotify)g_variant_unref);
 }
 
 GVariant *island_native_take_arrivals(IslandNative *native)
@@ -739,16 +750,15 @@ void island_native_hold(IslandNative *native, guint id)
     Notice *notice = link ? link->data : NULL;
     if (!notice || !notice->default_timeout || notice->held || notice->action_invalidated)
         return;
-    notice->expires_at = native->seconds ?
-        g_get_monotonic_time() + (gint64)native->seconds * G_USEC_PER_SEC : 0;
+    notice->expires_at = notice->banner_seconds ?
+        g_get_monotonic_time() + (gint64)notice->banner_seconds * G_USEC_PER_SEC : 0;
     schedule_expiry(native);
 }
 
 void island_native_sync_queue(IslandNative *native, const guint *ids, guint count)
 {
     gboolean changed = FALSE;
-    const gint64 deadline = native->seconds ?
-        g_get_monotonic_time() + (gint64)native->seconds * G_USEC_PER_SEC : 0;
+    const gint64 now = g_get_monotonic_time();
     prune_expired(native);
     for (GList *link = native->notices.head; link; link = link->next) {
         Notice *notice = link->data;
@@ -759,7 +769,8 @@ void island_native_sync_queue(IslandNative *native, const guint *ids, guint coun
             queued = notice->id == ids[i];
         if (notice->held != queued) {
             notice->held = queued;
-            notice->expires_at = queued ? 0 : deadline;
+            notice->expires_at = queued || !notice->banner_seconds ? 0 :
+                now + (gint64)notice->banner_seconds * G_USEC_PER_SEC;
             changed = TRUE;
         }
     }
@@ -767,20 +778,60 @@ void island_native_sync_queue(IslandNative *native, const guint *ids, guint coun
         schedule_expiry(native);
 }
 
-void island_native_configure(IslandNative *native, gboolean hide, int seconds)
+void island_native_set_banner_policy(IslandNative *native, int seconds, gboolean silent)
 {
     native->seconds = MAX(0, seconds);
+    native->silent = silent;
+}
+
+int island_native_banner_seconds(IslandNative *native, guint id)
+{
+    GList *link = find_notice(native, id);
+    return link ? ((const Notice *)link->data)->banner_seconds : native->seconds;
+}
+
+GVariant *island_notification_redact_dict(GVariant *dict)
+{
+    static const char *const safe[] = {"id", "arrival_revision", "transient", "app_name",
+        "icon", "desktop_entry", "sender", "suppress_sound", "urgency", "default_timeout"};
+    GVariantBuilder redacted;
+    g_variant_builder_init(&redacted, G_VARIANT_TYPE_VARDICT);
+    for (guint i = 0; i < G_N_ELEMENTS(safe); ++i) {
+        g_autoptr(GVariant) value = g_variant_lookup_value(dict, safe[i], NULL);
+        if (value)
+            g_variant_builder_add(&redacted, "{sv}", safe[i], value);
+    }
+    g_autoptr(GVariant) actions = g_variant_lookup_value(dict, "actions", G_VARIANT_TYPE_STRING_ARRAY);
+    if (actions && g_variant_n_children(actions) % 2 == 0) {
+        g_autoptr(GVariant) hidden = hidden_actions(actions);
+        g_variant_builder_add(&redacted, "{sv}", "actions", hidden);
+    }
+    return g_variant_ref_sink(g_variant_builder_end(&redacted));
+}
+
+static void set_hidden(IslandNative *native, gboolean hide, gboolean legacy)
+{
     native->hide = hide;
     if (!hide)
         return;
-    g_queue_clear_full(&native->arrivals, (GDestroyNotify)g_variant_unref);
+    if (legacy)
+        g_queue_clear_full(&native->arrivals, (GDestroyNotify)g_variant_unref);
+    else
+        for (GList *link = native->arrivals.head; link; link = link->next) {
+            GVariant *old = link->data;
+            link->data = island_notification_redact_dict(old);
+            g_variant_unref(old);
+        }
     for (GList *link = native->notices.head; link; link = link->next) {
         Notice *notice = link->data;
         g_autoptr(GVariant) actions = hidden_actions(notice->actions);
         if (!g_variant_equal(actions, notice->actions)) {
             g_variant_unref(notice->actions);
             notice->actions = g_steal_pointer(&actions);
-            mark_arrival(native, notice);
+            if (legacy)
+                mark_arrival(native, notice);
+            else
+                native->revision++;
         }
         if (notice->summary || notice->body) {
             g_clear_pointer(&notice->summary, g_free);
@@ -788,4 +839,17 @@ void island_native_configure(IslandNative *native, gboolean hide, int seconds)
             native->revision++;
         }
     }
+}
+
+void island_native_set_hidden(IslandNative *native, gboolean hide)
+{
+    set_hidden(native, hide, FALSE);
+}
+
+void island_native_configure(IslandNative *native, gboolean hide, int seconds)
+{
+    island_native_set_banner_policy(native, seconds, native->silent);
+    for (GList *link = native->notices.head; link; link = link->next)
+        ((Notice *)link->data)->banner_seconds = native->seconds;
+    set_hidden(native, hide, TRUE);
 }

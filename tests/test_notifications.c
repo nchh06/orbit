@@ -205,6 +205,9 @@ static void expect_launches(const char *launch_log, guint count)
     g_error("Expected %u synthetic desktop launches", count);
 }
 
+static void change_inbox_settings(IslandNotifications *n, gboolean center, gboolean fallback,
+                                  gboolean hide, const char *allow, const char *block);
+
 static void test_fallback(MockNotifications *mock, const char *launch_log)
 {
     mock->visible_count = 1;
@@ -230,6 +233,15 @@ static void test_fallback(MockNotifications *mock, const char *launch_log)
     expect_launches(launch_log, 0);
     island_notifications_dismiss(n, message_id(1), TRUE);
     expect_launches(launch_log, 1); /* Valid banner, no center and no default action. */
+    guint cancelled = mock->visible_count++;
+    expect_banner(n, cancelled);
+    island_notifications_dismiss(n, message_id(cancelled), TRUE);
+    g_assert_true(island_notifications_pending(n, message_id(cancelled)));
+    change_inbox_settings(n, FALSE, FALSE, FALSE, NULL, NULL);
+    g_assert_false(island_notifications_pending(n, message_id(cancelled)));
+    expect_silence(n, mock);
+    expect_launches(launch_log, 1);
+    change_inbox_settings(n, FALSE, TRUE, FALSE, NULL, NULL);
     for (guint i = 1; i < G_N_ELEMENTS(desktop_files); i++) {
         mock->desktop = desktop_files[i].id;
         const guint index = mock->visible_count++;
@@ -1270,6 +1282,100 @@ static void test_mirror_suppress_banners(MockNotifications *mock)
     mock->replacement = FALSE;
 }
 
+static void change_inbox_settings(IslandNotifications *n, gboolean center, gboolean fallback,
+                                  gboolean hide, const char *allow, const char *block)
+{
+    IslandNotificationsSettings *settings = island_notifications_prepare_settings(
+        n, center, fallback, hide, allow, block);
+    g_assert_nonnull(settings);
+    island_notifications_apply_settings(n, settings);
+    island_notifications_settings_free(settings);
+}
+
+static void test_native_hot_inbox(GDBusConnection *client)
+{
+    g_test_message("Native hot inbox: redact without replacing held arrivals or replaying blocked notices");
+    IslandNotifications *n = island_notifications_native(NULL, NULL, FALSE, 1, TRUE, FALSE,
+                                                          ISLAND_NATIVE_FREE_ONLY);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n);
+    const char *const buttons[] = {"default", "Open", "secondary", "Private label", NULL};
+    const guint old = native_notify_actions(client, "Retained", 0, buttons, TRUE, FALSE, -1);
+    const IslandMessage *banner = wait_native_banner(n, old);
+    const guint64 revision = banner->revision;
+    island_notifications_read(n, old);
+    const char *label = NULL;
+    g_assert_cmpuint(island_notifications_actions(n, old, revision, &label, 1), ==, 1);
+    g_assert_cmpstr(label, ==, "Private label");
+
+    change_inbox_settings(n, FALSE, FALSE, TRUE, "Retained,New", "Blocked");
+    banner = island_notifications_peek(n);
+    g_assert_nonnull(banner);
+    g_assert_cmpuint(banner->id, ==, old);
+    g_assert_cmpuint(banner->revision, ==, revision);
+    g_assert_null(banner->title);
+    g_assert_null(banner->body);
+    g_assert_null(island_notifications_at(n, 0, NULL, NULL));
+    g_assert_cmpuint(island_notifications_unread(n), ==, 0);
+    g_assert_false(island_notifications_activate(n, old, revision, -1));
+    island_notifications_dismiss(n, old, FALSE);
+    native_notify_actions(client, "Blocked", 0, buttons, FALSE, FALSE, 0);
+    native_notify_actions(client, "Absent while center off", 0, buttons, FALSE, FALSE, 0);
+    g_assert_null(poll_notifications(n));
+
+    change_inbox_settings(n, TRUE, FALSE, FALSE, NULL, NULL);
+    g_assert_null(poll_notifications(n));
+    g_assert_cmpuint(island_notifications_count(n), ==, 1);
+    const IslandMessage *row = expect_history(n, 0, old, FALSE);
+    g_assert_cmpuint(row->revision, ==, revision);
+    g_assert_null(row->title);
+    g_assert_null(row->body);
+    g_assert_cmpuint(island_notifications_actions(n, old, revision, &label, 1), ==, 0);
+    g_usleep(1100 * 1000); /* The retained default action is still held across the reload. */
+    g_assert_true(island_notifications_activate(n, old, revision, -1));
+    const guint fresh = native_notify_actions(client, "New", 0, buttons, FALSE, FALSE, -1);
+    g_assert_cmpstr(wait_native_banner(n, fresh)->title, ==, "Title");
+    g_assert_cmpuint(island_notifications_count(n), ==, 2);
+    island_notifications_free(n);
+}
+
+static void test_mirror_hot_inbox(MockNotifications *mock)
+{
+    g_test_message("Mirror hot inbox: abandon old fetches and never redisplay redacted active IDs");
+    mock->visible_count = 1;
+    IslandNotifications *n = island_notifications_new(NULL, "Filtered App", FALSE);
+    g_assert_nonnull(n);
+    island_notifications_enable_center(n);
+    expect_silence(n, mock);
+    mock->visible_count = 2;
+    expect_message(n, 1);
+
+    /* Request another snapshot without dispatching its reply before reload. */
+    island_notifications_poll(n, g_get_monotonic_time() + G_TIME_SPAN_SECOND);
+    change_inbox_settings(n, FALSE, TRUE, TRUE, NULL, "Filtered App");
+    g_assert_cmpuint(island_notifications_count(n), ==, 0);
+    const IslandMessage *banner = island_notifications_peek(n);
+    g_assert_nonnull(banner);
+    g_assert_null(banner->title);
+    pump_snapshots(n, mock, FALSE);
+    g_assert_null(expect_banner(n, 1)->body);
+
+    mock->visible_count = 5;
+    change_inbox_settings(n, TRUE, FALSE, FALSE, NULL, NULL);
+    pump_snapshots(n, mock, FALSE);
+    g_assert_null(expect_banner(n, 1)->title);
+    const IslandMessage *row = expect_history(n, 0, message_id(1), TRUE);
+    g_assert_null(row->title);
+    g_assert_null(row->body);
+    g_assert_cmpuint(island_notifications_count(n), ==, 1);
+    island_notifications_dismiss(n, message_id(1), FALSE);
+    expect_silence(n, mock);
+    mock->visible_count = 6;
+    expect_message(n, 5);
+    g_assert_cmpuint(island_notifications_count(n), ==, 2);
+    island_notifications_free(n);
+}
+
 static void request_name(GDBusConnection *connection)
 {
     g_autoptr(GError) error = NULL;
@@ -1404,6 +1510,7 @@ static void test_notifications(void)
     test_native_short_and_private(service);
     test_native_secondary_actions(service);
     test_native_suppress_banners(service, sound_log);
+    test_native_hot_inbox(service);
     g_autoptr(GDBusNodeInfo) node = g_dbus_node_info_new_for_xml(xml, &error);
     g_assert_no_error(error);
     static const GDBusInterfaceVTable vtable = { .method_call = method_call };
@@ -1540,6 +1647,7 @@ static void test_notifications(void)
     g_assert_cmpuint(island_notifications_count(notifications), ==, 0);
     island_notifications_free(notifications);
     test_mirror_suppress_banners(&mock);
+    test_mirror_hot_inbox(&mock);
     test_fallback(&mock, launch_log);
     dispatch();
     g_free(mock.invoked_key);

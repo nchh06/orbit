@@ -3,38 +3,109 @@
 #include <string.h>
 #include <math.h>
 
-const IslandQuick *island_tools_init(IslandTools *t, GtkWidget *area,
-                                     const char *ids, gboolean history)
+void island_tools_init(IslandTools *t, GtkWidget *area, gboolean history)
 {
     IslandQuick *q = &t->view;
     t->area = area;
-    t->default_video_mic = q->video_mic;
+    t->camera_settings = (IslandCameraSettings){
+        .enabled = q->enabled[4], .mirror = q->camera_mirror, .large = q->camera_large,
+        .capture = q->camera_capture, .video = q->video_enabled, .video_mic = q->video_mic,
+        .video_height = q->video_height, .delay = q->camera_delay,
+    };
     for (int i = 0; i < METRIC_COUNT; i++)
         q->values[i] = -1;
     for (guint i = 0; i < 3; i++)
         q->state[i] = -1;
-    for (guint i = 5; i < 10; i++)
-        q->enabled[i] = history;
-    for (guint i = 13; i < 16; i++)
-        q->enabled[i] = history;
-    if (ids && *ids) {
-        g_auto(GStrv) list = g_strsplit(ids, ",", 4);
-        for (guint i = 0; i < 3 && list[i]; i++) {
-            char *id = g_strstrip(list[i]);
-            if (!*id || strlen(id) > 255 || strchr(id, '/') || !g_str_has_suffix(id, ".desktop"))
-                continue;
-            GDesktopAppInfo *app = g_desktop_app_info_new(id);
-            if (app) {
-                t->apps[i] = G_APP_INFO(app);
-                q->favorite[i] = g_app_info_get_display_name(t->apps[i]);
-                q->enabled[10 + i] = TRUE;
-            }
-        }
+    island_tools_set_history(t, history, FALSE);
+}
+
+void island_tools_set_camera_settings(IslandTools *t, const IslandCameraSettings *next)
+{
+    IslandQuick *q = &t->view;
+    const IslandCameraSettings *old = &t->camera_settings;
+    q->enabled[4] = next->enabled;
+    q->camera_capture = next->capture;
+    q->video_enabled = next->video;
+    /* The camera controls can change these values during a session. Replace
+     * each one only if its effective configuration changed. */
+    if (next->mirror != old->mirror)
+        q->camera_mirror = next->mirror;
+    if (next->large != old->large)
+        q->camera_large = next->large;
+    if (next->video_mic != old->video_mic)
+        q->video_mic = next->video_mic;
+    if (next->video_height != old->video_height)
+        q->video_height = next->video_height;
+    if (next->delay != old->delay)
+        q->camera_delay = next->delay;
+    if (next->capture != old->capture || next->video != old->video) {
+        if (!next->video)
+            q->video_mode = FALSE;
+        else if (!next->capture)
+            q->video_mode = TRUE;
     }
+    t->camera_settings = *next;
+}
+
+const IslandQuick *island_tools_view(const IslandTools *t)
+{
+    const IslandQuick *q = &t->view;
     for (guint i = 0; i < G_N_ELEMENTS(q->enabled); i++)
         if (q->enabled[i])
             return q;
     return q->metrics ? q : NULL;
+}
+
+IslandFavoriteIds island_tools_parse_favorites(const char *csv)
+{
+    IslandFavoriteIds ids = {0};
+    if (!csv || !*csv)
+        return ids;
+    g_auto(GStrv) list = g_strsplit(csv, ",", ISLAND_FAVORITES + 1);
+    for (guint i = 0; i < ISLAND_FAVORITES && list[i]; i++) {
+        const char *id = g_strstrip(list[i]);
+        if (strlen(id) < sizeof ids.values[i] && !strchr(id, '/') && g_str_has_suffix(id, ".desktop"))
+            g_strlcpy(ids.values[i], id, sizeof ids.values[i]);
+    }
+    return ids;
+}
+
+IslandFavorites island_tools_prepare_favorites(GtkWidget *area, const IslandFavoriteIds *ids,
+    cairo_surface_t *(*icon)(GtkWidget *, GIcon *, const char *))
+{
+    IslandFavorites result = {0};
+    for (guint i = 0; i < ISLAND_FAVORITES; i++) {
+        if (!*ids->values[i])
+            continue;
+        GDesktopAppInfo *app = g_desktop_app_info_new(ids->values[i]);
+        if (!app)
+            continue;
+        result.apps[i] = G_APP_INFO(app);
+        result.icons[i] = icon(area, g_app_info_get_icon(result.apps[i]), "application-x-executable");
+    }
+    return result;
+}
+
+void island_favorites_clear(IslandFavorites *favorites)
+{
+    for (guint i = 0; i < ISLAND_FAVORITES; i++) {
+        g_clear_pointer(&favorites->icons[i], cairo_surface_destroy);
+        g_clear_object(&favorites->apps[i]);
+    }
+}
+
+void island_tools_replace_favorites(IslandTools *t, IslandFavorites *prepared)
+{
+    IslandFavorites previous = t->favorites;
+    t->favorites = *prepared;
+    *prepared = (IslandFavorites){0};
+    for (guint i = 0; i < ISLAND_FAVORITES; i++) {
+        GAppInfo *app = t->favorites.apps[i];
+        t->view.favorite[i] = app ? g_app_info_get_display_name(app) : NULL;
+        t->view.enabled[10 + i] = app != NULL;
+        t->view.icons[i] = t->favorites.icons[i];
+    }
+    island_favorites_clear(&previous);
 }
 
 static gboolean animate(GtkWidget *area, GdkFrameClock *clock, gpointer data)
@@ -87,7 +158,14 @@ static gboolean initial_snapshot(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
-void island_tools_open(IslandTools *t)
+static void stop_sampling(IslandTools *t)
+{
+    g_clear_handle_id(&t->initial, g_source_remove);
+    g_clear_handle_id(&t->refresh, g_source_remove);
+    g_clear_pointer(&t->controls, island_controls_free);
+}
+
+static void sync_sampling(IslandTools *t)
 {
     guint mask = 0;
     for (guint i = 0; i < 3; i++)
@@ -96,22 +174,72 @@ void island_tools_open(IslandTools *t)
     guint metrics = t->view.metrics;
     if (!t->view.gpu_probe)
         metrics &= ~METRICS_GPU;
-    if (!t->controls && (mask || metrics)) {
+    if (island_controls_matches(t->controls, mask, metrics))
+        return;
+    stop_sampling(t);
+    if (mask || metrics) {
         t->controls = island_controls_new(mask, metrics);
         refresh(t);
         t->initial = g_timeout_add(400, initial_snapshot, t);
         t->refresh = g_timeout_add_seconds(2, refresh, t);
     }
+}
+
+void island_tools_set_sampling(IslandTools *t, guint mask, guint metrics,
+                               gboolean gpu_probe, gboolean open)
+{
+    IslandQuick *q = &t->view;
+    guint old_sampled = q->metrics & (q->gpu_probe ? METRICS_ALL : ~METRICS_GPU);
+    guint sampled = metrics & (gpu_probe ? METRICS_ALL : ~METRICS_GPU);
+    for (guint i = 0; i < 3; i++) {
+        q->enabled[i] = !!(mask & (1u << i));
+        if (!q->enabled[i])
+            q->state[i] = -1;
+    }
+    for (int i = 0; i < METRIC_COUNT; i++)
+        if (!(sampled & METRIC_BIT(i)) || ((sampled ^ old_sampled) & METRIC_BIT(i)))
+            q->values[i] = q->previous[i] = -1;
+    if (!(sampled & METRIC_BIT(METRIC_GPU)) || q->values[METRIC_GPU] < 0)
+        q->gpu_sample_us = 0;
+    q->metrics = metrics;
+    q->gpu_probe = gpu_probe;
+    if (open)
+        sync_sampling(t);
+}
+
+void island_tools_set_history(IslandTools *t, gboolean enabled, gboolean open)
+{
+    IslandQuick *q = &t->view;
+    if (!enabled) {
+        island_history_cancel(&t->history);
+        if (q->enabled[5] && !q->camera_on && !q->finalizing && !q->photo_busy)
+            q->status = NULL;
+    }
+    for (guint i = 5; i < 10; i++)
+        q->enabled[i] = enabled;
+    for (guint i = 13; i < 16; i++)
+        q->enabled[i] = enabled;
     for (guint i = 0; i < ISLAND_HISTORY_SIZE; i++)
-        t->view.history[i] = t->history.items[i];
+        q->history[i] = enabled && open ? t->history.items[i] : NULL;
+}
+
+void island_tools_open(IslandTools *t)
+{
+    sync_sampling(t);
+    island_tools_set_history(t, t->view.enabled[5], TRUE);
 }
 
 typedef struct IslandPhoto {
-    IslandTools *owner; /* Main context only; detached when the preview closes. */
+    IslandTools *owner; /* Main context only; cleared at shutdown. */
     cairo_surface_t *snapshot;
     char *directory;
     gboolean mirror;
 } IslandPhoto;
+
+gboolean island_tools_photo_pending(const IslandTools *t)
+{
+    return t && t->pending_photos != NULL;
+}
 
 static void photo_free(gpointer data)
 {
@@ -137,7 +265,10 @@ static void photo_done(GObject *source, GAsyncResult *result, gpointer data)
     IslandPhoto *photo = g_task_get_task_data(G_TASK(result));
     IslandTools *t = photo->owner;
     const gboolean ok = g_task_propagate_boolean(G_TASK(result), NULL);
-    if (t) {
+    if (!t)
+        return;
+    t->pending_photos = g_slist_remove(t->pending_photos, photo);
+    if (t->photo == photo) {
         t->photo = NULL;
         t->view.photo_busy = FALSE;
         t->view.status = ok ? "Đã lưu vào Ảnh/Orbit" : "Không thể lưu ảnh";
@@ -173,6 +304,7 @@ static void take_photo(IslandTools *t)
     photo->mirror = q->camera_mirror;
     photo->directory = pictures ? g_build_filename(pictures, "Orbit", NULL) :
         g_build_filename(g_get_home_dir(), "Pictures", "Orbit", NULL);
+    t->pending_photos = g_slist_prepend(t->pending_photos, photo);
     t->photo = photo;
     q->photo_busy = TRUE;
     q->status = "Đang lưu ảnh…";
@@ -247,16 +379,14 @@ static void capture(IslandTools *t)
 static void stop_video(IslandTools *t)
 {
     t->view.camera_on = FALSE;
-    t->view.video_mic = t->default_video_mic;
+    t->view.video_mic = t->camera_settings.video_mic;
     if (t->view.recording)
         finish_recording(t);
     t->shutter_deadline = 0;
     t->view.countdown = 0;
-    if (t->photo) {
-        t->photo->owner = NULL;
-        t->photo = NULL;
-        t->view.photo_busy = FALSE;
-    }
+    /* Closing the preview drops its feedback, not the outstanding save. */
+    t->photo = NULL;
+    t->view.photo_busy = FALSE;
     g_clear_handle_id(&t->video, g_source_remove);
     g_clear_pointer(&t->view.frame, cairo_surface_destroy);
     g_clear_pointer(&t->camera, island_camera_free);
@@ -309,9 +439,7 @@ void island_tools_close(IslandTools *t)
     }
     t->view.animating = t->view.camera_zoom = FALSE;
     stop_video(t);
-    g_clear_handle_id(&t->initial, g_source_remove);
-    g_clear_handle_id(&t->refresh, g_source_remove);
-    g_clear_pointer(&t->controls, island_controls_free);
+    stop_sampling(t);
     island_history_cancel(&t->history);
     memset(t->view.history, 0, sizeof t->view.history);
     t->view.status = NULL;
@@ -422,10 +550,10 @@ void island_tools_action(IslandTools *t, int action)
         for (int i = 0; i < ISLAND_HISTORY_SIZE; i++)
             q->history[i] = t->history.items[i];
         q->status = "Đã xóa một mục";
-    } else if (t->apps[action - 10]) {
+    } else if (t->favorites.apps[action - 10]) {
         g_autoptr(GdkAppLaunchContext) context =
             gdk_display_get_app_launch_context(gtk_widget_get_display(t->area));
-        if (!g_app_info_launch(t->apps[action - 10], NULL, G_APP_LAUNCH_CONTEXT(context), NULL))
+        if (!g_app_info_launch(t->favorites.apps[action - 10], NULL, G_APP_LAUNCH_CONTEXT(context), NULL))
             q->status = "Không mở được ứng dụng";
     }
     gtk_widget_queue_draw(t->area);
@@ -434,12 +562,13 @@ void island_tools_action(IslandTools *t, int action)
 void island_tools_clear(IslandTools *t)
 {
     island_tools_close(t);
+    for (GSList *l = t->pending_photos; l; l = l->next)
+        ((IslandPhoto *)l->data)->owner = NULL;
+    g_clear_pointer(&t->pending_photos, g_slist_free);
     /* Only at process shutdown. The recorder bounds its own exit timeout. */
     while (t->view.finalizing)
         g_main_context_iteration(NULL, TRUE);
     island_history_clear(&t->history);
-    for (guint i = 0; i < G_N_ELEMENTS(t->apps); i++) {
-        g_clear_pointer(&t->view.icons[i], cairo_surface_destroy);
-        g_clear_object(&t->apps[i]);
-    }
+    IslandFavorites empty = {0};
+    island_tools_replace_favorites(t, &empty);
 }

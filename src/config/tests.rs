@@ -190,13 +190,13 @@ fn reload_accepts_live_changes_and_removals() {
         );
         // The validated arguments came from one snapshot, even if the file
         // changes while native validation is in progress.
-        file.write("motion = 'off'\nwebcam = true");
+        file.write("motion = 'off'\npersist_shelf = true");
         Ok(17)
     });
     assert_eq!(result, Ok((17, false)));
     assert_eq!(
         reload.check(Ok).unwrap_err(),
-        ReloadError::Restart("Restart Orbit to apply changes to: webcam.".into())
+        ReloadError::Restart("Restart Orbit to apply changes to: persist_shelf.".into())
     );
 }
 
@@ -207,11 +207,11 @@ fn saved_restart_change_blocks_later_live_edits_until_reverted() {
     let reload = reload.unwrap();
     for color in ["#613583", "#112233"] {
         file.write(&format!(
-            "background_color = '{color}'\nexpanded_clock = false\nwebcam = true"
+            "background_color = '{color}'\nexpanded_clock = false\npersist_shelf = true"
         ));
         assert_eq!(
             reload.check(Ok).unwrap_err(),
-            ReloadError::Restart("Restart Orbit to apply changes to: webcam.".into())
+            ReloadError::Restart("Restart Orbit to apply changes to: persist_shelf.".into())
         );
     }
     file.write("background_color = '#112233'\nexpanded_clock = false");
@@ -226,14 +226,14 @@ fn saved_restart_change_blocks_later_live_edits_until_reverted() {
 #[test]
 fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
     let file = ConfigFile::new(
-        "motion = 'off'\noffset_y = 12\nwebcam = true\nmedia_alerts = false\nvolume_step = 10",
+        "motion = 'off'\noffset_y = 12\npersist_shelf = true\nmedia_alerts = false\nvolume_step = 10",
     );
     let (startup, reload) = file
         .launch(&[
             "--motion",
             "smooth",
             "--offset-y=8",
-            "--no-webcam",
+            "--no-persist-shelf",
             "--media-alerts",
             "--cover-accent",
             "--volume-step",
@@ -241,7 +241,7 @@ fn reload_preserves_cli_precedence_for_restart_only_and_live_settings() {
         ])
         .unwrap();
     file.write(
-        "motion = 'dynamic'\noffset_y = 9\nwebcam = false\ncover_accent = false\nvolume_step = 2",
+        "motion = 'dynamic'\noffset_y = 9\npersist_shelf = false\ncover_accent = false\nvolume_step = 2",
     );
     let (candidate, overridden) = reload.unwrap().check(Ok).unwrap();
     assert!(overridden);
@@ -282,10 +282,10 @@ fn reload_only_reports_overrides_for_explicit_keys_in_the_validated_snapshot() {
 
 #[test]
 fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
-    let file = ConfigFile::new("motion = 'smooth'\nwebcam = true");
+    let file = ConfigFile::new("motion = 'smooth'\npersist_shelf = true");
     let (_, reload) = file.launch(&[]).unwrap();
     let reload = reload.unwrap();
-    file.write("motion = 'off'\nfont_family = 'private font'\nmonitor_mode = 'all'");
+    file.write("motion = 'off'\nfont_family = 'private font'\nauto_restart = true");
     let diagnostic = "Native diagnostic — use --help.\n";
     assert_eq!(
         reload.check::<()>(|_| Err(diagnostic.into())).unwrap_err(),
@@ -293,7 +293,9 @@ fn reload_reports_native_errors_before_restart_keys_and_scopes_rust_errors() {
     );
     assert_eq!(
         reload.check(|_| Ok(())).unwrap_err(),
-        ReloadError::Restart("Restart Orbit to apply changes to: monitor_mode, webcam.".into())
+        ReloadError::Restart(
+            "Restart Orbit to apply changes to: auto_restart, persist_shelf.".into()
+        )
     );
 
     file.write("motion = 'private");
@@ -369,20 +371,25 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         .filter(|(_, s)| settings::is_live(s.name()))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(live.len(), 62);
+    assert_eq!(live.len(), 135);
     for key in [
         "expanded_clock",
         "offset_y",
         "font_family",
         "motion",
         "page_order",
+        "app_dnd",
+        "favorite_apps",
+        "banner_seconds",
     ] {
         assert!(live.contains(&key), "{key}");
     }
     for key in [
-        "monitor_mode",
+        "app_notifications",
         "notification_backend",
-        "webcam",
+        "allow_noctalia_handoff",
+        "auto_restart",
+        "file_shelf",
         "persist_shelf",
     ] {
         assert!(!live.contains(&key), "{key}");

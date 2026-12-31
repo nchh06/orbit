@@ -16,6 +16,7 @@ typedef struct {
     GSubprocess *child;
     guint timeout;
     guint32 focus_pid;
+    gboolean cover_raise;
 } Request;
 
 struct IslandSources {
@@ -72,13 +73,11 @@ IslandSources *island_sources_new(IslandMedia *media, IslandAudio *audio,
     IslandSources *s = g_new0(IslandSources, 1);
     s->media = media;
     s->audio = audio;
-    s->helper = g_strdup(helper);
     s->changed = changed;
     s->data = data;
     s->input = g_string_new(NULL);
     s->apps = g_hash_table_new_full(g_direct_hash, g_direct_equal, NULL, g_free);
-    if (helper)
-        island_media_enable_tab_pids(media);
+    island_sources_set_helper(s, helper);
     return s;
 }
 
@@ -88,6 +87,27 @@ void island_sources_close(IslandSources *s)
         return;
     cancel(s);
     reset_rows(s);
+}
+
+gboolean island_sources_set_helper(IslandSources *s, const char *helper)
+{
+    if (!s || !g_set_str(&s->helper, helper))
+        return FALSE;
+    island_sources_close(s);
+    island_media_set_tab_pids(s->media, helper != NULL);
+    return TRUE;
+}
+
+void island_sources_cancel_switcher(IslandSources *s)
+{
+    if (s && (!s->pending || !s->pending->cover_raise))
+        island_sources_close(s);
+}
+
+void island_sources_cancel_raise(IslandSources *s)
+{
+    if (s && s->pending && s->pending->cover_raise)
+        island_sources_close(s);
 }
 
 void island_sources_free(IslandSources *s)
@@ -233,6 +253,7 @@ static void run_helper(IslandSources *s, const Target *tab, const char *label)
     request->sources = s;
     request->child = child;
     request->focus_pid = tab ? tab->pid : 0;
+    request->cover_raise = s->cover_title != NULL;
     s->pending = request;
     request->timeout = g_timeout_add(TAB_TIMEOUT_MS, expire, request);
     g_subprocess_communicate_utf8_async(child, s->input->str, NULL, completed, request);

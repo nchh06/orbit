@@ -232,11 +232,38 @@ if [[ ${1:-} == rust ]]; then
         'page_order = "home,time,shelf,calendar,quick,notifications"' 'battery = false'
     expect_reload
     expect_server_pid
-    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'monitor_mode = "all"' \
+    replace_server_config 'native_sound = false' 'banner_seconds = 6' 'app_dnd = true' \
+        'fullscreen_alerts = false' 'game_allow = "timer"' 'fullscreen_allow = "battery"' \
+        'quick_dnd = false' 'favorites = false' 'favorite_apps = "org.example.Test.desktop"'
+    expect_apply applied
+    expect_reload
+    expect_server_pid
+    # Changing subscriptions and removing their settings must not restart the bar.
+    replace_server_config 'camera_alerts = false' 'wifi_alerts = false' 'headset_battery = false' \
+        'hide_fullscreen = false' 'game_apps = "synthetic"' 'hide_exceptions = "example"' \
+        'system_metrics = false' 'quick_wifi = false' 'quick_mic = false' 'clipboard_history = true' \
+        'shelf_thumbnails = false' 'brightness_control = false' 'calendar_events = true' \
+        'holiday_lunar = false' 'artwork = false' 'synced_lyrics = true' 'tab_sources = false'
+    expect_apply applied
+    replace_server_config 'quick_tools = false' 'calendar = false' 'media_volume = false'
+    expect_apply applied
+    expect_server_pid
+    # A missing fixed output blocks the entire batch, but the file can be corrected.
+    replace_server_config 'offset_y = 22' 'monitor_mode = "fixed"' 'monitor_connector = "Missing-99"'
+    expect_apply blocked
+    expect_exit 1 reload
+    replace_server_config 'monitor_mode = "all"' 'touchpad_gestures = true' 'countdown_minutes = 9' \
+        'focus_minutes = 32' 'break_minutes = 7' 'shelf_capacity = 6' 'webcam = true' \
+        'webcam_quality = 1080' 'webcam_delay = 3' 'webcam_mirror = true' 'webcam_mic = true' \
+        'hide_app_content = true' 'app_fallback = false' 'notification_center = false' \
+        'allow_apps = "sample"' 'block_apps = "other"'
+    expect_apply applied
+    expect_server_pid
+    replace_server_config 'background_opacity = 90' 'volume_step = 12' 'persist_shelf = true' \
         'motion = "off"'
     expect_apply restart
     expect_exit 1 reload
-    expect_error monitor_mode
+    expect_error persist_shelf
     expect_error restart
     expect_status expanded
 

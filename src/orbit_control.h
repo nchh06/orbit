@@ -23,7 +23,8 @@ int orbit_check_reload(int argc, char **argv, OrbitLiveOptions *options, char *e
 
 typedef enum {
     ORBIT_APPLY_CONFIRMED, ORBIT_APPLY_NOT_RUNNING, ORBIT_APPLY_RESTART, ORBIT_APPLY_UNCONFIRMED,
-    ORBIT_APPLY_OVERRIDDEN, ORBIT_APPLY_MISMATCH
+    ORBIT_APPLY_OVERRIDDEN, ORBIT_APPLY_MISMATCH,
+    ORBIT_APPLY_BUSY, ORBIT_APPLY_BLOCKED, ORBIT_APPLY_TIMER, ORBIT_APPLY_CAPACITY
 } OrbitApplyResult;
 
 typedef struct OrbitControl OrbitControl;

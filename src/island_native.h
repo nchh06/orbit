@@ -31,9 +31,18 @@ gboolean island_native_invoke_key(IslandNative *native, guint id, guint64 revisi
 gboolean island_native_invoke(IslandNative *native, guint id, const char *token);
 /* Restart an active default-timeout notice's deadline; zero stays persistent. */
 void island_native_hold(IslandNative *native, guint id);
+/* Legacy configuration: also changes the duration used when an existing notice is held or released. */
 void island_native_configure(IslandNative *native, gboolean hide, int seconds);
+/* Takes effect for new arrivals, including replacements; never retimes a notice. */
+void island_native_set_banner_policy(IslandNative *native, int seconds, gboolean silent);
+int island_native_banner_seconds(IslandNative *native, guint id);
+/* Redact existing text/actions without modifying arrival identity or timeout policy. */
+void island_native_set_hidden(IslandNative *native, gboolean hide);
+/* Full reference to the safe fields of a redacted notification dictionary. */
+GVariant *island_notification_redact_dict(GVariant *dict);
 /* Enable bounded center arrivals and advertise the FDO persistence capability. */
 void island_native_enable_arrivals(IslandNative *native);
+void island_native_set_arrivals(IslandNative *native, gboolean enabled);
 GVariant *island_native_take_arrivals(IslandNative *native);
 guint64 island_native_arrival_revision(IslandNative *native, guint id);
 /* Suspend default deadlines for queued banners and retained center notices,

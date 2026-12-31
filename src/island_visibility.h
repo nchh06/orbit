@@ -11,6 +11,8 @@ typedef struct IslandVisibility IslandVisibility;
 IslandVisibility *island_visibility_new(
     void (*update)(const char *monitors_json, const char *clients_json, gpointer data),
     gpointer data);
+/* Coalesce a policy change with any pending compositor updates. */
+void island_visibility_refresh(IslandVisibility *visibility);
 void island_visibility_free(IslandVisibility *visibility);
 
 #endif

@@ -357,6 +357,14 @@ IslandVisibility *island_visibility_new(
     return self;
 }
 
+void island_visibility_refresh(IslandVisibility *self) {
+    /* Request one fresh pair rather than retaining client metadata between events. */
+    if (self && self->command_address && !self->retry) {
+        self->dirty = TRUE;
+        schedule_refresh(self);
+    }
+}
+
 void island_visibility_free(IslandVisibility *self) {
     if (!self)
         return;

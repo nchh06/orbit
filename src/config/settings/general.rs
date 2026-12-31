@@ -45,8 +45,8 @@ pub(super) const ITEMS: &[Setting] = &[
         &["monitor_mode"],
         ["Monitor connector", "Tên cổng màn hình"],
         [
-            "Enter a connector name such as DP-1 for Fixed mode. If it’s unavailable, Orbit picks another screen.",
-            "Nhập tên cổng như DP-1 cho chế độ Cố định. Nếu không dùng được cổng đó, Orbit chọn màn hình khác.",
+            "For Fixed mode, enter a connector such as DP-1. Connect that display before applying the change.",
+            "Ở chế độ Cố định, nhập tên cổng như DP-1. Hãy kết nối màn hình đó trước khi áp dụng thay đổi.",
         ],
     ),
     setting(

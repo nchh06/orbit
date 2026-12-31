@@ -11,7 +11,8 @@
 enum { GROUP_COUNT = 9, THEME_GROUP = GROUP_COUNT, NAV_COUNT, NARROW_WIDTH = 760 };
 enum {
     NO_NOTICE, SAVED_APPLYING, SAVED_APPLIED, SAVED_OFFLINE, SAVED_RESTART, SAVED_UNCONFIRMED,
-    SAVED_OVERRIDDEN, SAVED_MISMATCH, RETRY_RELOAD_FILE, RELOADED,
+    SAVED_OVERRIDDEN, SAVED_MISMATCH, SAVED_BUSY, SAVED_BLOCKED, SAVED_TIMER, SAVED_CAPACITY,
+    RETRY_RELOAD_FILE, RELOADED,
     READ_ERROR, SAVE_ERROR, RELOAD_ERROR, EDIT_ERROR
 };
 enum { CONFIRM_GROUP, CONFIRM_ALL, CONFIRM_DISCARD, CONFIRM_RELOAD, CONFIRM_CLOSE };
@@ -51,7 +52,7 @@ struct Settings {
     GtkWidget *language_menu, *language_title, *languages[N_LANGUAGES], *actions, *action_menu;
     GtkWidget *close, *footer, *status_icon, *status, *save, *reset_group, *reset_all, *discard, *reload;
     GtkWidget *review, *review_popover, *review_title, *review_close, *review_list, *review_scroll;
-    GtkWidget *review_trigger_text, *restart_warning, *restart_warning_text, *retry, *retry_reload;
+    GtkWidget *review_trigger_text, *save_warning, *save_warning_text, *retry, *retry_reload;
     GtkWidget *banner, *banner_title, *banner_text, *banner_reload;
     double positions[NAV_COUNT];
 };
@@ -264,15 +265,41 @@ static void update_field_access(Field *field, gboolean editable)
 }
 
 typedef struct {
-    int live, restart, invalid;
+    int live, next, restart, invalid;
+    gboolean redact;
 } ReviewCounts;
 
 static ReviewCounts update_review(Settings *ui, gboolean changed);
 
+static gboolean apply_blocked(const Settings *ui)
+{
+    return ui->notice >= SAVED_BUSY && ui->notice <= SAVED_CAPACITY;
+}
+
 static gboolean retry_available(const Settings *ui)
 {
     return !ui->apply && writable(ui) &&
-           (ui->notice == SAVED_UNCONFIRMED || ui->notice == SAVED_OFFLINE);
+           (ui->notice == SAVED_UNCONFIRMED || ui->notice == SAVED_OFFLINE || apply_blocked(ui));
+}
+
+static const char *blocked_reason(const Settings *ui)
+{
+    switch (ui->notice) {
+    case SAVED_BUSY:
+        return tr(ui, "Finish any drag, gesture, click, camera action or pending task in Orbit, then try again.",
+                     "Hãy hoàn tất thao tác kéo, cử chỉ, nhấp, thao tác camera hoặc tác vụ đang chờ trong Orbit, rồi thử lại.");
+    case SAVED_BLOCKED:
+        return tr(ui, "The requested display is unavailable. Connect it and try again, or choose another and save.",
+                     "Màn hình đã chọn hiện không khả dụng. Hãy kết nối rồi thử lại, hoặc chọn màn hình khác và lưu.");
+    case SAVED_TIMER:
+        return tr(ui, "Reset the running or paused timer in Orbit, then try again.",
+                     "Hãy đặt lại bộ hẹn giờ đang chạy hoặc đang tạm dừng trong Orbit, rồi thử lại.");
+    case SAVED_CAPACITY:
+        return tr(ui, "Remove items from the Shelf and try again, or raise the limit and save.",
+                     "Hãy bớt mục trong Khay tệp rồi thử lại, hoặc tăng giới hạn và lưu.");
+    default:
+        return "";
+    }
 }
 
 static gboolean has_save_notice(const Settings *ui)
@@ -289,15 +316,15 @@ static void update_state(Settings *ui)
         update_field_access(&ui->fields[i], editable);
     const ReviewCounts review = update_review(ui, changed);
     const char *text, *icon;
-    g_autofree char *invalid_text = NULL;
+    g_autofree char *status_detail = NULL;
     if (problem) {
         text = editable ? problem_title(ui) : tr(ui, "Read-only", "Chỉ đọc");
         icon = "dialog-warning-symbolic";
     } else if (review.invalid) {
-        invalid_text = g_strdup_printf(tr(ui,
+        status_detail = g_strdup_printf(tr(ui,
             review.invalid == 1 ? "Fix %d invalid edit before saving." : "Fix %d invalid edits before saving.",
             "Sửa %d mục nhập không hợp lệ trước khi lưu."), review.invalid);
-        text = invalid_text;
+        text = status_detail;
         icon = "dialog-warning-symbolic";
     } else if (changed) {
         text = tr(ui, "Unsaved changes", "Thay đổi chưa lưu");
@@ -328,6 +355,11 @@ static void update_state(Settings *ui)
         text = tr(ui, "Saved · Orbit uses a different configuration file. Check the configuration path it was launched with.",
                    "Đã lưu · Orbit dùng tệp cấu hình khác. Hãy kiểm tra đường dẫn cấu hình khi khởi chạy Orbit.");
         icon = "dialog-warning-symbolic";
+    } else if (apply_blocked(ui)) {
+        status_detail = g_strconcat(tr(ui, "Saved · Not applied.", "Đã lưu · Chưa áp dụng."),
+                                    " ", blocked_reason(ui), NULL);
+        text = status_detail;
+        icon = "dialog-warning-symbolic";
     } else if (ui->notice == RETRY_RELOAD_FILE) {
         text = tr(ui, "The file changed or can’t be read. Reload it in Settings before continuing.",
                    "Tệp đã thay đổi hoặc không đọc được. Hãy tải lại tệp trong Cài đặt trước khi tiếp tục.");
@@ -342,7 +374,7 @@ static void update_state(Settings *ui)
     gtk_widget_set_visible(ui->status_icon, problem || review.invalid ||
         (!changed && (ui->notice == SAVED_RESTART || ui->notice == SAVED_UNCONFIRMED ||
                       ui->notice == SAVED_OVERRIDDEN || ui->notice == SAVED_MISMATCH ||
-                      ui->notice == RETRY_RELOAD_FILE)));
+                      ui->notice == RETRY_RELOAD_FILE || apply_blocked(ui))));
     gtk_image_set_from_icon_name(GTK_IMAGE(ui->status_icon), icon);
     gtk_label_set_text(GTK_LABEL(ui->status), text);
     if (problem)
@@ -540,11 +572,20 @@ static void review_item(Settings *ui, GtkWidget *section, Field *field, const Or
     }
 }
 
+enum { REVIEW_LIVE, REVIEW_NEXT, REVIEW_RESTART, REVIEW_INVALID, REVIEW_GROUP_COUNT };
+
+static gboolean next_session_key(const char *key)
+{
+    return g_strcmp0(key, "countdown_minutes") == 0 || g_strcmp0(key, "focus_minutes") == 0 ||
+           g_strcmp0(key, "break_minutes") == 0 || g_strcmp0(key, "webcam") == 0 ||
+           (key && g_str_has_prefix(key, "webcam_"));
+}
+
 static ReviewCounts update_review(Settings *ui, gboolean changed)
 {
     ReviewCounts counts = {0};
     const gboolean open = gtk_widget_get_visible(ui->review_popover);
-    GtkWidget *sections[3] = {NULL};
+    GtkWidget *sections[REVIEW_GROUP_COUNT] = {NULL};
     if (open) {
         GtkWidget *child;
         while ((child = gtk_widget_get_first_child(ui->review_list)))
@@ -563,17 +604,26 @@ static ReviewCounts update_review(Settings *ui, gboolean changed)
             OrbitSettingRow row = {0};
             if (!orbit_settings_row(ui->ctx, i, ui->vi, &row) || (!field->pending && !row.changed))
                 continue;
-            int group = field->pending ? 2 : row.live ? 0 : 1;
-            if (group == 0)
+            const int group = field->pending ? REVIEW_INVALID
+                : !row.live ? REVIEW_RESTART
+                : next_session_key(row.key) ? REVIEW_NEXT : REVIEW_LIVE;
+            if (group == REVIEW_LIVE)
                 counts.live++;
-            else if (group == 1)
+            else if (group == REVIEW_NEXT)
+                counts.next++;
+            else if (group == REVIEW_RESTART)
                 counts.restart++;
+            if (group == REVIEW_LIVE && g_strcmp0(row.key, "hide_app_content") == 0 &&
+                g_strcmp0(row.value, "true") == 0)
+                counts.redact = TRUE;
             if (!open)
                 continue;
             if (!sections[group]) {
-                if (group == 0)
+                if (group == REVIEW_LIVE)
                     sections[group] = review_group(NULL, "orbit-review-live");
-                else if (group == 1)
+                else if (group == REVIEW_NEXT)
+                    sections[group] = review_group(tr(ui, "Next session", "Từ phiên tiếp theo"), "orbit-review-next");
+                else if (group == REVIEW_RESTART)
                     sections[group] = review_group(tr(ui, "Restart required", "Cần khởi động lại"),
                                                    "orbit-review-restart");
                 else
@@ -584,39 +634,58 @@ static ReviewCounts update_review(Settings *ui, gboolean changed)
         }
     }
     /* Errors come first; they must be fixed before either group can be saved. */
-    if (sections[2])
-        gtk_box_append(GTK_BOX(ui->review_list), sections[2]);
-    if (sections[0])
-        gtk_label_set_text(GTK_LABEL(gtk_widget_get_first_child(sections[0])),
+    if (sections[REVIEW_INVALID])
+        gtk_box_append(GTK_BOX(ui->review_list), sections[REVIEW_INVALID]);
+    if (sections[REVIEW_LIVE])
+        gtk_label_set_text(GTK_LABEL(gtk_widget_get_first_child(sections[REVIEW_LIVE])),
             counts.restart
                 ? tr(ui, "No restart required if saved separately", "Không cần khởi động lại nếu lưu riêng")
                 : counts.invalid || !ui->review_valid
                 ? tr(ui, "No restart required", "Không cần khởi động lại")
                 : tr(ui, "Can apply now", "Có thể áp dụng ngay"));
-    for (int i = 0; i < 2; i++)
+    for (int i = REVIEW_LIVE; i <= REVIEW_RESTART; i++)
         if (sections[i])
             gtk_box_append(GTK_BOX(ui->review_list), sections[i]);
     if (!changed && open)
         gtk_menu_button_popdown(GTK_MENU_BUTTON(ui->review));
     if (changed) {
         g_autofree char *label = g_strdup_printf(tr(ui, "Review changes (%d)", "Xem thay đổi (%d)"),
-                                                 counts.live + counts.restart);
+                                                 counts.live + counts.next + counts.restart);
         gtk_label_set_text(GTK_LABEL(ui->review_trigger_text), label);
         accessible_label(ui->review, label);
     }
     gtk_widget_set_visible(ui->review, changed);
-    if (counts.restart) {
-        gtk_label_set_text(GTK_LABEL(ui->restart_warning_text), counts.live
+    const char *restart = NULL;
+    if (counts.restart)
+        restart = counts.live || counts.next
             ? tr(ui, "Restart Orbit to apply all changes. Saving only writes to the file.",
                      "Cần khởi động lại Orbit để áp dụng tất cả thay đổi. Lưu sẽ chỉ ghi tệp.")
             : tr(ui, "Restart Orbit after saving to apply these changes.",
-                     "Sau khi lưu, hãy khởi động lại Orbit để áp dụng những thay đổi này."));
+                     "Sau khi lưu, hãy khởi động lại Orbit để áp dụng những thay đổi này.");
+    const char *privacy = counts.redact ? tr(ui,
+        "Applying permanently removes notification text held by Orbit. History outside Orbit stays unchanged.",
+        "Khi áp dụng, nội dung thông báo do Orbit giữ sẽ bị xóa vĩnh viễn. Lịch sử bên ngoài Orbit không đổi.") : NULL;
+    if (restart && privacy) {
+        g_autofree char *both = g_strconcat(restart, " ", privacy, NULL);
+        gtk_label_set_text(GTK_LABEL(ui->save_warning_text), both);
+    } else if (restart || privacy) {
+        gtk_label_set_text(GTK_LABEL(ui->save_warning_text), restart ? restart : privacy);
+    }
+    if (restart || privacy) {
         gtk_accessible_update_relation(GTK_ACCESSIBLE(ui->save), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY,
-                                       ui->restart_warning_text, NULL, -1);
+                                       ui->save_warning_text, NULL, -1);
     } else {
         gtk_accessible_reset_relation(GTK_ACCESSIBLE(ui->save), GTK_ACCESSIBLE_RELATION_DESCRIBED_BY);
     }
-    gtk_widget_set_visible(ui->restart_warning, counts.restart != 0);
+    if (restart)
+        style(ui->save_warning, "orbit-restart-warning");
+    else
+        gtk_widget_remove_css_class(ui->save_warning, "orbit-restart-warning");
+    if (privacy)
+        style(ui->save_warning, "orbit-privacy-warning");
+    else
+        gtk_widget_remove_css_class(ui->save_warning, "orbit-privacy-warning");
+    gtk_widget_set_visible(ui->save_warning, restart || privacy);
     return counts;
 }
 
@@ -1322,7 +1391,11 @@ static void reload_finished(GObject *bus, GAsyncResult *result, gpointer data)
                 : applied == ORBIT_APPLY_NOT_RUNNING ? SAVED_OFFLINE
                 : applied == ORBIT_APPLY_RESTART ? SAVED_RESTART
                 : applied == ORBIT_APPLY_OVERRIDDEN ? SAVED_OVERRIDDEN
-                : applied == ORBIT_APPLY_MISMATCH ? SAVED_MISMATCH : SAVED_UNCONFIRMED;
+                : applied == ORBIT_APPLY_MISMATCH ? SAVED_MISMATCH
+                : applied == ORBIT_APPLY_BUSY ? SAVED_BUSY
+                : applied == ORBIT_APPLY_BLOCKED ? SAVED_BLOCKED
+                : applied == ORBIT_APPLY_TIMER ? SAVED_TIMER
+                : applied == ORBIT_APPLY_CAPACITY ? SAVED_CAPACITY : SAVED_UNCONFIRMED;
             notice(ui, outcome, FALSE);
             if (ui->window) {
                 update_state(ui);
@@ -1853,15 +1926,15 @@ static void activate(GtkApplication *app, gpointer data)
     ui->footer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 7);
     style(ui->footer, "orbit-status");
     gtk_box_append(GTK_BOX(content), ui->footer);
-    ui->restart_warning = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
-    style(ui->restart_warning, "orbit-restart-warning");
+    ui->save_warning = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
+    style(ui->save_warning, "orbit-save-warning");
     GtkWidget *warning_icon = gtk_image_new_from_icon_name("dialog-warning-symbolic");
     gtk_widget_set_valign(warning_icon, GTK_ALIGN_START);
     gtk_accessible_update_state(GTK_ACCESSIBLE(warning_icon), GTK_ACCESSIBLE_STATE_HIDDEN, TRUE, -1);
-    gtk_box_append(GTK_BOX(ui->restart_warning), warning_icon);
-    ui->restart_warning_text = review_label(NULL, NULL);
-    gtk_box_append(GTK_BOX(ui->restart_warning), ui->restart_warning_text);
-    gtk_box_append(GTK_BOX(ui->footer), ui->restart_warning);
+    gtk_box_append(GTK_BOX(ui->save_warning), warning_icon);
+    ui->save_warning_text = review_label(NULL, NULL);
+    gtk_box_append(GTK_BOX(ui->save_warning), ui->save_warning_text);
+    gtk_box_append(GTK_BOX(ui->footer), ui->save_warning);
     ui->footer_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);
     gtk_box_append(GTK_BOX(ui->footer), ui->footer_row);
     GtkWidget *status_row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 7);

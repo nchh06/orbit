@@ -180,11 +180,14 @@ fn review_tracks_only_edits_including_resets_and_explicit_defaults() {
     };
     assert!(rows(&f).is_empty());
     f.set("offset_y", c"45");
-    f.set("webcam", c"true");
+    f.set("persist_shelf", c"true");
     let edits = rows(&f);
     assert_eq!(edits.len(), 2);
     assert_eq!(edits["offset_y"], ("45".into(), 0, "45".into(), 1, 1));
-    assert_eq!(edits["webcam"], ("false".into(), 0, "true".into(), 1, 0));
+    assert_eq!(
+        edits["persist_shelf"],
+        ("false".into(), 0, "true".into(), 1, 0)
+    );
     assert!(!path.exists());
     f.action(SAVE, 0, c"");
     assert!(rows(&f).is_empty());
@@ -192,7 +195,10 @@ fn review_tracks_only_edits_including_resets_and_explicit_defaults() {
     f.set("offset_y", c"45");
     assert!(rows(&f).is_empty());
     f.action(RESET_ALL, 0, c"");
-    assert_eq!(rows(&f)["webcam"], ("true".into(), 1, "false".into(), 0, 0));
+    assert_eq!(
+        rows(&f)["persist_shelf"],
+        ("true".into(), 1, "false".into(), 0, 0)
+    );
     assert_eq!(rows(&f)["offset_y"], ("45".into(), 1, "45".into(), 0, 1));
     f.action(DISCARD, 0, c"");
     assert!(rows(&f).is_empty());

@@ -336,8 +336,8 @@ pub(super) const ITEMS: &[Setting] = &[
         &["app_notifications"],
         ["Notification center", "Trung tâm thông báo"],
         [
-            "Keep recent notifications in memory and show them on the Notifications page.",
-            "Giữ thông báo gần đây trong bộ nhớ và hiện trên trang Thông báo.",
+            "Turning this off hides existing history and stops adding new notifications to it.",
+            "Khi tắt, Orbit ẩn lịch sử hiện có và ngừng thêm thông báo mới vào lịch sử.",
         ],
     ),
     setting(
@@ -345,13 +345,10 @@ pub(super) const ITEMS: &[Setting] = &[
         "app-dnd",
         Bool,
         &["app_notifications"],
+        ["Do Not Disturb in Orbit", "Không làm phiền trong Orbit"],
         [
-            "Start in Do Not Disturb",
-            "Bật Không làm phiền khi khởi động",
-        ],
-        [
-            "Start with app banners and Native sounds muted. Orbit can still keep history and does not change desktop settings.",
-            "Ẩn biểu ngữ ứng dụng và tắt âm báo Nhận trực tiếp khi khởi động. Orbit vẫn có thể lưu lịch sử và không đổi cài đặt hệ thống.",
+            "Mute app banners and Native sounds now and at startup. Changes in Quick Tools last only for this session.",
+            "Ẩn biểu ngữ và tắt âm báo Nhận trực tiếp ngay khi áp dụng và mỗi khi mở Orbit. Thay đổi trong Tiện ích nhanh chỉ có hiệu lực trong phiên này.",
         ],
     ),
     setting(

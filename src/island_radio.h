@@ -20,6 +20,10 @@ IslandRadio *island_radio_new(gboolean wifi, gboolean bluetooth, gboolean headse
                              void (*notify)(IslandRadioEvent kind, const char *label,
                                             guint64 source, gpointer data),
                              gpointer data);
+/* Keep shared subscriptions and unaffected baselines. New consumers start
+ * silently. The caller invalidates any queued notices for disabled kinds. */
+void island_radio_configure(IslandRadio *radio, gboolean wifi, gboolean bluetooth,
+                            gboolean headset);
 void island_radio_free(IslandRadio *radio);
 
 #endif

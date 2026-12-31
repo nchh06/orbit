@@ -239,12 +239,23 @@ gboolean island_sensors_low(IslandSensors *s, int percent, gboolean online, int 
     return notify;
 }
 
+void island_sensors_keep(IslandSensors *s, gboolean backlight, gboolean caps,
+                         gboolean extra_locks, gboolean keyboard)
+{
+    if (!backlight)
+        g_clear_pointer(&s->backlight, cache_free);
+    if (!caps)
+        g_clear_pointer(&s->leds, cache_free);
+    if (!extra_locks) {
+        g_clear_pointer(&s->num, cache_free);
+        g_clear_pointer(&s->scroll, cache_free);
+    }
+    if (!keyboard)
+        g_clear_pointer(&s->keyboard, cache_free);
+}
+
 void island_sensors_clear(IslandSensors *s)
 {
-    g_clear_pointer(&s->backlight, cache_free);
-    g_clear_pointer(&s->leds, cache_free);
-    g_clear_pointer(&s->num, cache_free);
-    g_clear_pointer(&s->scroll, cache_free);
-    g_clear_pointer(&s->keyboard, cache_free);
+    island_sensors_keep(s, FALSE, FALSE, FALSE, FALSE);
     *s = (IslandSensors){0};
 }
