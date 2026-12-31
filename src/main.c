@@ -16,6 +16,7 @@
 #include "island_session.h"
 #include "orbit_control.h"
 #include "orbit_display.h"
+#include "orbit_pin_store.h"
 #include "island_sources.h"
 #include "island_agenda.h"
 #include "island_holidays.h"
@@ -92,6 +93,8 @@ typedef struct LiveSettings {
     IslandFavoriteIds favorite_apps;
     int offset, ui_scale, corner_radius, font_scale, cover_scale, cover_radius;
     int close_delay_ms, low_threshold, banner_seconds;
+    int compact_hold_seconds;
+    gboolean compact_remember_pin;
     gboolean no_brightness, no_brightness_control, no_caps, no_extra_locks, no_keyboard_light;
     gboolean no_layout, no_fcitx, no_profile, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
     gboolean no_wifi, no_bluetooth, no_headset, no_hide_fullscreen, no_hide_games;
@@ -157,6 +160,9 @@ typedef struct {
     gpointer reload_data;
     char reload_error[4096];
     OrbitDisplay display;
+    int compact_hold_seconds;
+    gboolean compact_remember_pin;
+    const char *pin_state_home, *pin_session;
     guint display_deadline_id;
     IslandControls *display_metrics;
     gint64 gauge_started;
@@ -2963,6 +2969,23 @@ static gboolean display_manual_ended(gpointer data)
     return G_SOURCE_REMOVE;
 }
 
+static int compact_pin_kind(const OrbitDisplay *display)
+{
+    return display->mode == ORBIT_DISPLAY_MODE_PINNED ? display->selected : ORBIT_DISPLAY_AUTO;
+}
+
+static void load_compact_pin(Preview *p)
+{
+    const int saved_pin = orbit_pin_load(p->pin_state_home, p->pin_session);
+    if (saved_pin == ORBIT_DISPLAY_AUTO)
+        return; /* No valid pin; don't create a state directory. */
+    if (p->compact_remember_pin)
+        orbit_display_restore_pin(&p->display, saved_pin);
+    else
+        /* Settings may have turned this off while the bar wasn't running. */
+        p->scene.pin_store_failed = !orbit_pin_save(p->pin_state_home, p->pin_session, ORBIT_DISPLAY_AUTO);
+}
+
 static gboolean change_display(Preview *p, int choice)
 {
     if (!p->expanded || p->smoke || p->focus != ISLAND_FOCUS_NORMAL || p->scene.page != PAGE_HOME ||
@@ -2971,6 +2994,7 @@ static gboolean change_display(Preview *p, int choice)
     const gint64 now = g_get_monotonic_time();
     const IslandMediaSnapshot media = media_snapshot(p);
     const guint32 available = display_available(p, media);
+    const int previous_pin = compact_pin_kind(&p->display);
     if (choice == DISPLAY_PIN) {
         int automatic = ORBIT_DISPLAY_CLOCK;
         if (available & (1u << ORBIT_DISPLAY_TIMER))
@@ -2982,7 +3006,12 @@ static gboolean change_display(Preview *p, int choice)
         if (choice < ORBIT_DISPLAY_AUTO || choice > ORBIT_DISPLAY_PERFORMANCE ||
             !(available & (1u << choice)))
             return FALSE;
-        orbit_display_select(&p->display, available, choice, now);
+        orbit_display_select(&p->display, available, choice, now, p->compact_hold_seconds);
+    }
+    const int current_pin = compact_pin_kind(&p->display);
+    if (p->compact_remember_pin && (previous_pin != current_pin || p->scene.pin_store_failed)) {
+        p->scene.pin_store_failed = !orbit_pin_save(p->pin_state_home, p->pin_session, current_pin);
+        gtk_widget_queue_draw(p->area);
     }
     g_clear_handle_id(&p->display_deadline_id, g_source_remove);
     if (p->display.mode == ORBIT_DISPLAY_MODE_MANUAL) {
@@ -4565,6 +4594,10 @@ static void sync_backend_refresh(Preview *p)
 
 static void apply_settings(Preview *p, const LiveSettings *live, PreparedLiveSettings *prepared)
 {
+    p->compact_hold_seconds = live->compact_hold_seconds;
+    if (p->compact_remember_pin != live->compact_remember_pin)
+        p->scene.pin_store_failed = FALSE;
+    p->compact_remember_pin = live->compact_remember_pin;
     const gboolean radius_changed = p->corner_radius != live->corner_radius;
     const gboolean blur_changed = p->blur_enabled != live->blur_enabled;
     const gboolean motion_changed = p->motion != live->motion;
@@ -4821,6 +4854,16 @@ static const char *control_command(OrbitCommand command, gboolean *expanded,
                     *apply = ORBIT_APPLY_CAPACITY;
                 return "Remove shelf items or increase shelf capacity.";
             }
+#ifdef ORBIT_RUST_ENTRY
+            /* Commit the pin state only after every runtime guard passed. */
+            if (p->compact_remember_pin != native.compact_remember_pin &&
+                !orbit_pin_save(p->pin_state_home, p->pin_session, native.compact_remember_pin ?
+                                compact_pin_kind(&p->display) : ORBIT_DISPLAY_AUTO)) {
+                if (apply)
+                    *apply = ORBIT_APPLY_PIN_STORE;
+                return "Could not update the saved pin. Check write access to the Orbit state directory.";
+            }
+#endif
         }
         apply_live_options(p, &options);
         if (apply)
@@ -5159,6 +5202,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         return orbit_control_send(argc, argv);
     Preview p = { .close_delay_ms = DEFAULT_CLOSE_DELAY_MS, .ui_scale = 100,
                   .low_threshold = 20,
+                  .compact_hold_seconds = ORBIT_DISPLAY_DEFAULT_HOLD_SECONDS,
                   .interaction = default_interaction,
                   .corner_radius = DEFAULT_CORNER_RADIUS,
                   .reload = reload, .reload_data = reload_data };
@@ -5280,6 +5324,8 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "shadow", 0, 0, G_OPTION_ARG_NONE, &p.scene.shadow, "Draw a soft shadow", NULL },
         { "page-order", 0, 0, G_OPTION_ARG_STRING, &page_order, "Page order: home,shelf,calendar,notifications,quick,time", "CSV" },
         { "default-page", 0, 0, G_OPTION_ARG_STRING, &default_page, "Page to open when not resuming or following content", "PAGE" },
+        { "compact-hold-seconds", 0, 0, G_OPTION_ARG_INT, &p.compact_hold_seconds, "Duration of a manual compact selection (5–120 seconds; Rust only)", "SECONDS" },
+        { "compact-remember-pin", 0, 0, G_OPTION_ARG_NONE, &p.compact_remember_pin, "Restore the pinned compact card after restarting (Rust only)", NULL },
         { "touchpad-gestures", 0, 0, G_OPTION_ARG_NONE, &touchpad_gestures, "Three-finger swipe: vertical to open/close, horizontal to switch pages", NULL },
         { "ui-scale", 0, 0, G_OPTION_ARG_INT, &p.ui_scale, "Scale the overlay without changing reserved space (85–120; default 100)", "PERCENT" },
         { "background-color", 0, 0, G_OPTION_ARG_STRING, &background_color, "Set a solid background (bright colors are darkened)", "RRGGBB" },
@@ -5374,6 +5420,8 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     if (argc != 1) {
         return config_error(diagnostic, capacity, "Unexpected positional arguments. Use --help for usage.\n");
     }
+    if (p.compact_hold_seconds < 5 || p.compact_hold_seconds > 120)
+        return config_error(diagnostic, capacity, "--compact-hold-seconds must be 5 to 120.\n");
     const char *modes[] = {"auto", "fixed", "pointer", "all", NULL};
     if ((monitor_mode && !g_strv_contains(modes, monitor_mode)) ||
         (connector && (!g_ascii_isalnum(*connector) ||
@@ -5532,6 +5580,8 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
                 .corner_radius = p.corner_radius,
                 .close_delay_ms = p.close_delay_ms,
                 .low_threshold = p.low_threshold,
+                .compact_hold_seconds = p.compact_hold_seconds,
+                .compact_remember_pin = p.compact_remember_pin,
                 .time_tools = p.scene.time_tools,
                 .countdown = countdown, .focus_minutes = focus, .break_minutes = rest,
                 .shelf_capacity = p.panel.capacity,
@@ -5772,6 +5822,19 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     p.hide_exceptions = g_steal_pointer(&hide_exceptions);
     if (!p.smoke && !p.scene.demo_media)
         sync_visibility_watch(&p, FALSE);
+#ifdef ORBIT_RUST_ENTRY
+    g_autofree char *pin_session = NULL;
+    if (!p.smoke) {
+        /* Match the identity used by the lock and control service, including
+         * the runtime directory when the Wayland socket name is relative. */
+        pin_session = island_session_key(g_getenv("XDG_RUNTIME_DIR"), gdk_display_get_name(display), NULL);
+        p.pin_session = pin_session;
+        p.pin_state_home = g_get_user_state_dir();
+        load_compact_pin(&p);
+        if (compact_pin_kind(&p.display) != ORBIT_DISPLAY_AUTO)
+            retarget_geometry(&p, media_snapshot(&p), 0);
+    }
+#endif
     sync_backend_refresh(&p);
     if (p.smoke)
         p.smoke_timeout_id = g_timeout_add_seconds(4, smoke_timeout, &p);

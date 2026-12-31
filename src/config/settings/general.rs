@@ -96,6 +96,28 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-hold-seconds",
+        Range(15, 5, 120),
+        &[],
+        ["Manual selection duration", "Thời gian giữ lựa chọn"],
+        [
+            "Keep the next card you pick on Home for this many seconds. A card already selected keeps its original duration.",
+            "Giữ thẻ bạn chọn lần tới ở Trang chủ trong số giây này. Thẻ đang hiển thị giữ thời hạn ban đầu.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-remember-pin",
+        Bool,
+        &[],
+        ["Remember pinned card", "Ghi nhớ thẻ đã ghim"],
+        [
+            "Restore the pinned card after restarting Orbit on this Wayland display. Only the card type is saved.",
+            "Khôi phục thẻ đã ghim khi mở lại Orbit trên màn hình Wayland này. Chỉ lưu loại thẻ.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

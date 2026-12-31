@@ -37,6 +37,8 @@ static void scale_changed(GtkRange *range, gpointer data)
 
 static const char *slider_unit(const Field *field)
 {
+    if (key_is(field, "compact-hold-seconds"))
+        return tr(field->ui, " s", " giây");
     if (key_is(field, "corner-radius") || key_is(field, "hover-growth"))
         return " px";
     if (key_is(field, "ui-scale") || key_is(field, "font-scale") || key_is(field, "background-opacity") ||
@@ -129,7 +131,8 @@ static GtkWidget *hybrid_control(Field *field)
         GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         GtkWidget *label = gtk_label_new(NULL);
         style(label, "orbit-readout");
-        gtk_label_set_width_chars(GTK_LABEL(label), 6);
+        gtk_label_set_width_chars(GTK_LABEL(label),
+            field->ui->vi && key_is(field, "compact-hold-seconds") ? 8 : 6);
         gtk_label_set_xalign(GTK_LABEL(label), 1);
         g_object_set_data(G_OBJECT(label), "orbit-unit", (gpointer)slider_unit(field));
         scale_readout(GTK_RANGE(control), GTK_LABEL(label));

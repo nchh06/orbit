@@ -20,7 +20,7 @@ static const char *const apply_status[] = {
     [ORBIT_APPLY_MISMATCH] = "mismatch", [ORBIT_APPLY_BUSY] = "busy",
     [ORBIT_APPLY_BLOCKED] = "blocked", [ORBIT_APPLY_TIMER] = "timer",
     [ORBIT_APPLY_CAPACITY] = "capacity",
-    [ORBIT_APPLY_SNAPSHOT_MISMATCH] = "snapshot-mismatch"
+    [ORBIT_APPLY_SNAPSHOT_MISMATCH] = "snapshot-mismatch", [ORBIT_APPLY_PIN_STORE] = "pin-store"
 };
 
 static gboolean parse_command(const char *name, OrbitCommand *out)

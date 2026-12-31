@@ -81,6 +81,7 @@ typedef struct {
     gboolean dynamic_motion;
     double music_progress; /* Dynamic compact content: 0.0 idle, 1.0 music. */
     int display_kind, display_mode; /* Orbit display enums; zero preserves automatic rendering. */
+    gboolean pin_store_failed;
     guint display_available; /* (1u << kind), including Auto; zero hides the Home row. */
     int display_selected, display_intent_mode; /* Raw Orbit display selection and mode. */
     int display_cpu, display_ram, display_temp, display_gpu; /* Percentages, except temp in °C; < 0 unavailable. */
