@@ -1027,11 +1027,18 @@ static void test_performance_metrics(void)
         q->gpu_sample_us + 60 * G_USEC_PER_SEC - 1), ==, 43);
     g_assert_cmpint(cached_display_gpu(q, display_metric_mask(&p),
         q->gpu_sample_us + 60 * G_USEC_PER_SEC), ==, -1);
+    p.expanded = TRUE;
+    p.scene.page = PAGE_SHELF; /* Another output can still show the compact card. */
     q->gpu_sample_us -= 61 * G_USEC_PER_SEC;
     retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_cmpint(island_view_performance_count(&p.scene), ==, 0);
+    IslandScene passive = p.scene;
+    compact_scene(&p, &passive);
+    g_assert_cmpint(passive.display_gpu, ==, -1);
     g_assert_null(p.display_metrics);
+    p.expanded = FALSE;
+    p.scene.page = PAGE_HOME;
 
     args[3] = "--compact-performance-metrics=gpu,gpu";
     g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));

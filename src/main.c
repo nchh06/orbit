@@ -1460,8 +1460,8 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
         p->gauge_started = 0;
         p->scene.display_gauges_animated = FALSE;
     }
-    const guint32 allowed = metrics_visible ? display_metric_mask(p) : 0;
-    const guint32 sampled = allowed & ~METRICS_GPU;
+    const guint32 allowed = kind == ORBIT_DISPLAY_PERFORMANCE ? display_metric_mask(p) : 0;
+    const guint32 sampled = metrics_visible ? allowed & ~METRICS_GPU : 0;
     if (!sampled) {
         g_clear_pointer(&p->display_metrics, island_controls_free);
     } else if (!island_controls_matches(p->display_metrics, 0, sampled)) {
@@ -1480,11 +1480,13 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
             p->scene.display_temp = -1;
             changed = TRUE;
         }
-        const int gpu = cached_display_gpu(p->scene.quick, allowed, now);
-        if (gpu != p->scene.display_gpu) {
-            p->scene.display_gpu = gpu;
-            changed = TRUE;
-        }
+    }
+    /* Other outputs can show a compact card while the active one is open
+     * on another page. Expire the shared cache without starting a sampler. */
+    const int gpu = cached_display_gpu(p->scene.quick, allowed, now);
+    if (gpu != p->scene.display_gpu) {
+        p->scene.display_gpu = gpu;
+        changed = TRUE;
     }
     if (changed)
         queue_compact_draw(p); /* Clock, timer and summaries can have the same size. */
