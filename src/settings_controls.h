@@ -172,7 +172,8 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
         field->control = scale;
         return TRUE;
     }
-    if (!number && !key_is(field, "background-color") && !key_is(field, "accent-color"))
+    if (!number && !key_is(field, "background-color") && !key_is(field, "accent-color") &&
+        !metric_color_field(field))
         return FALSE;
     field->control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *entry = gtk_entry_new();
@@ -197,7 +198,7 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
     } else {
         gtk_entry_set_placeholder_text(GTK_ENTRY(entry), tr(field->ui, "Default", "Mặc định"));
         gtk_box_append(GTK_BOX(field->control), entry);
-        gtk_box_prepend(GTK_BOX(field->control), color_picker(field, entry));
+        gtk_box_prepend(GTK_BOX(field->control), color_picker(field, entry, row->label));
     }
     return TRUE;
 }

@@ -1090,7 +1090,10 @@ static void test_compact_preferences(void)
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 
     char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-hold-seconds=5",
-                    "--compact-remember-pin", "--compact-performance-style=minimal", NULL};
+                    "--compact-remember-pin", "--compact-performance-style=minimal",
+                    "--compact-performance-cpu-color=#000000", "--compact-performance-ram-color=FF1122",
+                    "--compact-performance-cpu-temp-color=#123456", "--compact-performance-gpu-color=AA8822",
+                    NULL};
     PolicyReload fixture = {.args = args};
     p.reload = reload_policy;
     p.reload_data = &fixture;
@@ -1099,9 +1102,18 @@ static void test_compact_preferences(void)
     g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
     g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_MINIMAL);
+    g_assert_cmphex(p.scene.performance_colors.cpu, ==, 0x01000000);
+    g_assert_cmphex(p.scene.performance_colors.ram, ==, 0x01ff1122);
+    g_assert_cmphex(p.scene.performance_colors.cpu_temp, ==, 0x01123456);
+    g_assert_cmphex(p.scene.performance_colors.gpu, ==, 0x01aa8822);
     g_assert_cmpint(p.display.deadline_us, ==, deadline);
     g_assert_cmpuint(p.display_deadline_id, ==, timeout);
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+    args[6] = "--compact-performance-cpu-color=#ff1122";
+    args[9] = "--compact-performance-gpu-color=bad";
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmphex(p.scene.performance_colors.cpu, ==, 0x01000000);
+    g_assert_cmphex(p.scene.performance_colors.gpu, ==, 0x01aa8822);
     const gint64 before = g_get_monotonic_time();
     select_card(&p, ORBIT_DISPLAY_MEDIA);
     g_assert_cmpint(p.display.deadline_us, >=, before + 5 * G_USEC_PER_SEC);
@@ -1133,6 +1145,10 @@ static void test_compact_preferences(void)
     g_assert_false(p.compact_remember_pin);
     g_assert_cmpint(p.compact_hold_seconds, ==, 120);
     g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_GAUGES);
+    g_assert_cmphex(p.scene.performance_colors.cpu, ==, 0);
+    g_assert_cmphex(p.scene.performance_colors.ram, ==, 0);
+    g_assert_cmphex(p.scene.performance_colors.cpu_temp, ==, 0);
+    g_assert_cmphex(p.scene.performance_colors.gpu, ==, 0);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
     g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_AUTO);
     select_card(&p, DISPLAY_PIN);

@@ -64,6 +64,10 @@ typedef struct {
     guint count;
     IslandMetric items[ISLAND_PERFORMANCE_METRIC_COUNT];
 } IslandPerformanceOrder;
+/* Zero keeps each style's palette; explicit RGB uses the theme parser's tag. */
+typedef struct {
+    guint32 cpu, ram, cpu_temp, gpu;
+} IslandPerformanceColors;
 
 typedef struct {
     double x, y, width, height;
@@ -101,6 +105,7 @@ typedef struct {
     int display_cpu, display_ram, display_temp, display_gpu; /* Percentages, except temp in °C; < 0 unavailable. */
     IslandPerformanceStyle compact_performance_style;
     IslandPerformanceOrder compact_performance_order;
+    IslandPerformanceColors performance_colors;
     gboolean display_gauges_animated;
     double display_cpu_gauge, display_ram_gauge; /* Interpolated percentages, not the numerical labels. */
     gboolean round_top; /* Floating when away from the top edge. */

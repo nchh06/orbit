@@ -937,10 +937,18 @@ static void layout_field(Field *field)
 
 static gboolean key_is(const Field *field, const char *key);
 
+static gboolean metric_color_field(const Field *field)
+{
+    return key_is(field, "compact-performance-cpu-color") ||
+        key_is(field, "compact-performance-ram-color") ||
+        key_is(field, "compact-performance-cpu-temp-color") ||
+        key_is(field, "compact-performance-gpu-color");
+}
+
 static gboolean compact_field(const Field *field)
 {
     return key_is(field, "compact-hold-seconds") || key_is(field, "compact-remember-pin") ||
-        key_is(field, "compact-performance-style") || compact_metrics_field(field);
+        key_is(field, "compact-performance-style") || compact_metrics_field(field) || metric_color_field(field);
 }
 
 #include "settings_hybrid.h"

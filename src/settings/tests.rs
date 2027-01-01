@@ -6,14 +6,14 @@ use std::ptr;
 fn bridge_exposes_the_catalog_and_rejects_invalid_requests() {
     let mut window = Window::new(Err(Error::Invalid("Invalid TOML near line 2".into())));
     let ctx = (&raw mut window).cast();
-    assert_eq!(orbit_settings_count(ctx), 145);
+    assert_eq!(orbit_settings_count(ctx), 149);
     assert_eq!(orbit_settings_writable(ctx), 0);
     assert_eq!(orbit_settings_dirty(ctx), 0);
     for lang in 0..=1 {
         // SAFETY: no action invalidates the borrowed strings during this loop.
         let error = unsafe { CStr::from_ptr(orbit_settings_error(ctx, lang)) };
         assert!(error.to_str().unwrap().contains('2'));
-        for i in 0..145 {
+        for i in 0..149 {
             let mut row = std::mem::MaybeUninit::uninit();
             assert_eq!(orbit_settings_row(ctx, i, lang, row.as_mut_ptr()), 1);
             // SAFETY: the successful call initialized all fields.
@@ -215,6 +215,33 @@ fn review_tracks_only_edits_including_resets_and_explicit_defaults() {
 }
 
 #[test]
+fn metric_colors_are_optional_live_edits_with_reset() {
+    let mut f = Fixture::new("metric-colors");
+    let path = f.dir.join("orbit/config.toml");
+    for key in [
+        "compact_performance_cpu_color",
+        "compact_performance_ram_color",
+        "compact_performance_cpu_temp_color",
+        "compact_performance_gpu_color",
+    ] {
+        let index = f.index(key);
+        assert_eq!(f.value(key), "");
+        f.set(key, c"#000000");
+        let row = f.window.controls[index as usize].row(0);
+        assert_eq!((row.changed, row.explicit_value, row.live), (1, 1, 1));
+        assert!(!fs::read_to_string(&path).is_ok_and(|text| text.contains(key)));
+        f.action(SAVE, 0, c"");
+        assert!(fs::read_to_string(&path).unwrap().contains(key));
+        f.action(RESET, index, c"");
+        let row = f.window.controls[index as usize].row(0);
+        assert_eq!((row.changed, row.explicit_value, row.live), (1, 0, 1));
+        assert_eq!(f.value(key), "");
+        f.action(SAVE, 0, c"");
+        assert!(!fs::read_to_string(&path).unwrap().contains(key));
+    }
+}
+
+#[test]
 fn review_checks_combined_constraints_without_saving() {
     let mut f = Fixture::new("invalid-review");
     let valid = |f: &mut Fixture| orbit_settings_review_valid((&raw mut f.window).cast()) != 0;
@@ -284,7 +311,7 @@ fn availability_covers_the_catalog_without_locking_independent_controls() {
         .iter()
         .map(|c| c.key().to_owned())
         .collect();
-    assert_eq!(keys.len(), 145);
+    assert_eq!(keys.len(), 149);
     for (key, value) in [
         ("monitor_mode", c"fixed"),
         ("reserve_space", c"true"),

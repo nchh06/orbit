@@ -402,12 +402,10 @@ static GtkWidget *picker_palette(ColorPicker *p)
     return row;
 }
 
-static GtkWidget *picker_layout(ColorPicker *p, const Settings *ui, gboolean background)
+static GtkWidget *picker_layout(ColorPicker *p, const Settings *ui, const char *subject)
 {
     GtkWidget *box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
     GtkWidget *header = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
-    const char *subject = background ? tr(ui, "Background color", "Màu nền") :
-                                       tr(ui, "Accent color", "Màu nhấn");
     gtk_box_append(GTK_BOX(header), picker_label(tr(ui, "Color picker", "Bảng chọn màu"),
                                                 "orbit-picker-title"));
     gtk_box_append(GTK_BOX(header), picker_label(subject, "dim-label"));
@@ -458,7 +456,7 @@ static void picker_free(gpointer data)
     g_free(p);
 }
 
-static GtkWidget *color_picker(Field *field, GtkWidget *entry)
+static GtkWidget *color_picker(Field *field, GtkWidget *entry, const char *label)
 {
     const Settings *ui = field->ui;
     gboolean background = key_is(field, "background-color");
@@ -483,7 +481,7 @@ static GtkWidget *color_picker(Field *field, GtkWidget *entry)
     GtkWidget *popover = gtk_popover_new();
     style(popover, "orbit-picker");
     gtk_popover_set_position(GTK_POPOVER(popover), GTK_POS_LEFT);
-    gtk_popover_set_child(GTK_POPOVER(popover), picker_layout(p, ui, background));
+    gtk_popover_set_child(GTK_POPOVER(popover), picker_layout(p, ui, label));
     gtk_menu_button_set_popover(GTK_MENU_BUTTON(p->menu), popover);
     g_signal_connect(popover, "map", G_CALLBACK(picker_open), p);
     g_signal_connect_object(entry, "changed", G_CALLBACK(picker_source_changed), p->menu, 0);

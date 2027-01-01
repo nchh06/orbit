@@ -87,7 +87,7 @@ fn every_preference_survives_reopening_even_when_its_parent_is_off() {
         draft.set(&key, value.clone()).unwrap();
         expected.insert(key, value.to_string());
     }
-    assert_eq!(expected.len(), 145);
+    assert_eq!(expected.len(), 149);
     assert_missing(&dir.config());
     draft.save().unwrap();
     drop(draft);

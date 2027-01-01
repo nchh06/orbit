@@ -143,6 +143,50 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-performance-cpu-color",
+        Text(None, Domain::Color),
+        &[],
+        ["CPU color", "Màu CPU"],
+        [
+            "Set the CPU usage color on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu mức sử dụng CPU trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-ram-color",
+        Text(None, Domain::Color),
+        &[],
+        ["RAM color", "Màu RAM"],
+        [
+            "Set the RAM usage color on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu mức sử dụng RAM trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-cpu-temp-color",
+        Text(None, Domain::Color),
+        &[],
+        ["CPU temperature color", "Màu nhiệt độ CPU"],
+        [
+            "Set the CPU temperature color on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu nhiệt độ CPU trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-gpu-color",
+        Text(None, Domain::Color),
+        &[],
+        ["GPU color", "Màu GPU"],
+        [
+            "Set the color of the last GPU reading on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu số đo GPU gần nhất trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

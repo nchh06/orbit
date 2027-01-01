@@ -389,11 +389,11 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
             );
         }
     }
-    assert_eq!(keys.len(), 145);
+    assert_eq!(keys.len(), 149);
     assert_eq!(
         groups,
         BTreeMap::from([
-            (General, 11),
+            (General, 15),
             (Appearance, 13),
             (Motion, 13),
             (Media, 21),
@@ -417,7 +417,7 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         .filter(|(_, s)| settings::is_live(s.name()))
         .map(|(k, _)| k.as_str())
         .collect();
-    assert_eq!(live.len(), 139);
+    assert_eq!(live.len(), 143);
     for key in [
         "expanded_clock",
         "offset_y",
@@ -431,6 +431,10 @@ fn catalog_covers_both_languages_and_only_known_dependencies() {
         "compact_remember_pin",
         "compact_performance_style",
         "compact_performance_metrics",
+        "compact_performance_cpu_color",
+        "compact_performance_ram_color",
+        "compact_performance_cpu_temp_color",
+        "compact_performance_gpu_color",
     ] {
         assert!(live.contains(&key), "{key}");
     }

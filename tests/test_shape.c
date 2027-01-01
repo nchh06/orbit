@@ -3346,6 +3346,72 @@ static void check_performance_order(void)
     puts("Card metrics: default, reordered and missing readings match in both styles and Home preview");
 }
 
+static void check_performance_colors(void)
+{
+    IslandScene s = {
+        .width = 440, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+        .page_progress = 1, .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+        .display_mode = ORBIT_DISPLAY_MODE_PINNED, .display_intent_mode = ORBIT_DISPLAY_MODE_PINNED,
+        .display_selected = ORBIT_DISPLAY_PERFORMANCE, .display_available = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1,
+        .display_cpu = 35, .display_ram = 42, .display_temp = 55, .display_gpu = 63,
+        .background_rgb = 0x01ffffff, /* Clamped to the brightest supported dark surface. */
+    };
+    guint32 *const colors[] = {&s.performance_colors.cpu, &s.performance_colors.ram,
+                              &s.performance_colors.cpu_temp, &s.performance_colors.gpu};
+    const guint32 custom[] = {0x01000000, 0x01ffe734, 0x0100ff00, 0x01ffe0f0};
+    const IslandPerformanceStyle styles[] = {ISLAND_PERFORMANCE_GAUGES, ISLAND_PERFORMANCE_MINIMAL};
+    for (guint i = 0; i < G_N_ELEMENTS(styles); ++i) {
+        s.compact_performance_style = styles[i];
+        for (int expanded = 0; expanded <= 1; ++expanded) {
+            s.expansion = expanded;
+            s.height = expanded ? 256 : 40;
+            s.radius = expanded ? 28 : 20;
+            const int y0 = expanded ? 206 : 8, y1 = expanded ? 220 : 32;
+            const int x0 = expanded ? 110 : 17, x1 = expanded ? 420 : 397;
+            cairo_surface_t *base = render_scene(&s);
+            for (guint j = 0; j < G_N_ELEMENTS(colors); ++j) {
+                *colors[j] = custom[j];
+                cairo_surface_t *tinted = render_scene(&s);
+                CHECK(region_changes(base, tinted, x0, y0, x1, y1) > 20);
+                CHECK(region_changes(base, tinted, 0, 0, 440, y0) == 0);
+                CHECK(region_changes(base, tinted, 0, y1, 440, s.height) == 0);
+                CHECK(region_changes(base, tinted, 0, y0, x0, y1) == 0);
+                CHECK(region_changes(base, tinted, x1, y0, 440, y1) == 0);
+                if (j == 0) {
+                    /* Explicit black must render light enough for normal text, not as unset. */
+                    unsigned peak = 0;
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) {
+                            const guint32 pixel = pixel_at(tinted, x, y);
+                            const unsigned gray = pixel & 255;
+                            if ((pixel & 0xffffff) == gray * 0x010101 && pixel != pixel_at(base, x, y))
+                                peak = MAX(peak, gray);
+                        }
+                    if (peak < 190)
+                        fprintf(stderr, "Performance color grayscale peak: %u (style %d, Home preview %d)\n",
+                                peak, styles[i], expanded);
+                    CHECK(peak >= 190);
+                }
+                cairo_surface_destroy(tinted);
+                *colors[j] = 0;
+            }
+            cairo_surface_destroy(base);
+        }
+    }
+
+    IslandQuick quick = {.metrics = METRICS_ALL, .values = {35, 42, 55, 63, 50, 20}};
+    s.page = PAGE_QUICK;
+    s.quick = &quick;
+    cairo_surface_t *quick_default = render_scene(&s);
+    for (guint i = 0; i < G_N_ELEMENTS(colors); ++i)
+        *colors[i] = custom[i];
+    cairo_surface_t *quick_custom = render_scene(&s);
+    CHECK(region_changes(quick_default, quick_custom, 0, 0, s.width, s.height) == 0);
+    cairo_surface_destroy(quick_custom);
+    cairo_surface_destroy(quick_default);
+    puts("Performance colors: per-metric ink, readable black, Preview only on Home and unchanged Quick Tools passed");
+}
+
 int main(void)
 {
     check_custom_colors();
@@ -3356,6 +3422,7 @@ int main(void)
     check_performance_gauges();
     check_performance_minimal();
     check_performance_order();
+    check_performance_colors();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();

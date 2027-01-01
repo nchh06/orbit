@@ -97,6 +97,7 @@ typedef struct LiveSettings {
     gboolean compact_remember_pin;
     IslandPerformanceStyle compact_performance_style;
     IslandPerformanceOrder compact_performance_order;
+    IslandPerformanceColors performance_colors;
     gboolean no_brightness, no_brightness_control, no_caps, no_extra_locks, no_keyboard_light;
     gboolean no_layout, no_fcitx, no_profile, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
     gboolean no_wifi, no_bluetooth, no_headset, no_hide_fullscreen, no_hide_games;
@@ -4630,6 +4631,7 @@ static void apply_settings(Preview *p, const LiveSettings *live, PreparedLiveSet
     p->compact_remember_pin = live->compact_remember_pin;
     p->scene.compact_performance_style = live->compact_performance_style;
     p->scene.compact_performance_order = live->compact_performance_order;
+    p->scene.performance_colors = live->performance_colors;
     if (live->compact_performance_style == ISLAND_PERFORMANCE_MINIMAL) {
         p->gauge_started = 0;
         p->scene.display_gauges_animated = FALSE;
@@ -5270,6 +5272,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     g_autofree char *background_color = NULL, *accent_color = NULL;
     g_autofree char *family = NULL, *clock_font = NULL, *weight = NULL, *shape = NULL;
     g_autofree char *performance_style = NULL, *performance_metrics = NULL;
+    g_autofree char *cpu_color = NULL, *ram_color = NULL, *cpu_temp_color = NULL, *gpu_color = NULL;
     p.scene.font_scale = p.scene.cover_scale = 100;
     p.scene.cover_radius = 20;
     gboolean no_artwork = FALSE, no_media_volume = FALSE;
@@ -5388,6 +5391,10 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "compact-remember-pin", 0, 0, G_OPTION_ARG_NONE, &p.compact_remember_pin, "Restore the pinned compact card after restarting (Rust only)", NULL },
         { "compact-performance-style", 0, 0, G_OPTION_ARG_STRING, &performance_style, "Compact Performance card style (default gauges; Rust only)", "{gauges,minimal}" },
         { "compact-performance-metrics", 0, 0, G_OPTION_ARG_STRING, &performance_metrics, "Ordered compact metrics: cpu,ram,cpu-temp,gpu; empty disables the card (Rust only)", "CSV" },
+        { "compact-performance-cpu-color", 0, 0, G_OPTION_ARG_STRING, &cpu_color, "Set the compact CPU usage color (dark colors are brightened)", "RRGGBB" },
+        { "compact-performance-ram-color", 0, 0, G_OPTION_ARG_STRING, &ram_color, "Set the compact RAM usage color (dark colors are brightened)", "RRGGBB" },
+        { "compact-performance-cpu-temp-color", 0, 0, G_OPTION_ARG_STRING, &cpu_temp_color, "Set the compact CPU temperature color (dark colors are brightened)", "RRGGBB" },
+        { "compact-performance-gpu-color", 0, 0, G_OPTION_ARG_STRING, &gpu_color, "Set the compact GPU reading color (dark colors are brightened)", "RRGGBB" },
         { "touchpad-gestures", 0, 0, G_OPTION_ARG_NONE, &touchpad_gestures, "Three-finger swipe: vertical to open/close, horizontal to switch pages", NULL },
         { "ui-scale", 0, 0, G_OPTION_ARG_INT, &p.ui_scale, "Scale the overlay without changing reserved space (85–120; default 100)", "PERCENT" },
         { "background-color", 0, 0, G_OPTION_ARG_STRING, &background_color, "Set a solid background (bright colors are darkened)", "RRGGBB" },
@@ -5581,6 +5588,14 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         return config_error(diagnostic, capacity, "--background-color expects RRGGBB or #RRGGBB.\n");
     if (!island_theme_parse_color(accent_color, &p.scene.accent_rgb))
         return config_error(diagnostic, capacity, "--accent-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(cpu_color, &p.scene.performance_colors.cpu))
+        return config_error(diagnostic, capacity, "--compact-performance-cpu-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(ram_color, &p.scene.performance_colors.ram))
+        return config_error(diagnostic, capacity, "--compact-performance-ram-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(cpu_temp_color, &p.scene.performance_colors.cpu_temp))
+        return config_error(diagnostic, capacity, "--compact-performance-cpu-temp-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(gpu_color, &p.scene.performance_colors.gpu))
+        return config_error(diagnostic, capacity, "--compact-performance-gpu-color expects RRGGBB or #RRGGBB.\n");
     if (p.scene.accent_rgb)
         p.cover_accent = FALSE;
     if (p.ui_scale < MIN_UI_SCALE || p.ui_scale > MAX_UI_SCALE) {
@@ -5655,6 +5670,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
                 .compact_remember_pin = p.compact_remember_pin,
                 .compact_performance_style = p.scene.compact_performance_style,
                 .compact_performance_order = p.scene.compact_performance_order,
+                .performance_colors = p.scene.performance_colors,
                 .time_tools = p.scene.time_tools,
                 .countdown = countdown, .focus_minutes = focus, .break_minutes = rest,
                 .shelf_capacity = p.panel.capacity,

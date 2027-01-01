@@ -121,6 +121,18 @@ page_order = \"home,time,shelf,calendar,notifications,quick\""
     config_case compact-metrics-wrong-type 2 "compact_performance_metrics = [\"cpu\"]"
     config_case compact-metrics-cli-empty-wins 0 "compact_performance_metrics = \"cpu,cpu\"" --compact-performance-metrics=
     config_case compact-metrics-cli-override 0 "compact_performance_metrics = \"cpu,cpu\"" --compact-performance-metrics gpu,cpu
+    for metric in cpu ram cpu_temp gpu; do
+        key="compact_performance_${metric}_color"
+        flag="--${key//_/-}"
+        config_case "$key-black" 0 "$key = \"#000000\""
+        config_case "$key-bare" 0 "$key = \"aB129F\""
+        config_case "$key-reset" 0 "$key = \"\""
+        config_case "$key-invalid" 2 "$key = \"#1234\""
+        grep -q -- "$flag expects RRGGBB or #RRGGBB" orbit.stderr
+        config_case "$key-cli-wins" 0 "$key = \"#1234\"" "$flag" 123456
+        config_case "$key-cli-invalid" 2 "$key = \"#123456\"" "$flag=#12345678"
+        config_case "$key-wrong-type" 2 "$key = 123456"
+    done
     config_case cli-inline-wins 0 "offset_y = -1" --offset-y=0
     config_case config-is-not-a-command 0 "game_apps = \"--allow-noctalia-handoff\""
     config_case explicit-consent-required 2 "allow_noctalia_handoff = \"true\""
