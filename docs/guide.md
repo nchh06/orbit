@@ -8,6 +8,10 @@ Commands below use the Rust build from the repository root. For the prebuilt pac
 
 In the **Rust build**, open **Home** and click a card in the bottom row. **Preview** shows what you picked while Home stays open. Move the pointer away to see the compact card. No keyboard shortcut is needed. Scrolling still controls volume where it did before.
 
+The 0.2.0 download uses a fixed 15-second selection duration and does not
+restore pins after quitting. The Settings controls below require the current
+Rust source build.
+
 - **Auto** lets Orbit choose what to show. This is the default.
 - Click **Clock**, **Media**, **Timer**, **Notifications** or **Performance** to show that card for 15 seconds by default. Change **Manual selection duration** under **General → Compact bar** (5–120 seconds). The new duration starts with your next selection. Unavailable choices are dimmed: Media needs a player and Timer needs an active timer.
 - Click **Pin** to keep the current card. **Unpin** or **Auto** restores automatic selection. Choosing another card clears the pin and starts a new timed selection. To restore the pin after restarting Orbit, turn on **Remember pinned card**. Only the card type is saved, separately for each Wayland display. Turning this setting off removes the saved pin but leaves the current card pinned until you change it or quit.
@@ -55,9 +59,29 @@ bind = SUPER SHIFT, O, exec, /absolute/path/to/orbit toggle
 
 ## Save your settings
 
-**Requires a Rust build of Orbit 0.2.0 or later.** The C-only build does not read TOML.
+The Settings window requires the current Rust source build. The 0.2.0
+download reads TOML but has no Settings window. The C-only build uses
+command-line options and does not read TOML.
 
-With the current Rust source build, run `./build/rust/orbit settings` to edit a draft. In **General**, drag a page to change its position, pick a number or use `Alt` + `↑` / `↓`. In **Bar appearance**, click a color swatch to pick a color or enter a hex value such as `#6C55DF`. **Choose** updates the draft. **Cancel** leaves the color unchanged. Click **Save** to write the draft to disk. Orbit backs up the previous file as `config.toml.bak`.
+1. Click the gear on **Home** or run `./build/rust/orbit settings` from
+   the repository root. You can open Settings even when the bar is stopped.
+2. Search by label or TOML key. For example, search for `notch_border`
+   to find the border setting. Changes in the editor are a draft.
+3. Open **Review changes** to compare saved and proposed values before
+   you click **Save**. Orbit writes the draft to disk and backs up the
+   previous file as `config.toml.bak` if one exists.
+
+In **General**, drag a page to reorder it, pick a position number or use
+`Alt` + `↑` / `↓`. To change a color in **Bar appearance**, click its
+swatch or enter a hex value such as `#6C55DF`. **Choose** updates the
+draft; **Cancel** leaves the color unchanged.
+
+Use **⋮ → Reset group…** or **Reset all settings…** to restore defaults
+in your draft. The file does not change until you save. **⋮ → Reload file**
+replaces your draft with the current file if it is valid. It does not apply
+that file to the bar.
+
+### Edit the TOML file
 
 Create `~/.config/orbit/config.toml` in a text editor. If `XDG_CONFIG_HOME` is an absolute path, use `$XDG_CONFIG_HOME/orbit/config.toml` instead. The file is optional. For example, to reserve space at the top of the screen and hide playback messages while keeping media controls:
 
@@ -85,7 +109,11 @@ Notifications remain off by default. To enable Native notifications, set `app_no
 
 ### Reload settings without restarting
 
-In **Orbit Settings**, click **Save**. Orbit writes the file, then asks the bar on this Wayland display to apply it. **Saved and applied** means the bar confirmed the update. If the bar is not running, it reads your changes the next time it starts. If you edited `config.toml` in a text editor, run `orbit reload` (or `./build/rust/orbit reload`) yourself.
+In **Orbit Settings**, click **Save**. Orbit writes the file, then asks
+the bar on this Wayland display to apply it when it can. **Saved and
+applied** means the bar confirmed the update. If the bar is stopped, it
+reads the new settings the next time it starts. If you edited `config.toml`
+in a text editor, run `orbit reload` (or `./build/rust/orbit reload`) yourself.
 
 If Settings cannot confirm the update, check that both processes use the same version and configuration path. For example, a systemd service and a terminal can have different `XDG_CONFIG_HOME` values. Settings skips the automatic reload when the paths differ. The `orbit reload` command always reloads the running bar’s file.
 
