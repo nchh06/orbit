@@ -2970,6 +2970,7 @@ typedef struct {
     const char *name;
     int value;
     DisplayMetricKind kind;
+    unsigned gauge_color;
 } DisplayMetric;
 
 const IslandPerformanceOrder *island_view_performance_order(const IslandScene *s)
@@ -2998,10 +2999,11 @@ static guint32 performance_color(const IslandScene *s, DisplayMetricKind kind)
 static int display_metrics(const IslandScene *s, DisplayMetric *metrics)
 {
     const DisplayMetric candidates[] = {
-        [METRIC_CPU] = {"CPU", s->display_cpu, DISPLAY_CPU},
-        [METRIC_RAM] = {"RAM", s->display_ram, DISPLAY_RAM},
-        [METRIC_CPU_TEMP] = {metrics && notice_vi() ? "Nhiệt CPU" : "CPU temp", s->display_temp, DISPLAY_TEMP},
-        [METRIC_GPU] = {"GPU", s->display_gpu, DISPLAY_GPU},
+        [METRIC_CPU] = {"CPU", s->display_cpu, DISPLAY_CPU, 0x97e4c4},
+        [METRIC_RAM] = {"RAM", s->display_ram, DISPLAY_RAM, 0xc8b7f3},
+        [METRIC_CPU_TEMP] = {metrics && notice_vi() ? "Nhiệt CPU" : "CPU temp",
+                             s->display_temp, DISPLAY_TEMP, 0xf3bc94},
+        [METRIC_GPU] = {"GPU", s->display_gpu, DISPLAY_GPU, 0xa9d1fa},
     };
     const IslandPerformanceOrder *order = island_view_performance_order(s);
     int count = 0;
@@ -3159,7 +3161,6 @@ static void performance_symbol(cairo_t *cr, DisplayMetricKind kind, double gauge
 static void compact_performance(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
                                  double cy, double alpha)
 {
-    static const unsigned colors[] = {0x97e4c4, 0xc8b7f3, 0xf3bc94, 0xa9d1fa};
     const double icon_width = 13, value_left = icon_width + 5;
     const double value_size = 12, tag_size = 9.5, cache_size = 8.5;
     const double margin = 17, right = s->width - (compact_mode_marked(s) ? 43 : margin);
@@ -3219,7 +3220,7 @@ static void compact_performance(PangoLayout *layout, cairo_t *cr, const IslandSc
         const DisplayMetric metric = metrics[i];
         const gboolean cached = metric.kind == DISPLAY_GPU;
         const guint32 custom = performance_color(s, metric.kind);
-        const unsigned color = custom ? custom & RGB_MASK : colors[metric.kind];
+        const unsigned color = custom ? custom & RGB_MASK : metric.gauge_color;
         const double y = cached ? -4 : 0;
         const double v = x + value_left;
         performance_symbol(cr, metric.kind, performance_gauge(s, metric), x + icon_width / 2, 0, color, alpha);
