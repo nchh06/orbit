@@ -57,10 +57,111 @@ static void scale_readout(GtkRange *range, GtkLabel *label)
 #include "settings_order.h"
 #include "settings_color.h"
 
+static gboolean metric_row_selected(GtkWidget *row)
+{
+    return gtk_check_button_get_active(GTK_CHECK_BUTTON(gtk_widget_get_first_child(row)));
+}
+
+static void metric_order_update(Field *field, gboolean save)
+{
+    g_autoptr(GString) value = g_string_new(NULL);
+    GtkWidget *previous_down = NULL;
+    for (GtkWidget *row = gtk_widget_get_first_child(field->control); row;
+         row = gtk_widget_get_next_sibling(row)) {
+        const gboolean active = metric_row_selected(row);
+        GtkWidget *up = gtk_widget_get_next_sibling(gtk_widget_get_first_child(row));
+        GtkWidget *down = gtk_widget_get_next_sibling(up);
+        gtk_widget_set_sensitive(up, active && previous_down);
+        gtk_widget_set_sensitive(down, FALSE);
+        if (active) {
+            if (previous_down)
+                gtk_widget_set_sensitive(previous_down, TRUE);
+            previous_down = down;
+            if (value->len)
+                g_string_append_c(value, ',');
+            g_string_append(value, g_object_get_data(G_OBJECT(row), "orbit-metric"));
+        }
+    }
+    if (save)
+        set_field(field, value->str);
+}
+
+static void metric_order_toggle(GtkCheckButton *check, gpointer data)
+{
+    Field *field = data;
+    GtkWidget *row = gtk_widget_get_parent(GTK_WIDGET(check));
+    GtkWidget *after = NULL;
+    for (GtkWidget *it = gtk_widget_get_first_child(field->control); it;
+         it = gtk_widget_get_next_sibling(it)) {
+        if (it != row && (!gtk_check_button_get_active(check) || metric_row_selected(it)))
+            after = it;
+    }
+    /* Newly selected metrics follow the current selection. Unselected rows
+     * stay below it; their order is not written to the CSV. */
+    gtk_box_reorder_child_after(GTK_BOX(field->control), row, after);
+    metric_order_update(field, TRUE);
+}
+
+static void metric_order_move(GtkButton *button, gpointer data)
+{
+    Field *field = data;
+    GtkWidget *row = gtk_widget_get_parent(GTK_WIDGET(button));
+    const gboolean down = gtk_widget_get_last_child(row) == GTK_WIDGET(button);
+    GtkWidget *neighbor = down ? gtk_widget_get_next_sibling(row) : gtk_widget_get_prev_sibling(row);
+    if (!neighbor || !metric_row_selected(row) || !metric_row_selected(neighbor))
+        return;
+    GtkWidget *after = down ? neighbor : gtk_widget_get_prev_sibling(neighbor);
+    gtk_box_reorder_child_after(GTK_BOX(field->control), row, after);
+    metric_order_update(field, TRUE);
+}
+
+static void append_metric_row(Field *field, const char *token, gboolean active)
+{
+    const char *name = choice_label(field, token);
+    GtkWidget *row = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
+    style(row, "orbit-order-row");
+    g_object_set_data_full(G_OBJECT(row), "orbit-metric", g_strdup(token), g_free);
+    GtkWidget *check = gtk_check_button_new_with_label(name);
+    accessible_label(check, name);
+    gtk_widget_set_hexpand(check, TRUE);
+    gtk_check_button_set_active(GTK_CHECK_BUTTON(check), active);
+    gtk_box_append(GTK_BOX(row), check);
+    g_signal_connect(check, "toggled", G_CALLBACK(metric_order_toggle), field);
+
+    g_autofree char *up_name = g_strdup_printf(tr(field->ui, "Move up: %s", "Đưa lên: %s"), name);
+    g_autofree char *down_name = g_strdup_printf(tr(field->ui, "Move down: %s", "Đưa xuống: %s"), name);
+    GtkWidget *up = control_button("go-up-symbolic", up_name);
+    GtkWidget *down = control_button("go-down-symbolic", down_name);
+    gtk_widget_set_valign(up, GTK_ALIGN_CENTER);
+    gtk_widget_set_valign(down, GTK_ALIGN_CENTER);
+    gtk_box_append(GTK_BOX(row), up);
+    gtk_box_append(GTK_BOX(row), down);
+    g_signal_connect(up, "clicked", G_CALLBACK(metric_order_move), field);
+    g_signal_connect(down, "clicked", G_CALLBACK(metric_order_move), field);
+    gtk_box_append(GTK_BOX(field->control), row);
+}
+
+static gboolean metric_order_control(Field *field, const OrbitSettingRow *row, const char *value)
+{
+    g_auto(GStrv) selected = g_strsplit(value, ",", -1);
+    g_auto(GStrv) choices = g_strsplit(row->choices, ",", -1);
+    field->full_width = TRUE;
+    field->control = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
+    for (guint i = 0; selected[i]; ++i)
+        append_metric_row(field, selected[i], TRUE);
+    for (guint i = 0; choices[i]; ++i)
+        if (!g_strv_contains((const char *const *)selected, choices[i]))
+            append_metric_row(field, choices[i], FALSE);
+    metric_order_update(field, FALSE);
+    return TRUE;
+}
+
 static gboolean custom_control(Field *field, const OrbitSettingRow *row, const char *value)
 {
     if (key_is(field, "page-order"))
         return page_order_control(field, value);
+    if (compact_metrics_field(field))
+        return metric_order_control(field, row, value);
     gboolean number = row->kind == 1;
     if (number && slider_unit(field) && !field->pending) {
         GtkWidget *scale = gtk_scale_new_with_range(GTK_ORIENTATION_HORIZONTAL, row->min, row->max, 1);
@@ -71,7 +172,8 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
         field->control = scale;
         return TRUE;
     }
-    if (!number && !key_is(field, "background-color") && !key_is(field, "accent-color"))
+    if (!number && !key_is(field, "background-color") && !key_is(field, "accent-color") &&
+        !metric_color_field(field))
         return FALSE;
     field->control = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
     GtkWidget *entry = gtk_entry_new();
@@ -96,7 +198,7 @@ static gboolean custom_control(Field *field, const OrbitSettingRow *row, const c
     } else {
         gtk_entry_set_placeholder_text(GTK_ENTRY(entry), tr(field->ui, "Default", "Mặc định"));
         gtk_box_append(GTK_BOX(field->control), entry);
-        gtk_box_prepend(GTK_BOX(field->control), color_picker(field, entry));
+        gtk_box_prepend(GTK_BOX(field->control), color_picker(field, entry, row->label));
     }
     return TRUE;
 }

@@ -95,6 +95,9 @@ typedef struct LiveSettings {
     int close_delay_ms, low_threshold, banner_seconds;
     int compact_hold_seconds;
     gboolean compact_remember_pin;
+    IslandPerformanceStyle compact_performance_style;
+    IslandPerformanceOrder compact_performance_order;
+    IslandPerformanceColors performance_colors;
     gboolean no_brightness, no_brightness_control, no_caps, no_extra_locks, no_keyboard_light;
     gboolean no_layout, no_fcitx, no_profile, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
     gboolean no_wifi, no_bluetooth, no_headset, no_hide_fullscreen, no_hide_games;
@@ -417,8 +420,14 @@ static gboolean compact_playing(const IslandScene *scene, IslandMediaSnapshot me
 #ifdef ORBIT_RUST_ENTRY
 static guint32 display_metric_mask(const Preview *p)
 {
-    return p->scene.quick ? p->scene.quick->metrics &
-        (METRIC_BIT(METRIC_CPU) | METRIC_BIT(METRIC_RAM) | METRIC_BIT(METRIC_CPU_TEMP)) : 0;
+    const IslandQuick *q = p->scene.quick;
+    if (!q)
+        return 0;
+    const IslandPerformanceOrder *order = island_view_performance_order(&p->scene);
+    guint32 selected = 0;
+    for (guint i = 0; i < order->count; ++i)
+        selected |= METRIC_BIT(order->items[i]);
+    return selected & q->metrics & (q->gpu_probe ? METRICS_ALL : ~METRICS_GPU);
 }
 
 static guint32 display_available(const Preview *p, IslandMediaSnapshot media)
@@ -496,8 +505,7 @@ static Geometry compact_geometry(const Preview *p, gboolean playing, double grow
     case ORBIT_DISPLAY_NOTIFICATIONS: width = 190; break;
     case ORBIT_DISPLAY_PERFORMANCE: {
         /* Size by occupied slots, never by the number of digits in a reading. */
-        const int count = (s->display_cpu >= 0) + (s->display_ram >= 0) +
-                          (s->display_temp >= 0) + (s->display_gpu >= 0);
+        const int count = island_view_performance_count(s);
         static const int widths[] = {192, 192, 220, 296, 400};
         width = widths[count];
         height = 40;
@@ -696,7 +704,8 @@ static void set_gauge_targets(Preview *p, int cpu, int ram)
         (s->display_gauges_animated ? s->display_ram_gauge : s->display_ram);
     s->display_cpu = cpu;
     s->display_ram = ram;
-    s->display_gauges_animated = !p->expanded && p->motion != MOTION_OFF &&
+    s->display_gauges_animated = s->compact_performance_style == ISLAND_PERFORMANCE_GAUGES &&
+        !p->expanded && p->motion != MOTION_OFF &&
         (p->gauge_cpu_from != cpu || p->gauge_ram_from != ram);
     p->gauge_started = 0;
     if (s->display_gauges_animated) {
@@ -716,18 +725,23 @@ static void update_display_metrics(Preview *p)
     const int cpu = values[METRIC_CPU] < 0 ? -1 : (int)lround(values[METRIC_CPU]);
     const int ram = values[METRIC_RAM] < 0 ? -1 : (int)lround(values[METRIC_RAM]);
     const int temp = values[METRIC_CPU_TEMP] < 0 ? -1 : (int)lround(values[METRIC_CPU_TEMP]);
-    /* Never probe a GPU from the card. Only show a recent Quick Tools sample. */
-    const IslandQuick *q = p->scene.quick;
-    const int gpu = q && q->gpu_probe && (q->metrics & METRIC_BIT(METRIC_GPU)) &&
-        q->gpu_sample_us && g_get_monotonic_time() - q->gpu_sample_us < 60 * G_USEC_PER_SEC &&
-        q->values[METRIC_GPU] >= 0 ? (int)lround(q->values[METRIC_GPU]) : -1;
     if (cpu != p->scene.display_cpu || ram != p->scene.display_ram ||
-        temp != p->scene.display_temp || gpu != p->scene.display_gpu) {
+        temp != p->scene.display_temp) {
         set_gauge_targets(p, cpu, ram);
         p->scene.display_temp = temp;
-        p->scene.display_gpu = gpu;
         queue_compact_draw(p);
     }
+}
+
+static int cached_display_gpu(const IslandQuick *q, guint32 allowed, gint64 now)
+{
+    /* This path never owns a GPU sampler. A configured but unreadable
+     * source stays selectable and is omitted from the current readings. */
+    if (!(allowed & METRIC_BIT(METRIC_GPU)) || !q || q->gpu_sample_us <= 0 ||
+        q->gpu_sample_us > now || now - q->gpu_sample_us >= 60 * G_USEC_PER_SEC)
+        return -1;
+    const double usage = q->values[METRIC_GPU];
+    return isfinite(usage) && usage >= 0 ? (int)lround(fmin(usage, 100)) : -1;
 }
 #endif
 
@@ -1420,11 +1434,12 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
 {
     /* Focus/DND determine which content can be shown without changing pin intent. */
     const guint32 available = display_available(p, media);
+    const gint64 now = g_get_monotonic_time();
     const int kind = p->focus == ISLAND_FOCUS_NORMAL ?
-        orbit_display_effective(&p->display, available, g_get_monotonic_time()) :
+        orbit_display_effective(&p->display, available, now) :
         ORBIT_DISPLAY_AUTO;
     const int mode = kind == ORBIT_DISPLAY_AUTO ? ORBIT_DISPLAY_MODE_AUTO : p->display.mode;
-    const gboolean changed = p->scene.display_kind != kind || p->scene.display_mode != mode ||
+    gboolean changed = p->scene.display_kind != kind || p->scene.display_mode != mode ||
         p->scene.display_available != available || p->scene.display_selected != p->display.selected ||
         p->scene.display_intent_mode != p->display.mode;
     p->scene.display_available = available;
@@ -1445,15 +1460,33 @@ static void sync_compact_display(Preview *p, IslandMediaSnapshot media)
         p->gauge_started = 0;
         p->scene.display_gauges_animated = FALSE;
     }
-    const guint32 mask = display_metric_mask(p);
-    if (metrics_visible && !island_controls_matches(p->display_metrics, 0, mask)) {
+    const guint32 allowed = kind == ORBIT_DISPLAY_PERFORMANCE ? display_metric_mask(p) : 0;
+    const guint32 sampled = metrics_visible ? allowed & ~METRICS_GPU : 0;
+    if (!sampled) {
         g_clear_pointer(&p->display_metrics, island_controls_free);
-        p->scene.display_cpu = p->scene.display_ram = -1;
-        p->scene.display_temp = p->scene.display_gpu = -1;
-        p->display_metrics = island_controls_new(0, mask);
+    } else if (!island_controls_matches(p->display_metrics, 0, sampled)) {
+        g_clear_pointer(&p->display_metrics, island_controls_free);
+        p->display_metrics = island_controls_new(0, sampled);
+        changed = TRUE;
+        p->gauge_started = 0;
+        p->scene.display_gauges_animated = FALSE;
+        p->scene.display_cpu = p->scene.display_ram = p->scene.display_temp = -1;
         update_display_metrics(p);
-    } else if (!metrics_visible) {
-        g_clear_pointer(&p->display_metrics, island_controls_free);
+    }
+    if (metrics_visible) {
+        if (!sampled && (p->scene.display_cpu >= 0 || p->scene.display_ram >= 0 ||
+                         p->scene.display_temp >= 0)) {
+            set_gauge_targets(p, -1, -1);
+            p->scene.display_temp = -1;
+            changed = TRUE;
+        }
+    }
+    /* Other outputs can show a compact card while the active one is open
+     * on another page. Expire the shared cache without starting a sampler. */
+    const int gpu = cached_display_gpu(p->scene.quick, allowed, now);
+    if (gpu != p->scene.display_gpu) {
+        p->scene.display_gpu = gpu;
+        changed = TRUE;
     }
     if (changed)
         queue_compact_draw(p); /* Clock, timer and summaries can have the same size. */
@@ -4598,6 +4631,13 @@ static void apply_settings(Preview *p, const LiveSettings *live, PreparedLiveSet
     if (p->compact_remember_pin != live->compact_remember_pin)
         p->scene.pin_store_failed = FALSE;
     p->compact_remember_pin = live->compact_remember_pin;
+    p->scene.compact_performance_style = live->compact_performance_style;
+    p->scene.compact_performance_order = live->compact_performance_order;
+    p->scene.performance_colors = live->performance_colors;
+    if (live->compact_performance_style == ISLAND_PERFORMANCE_MINIMAL) {
+        p->gauge_started = 0;
+        p->scene.display_gauges_animated = FALSE;
+    }
     const gboolean radius_changed = p->corner_radius != live->corner_radius;
     const gboolean blur_changed = p->blur_enabled != live->blur_enabled;
     const gboolean motion_changed = p->motion != live->motion;
@@ -5176,6 +5216,29 @@ static gboolean parse_page_order(IslandScene *s, const char *csv)
     return TRUE;
 }
 
+static gboolean parse_performance_order(IslandPerformanceOrder *out, const char *csv)
+{
+    static const struct { const char *name; IslandMetric metric; } choices[] = {
+        {"cpu", METRIC_CPU}, {"ram", METRIC_RAM}, {"cpu-temp", METRIC_CPU_TEMP}, {"gpu", METRIC_GPU},
+    };
+    g_auto(GStrv) names = g_strsplit(csv, ",", -1);
+    IslandPerformanceOrder order = {.specified = TRUE, .count = g_strv_length(names)};
+    guint seen = 0;
+    if (order.count > G_N_ELEMENTS(order.items))
+        return FALSE;
+    for (guint i = 0; i < order.count; ++i) {
+        guint at = 0;
+        while (at < G_N_ELEMENTS(choices) && !g_str_equal(names[i], choices[at].name))
+            at++;
+        if (at == G_N_ELEMENTS(choices) || (seen & METRIC_BIT(choices[at].metric)))
+            return FALSE;
+        order.items[i] = choices[at].metric;
+        seen |= METRIC_BIT(choices[at].metric);
+    }
+    *out = order;
+    return TRUE;
+}
+
 G_GNUC_PRINTF(3, 4)
 static int config_error(char *error, size_t capacity, const char *format, ...)
 {
@@ -5210,6 +5273,8 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     int offset = 45, opacity = 100;
     g_autofree char *background_color = NULL, *accent_color = NULL;
     g_autofree char *family = NULL, *clock_font = NULL, *weight = NULL, *shape = NULL;
+    g_autofree char *performance_style = NULL, *performance_metrics = NULL;
+    g_autofree char *cpu_color = NULL, *ram_color = NULL, *cpu_temp_color = NULL, *gpu_color = NULL;
     p.scene.font_scale = p.scene.cover_scale = 100;
     p.scene.cover_radius = 20;
     gboolean no_artwork = FALSE, no_media_volume = FALSE;
@@ -5326,6 +5391,12 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "default-page", 0, 0, G_OPTION_ARG_STRING, &default_page, "Page to open when not resuming or following content", "PAGE" },
         { "compact-hold-seconds", 0, 0, G_OPTION_ARG_INT, &p.compact_hold_seconds, "Duration of a manual compact selection (5–120 seconds; Rust only)", "SECONDS" },
         { "compact-remember-pin", 0, 0, G_OPTION_ARG_NONE, &p.compact_remember_pin, "Restore the pinned compact card after restarting (Rust only)", NULL },
+        { "compact-performance-style", 0, 0, G_OPTION_ARG_STRING, &performance_style, "Compact Performance card style (default gauges; Rust only)", "{gauges,minimal}" },
+        { "compact-performance-metrics", 0, 0, G_OPTION_ARG_STRING, &performance_metrics, "Ordered compact metrics: cpu,ram,cpu-temp,gpu; empty disables the card (Rust only)", "CSV" },
+        { "compact-performance-cpu-color", 0, 0, G_OPTION_ARG_STRING, &cpu_color, "Set the compact CPU usage color (dark colors are brightened)", "RRGGBB" },
+        { "compact-performance-ram-color", 0, 0, G_OPTION_ARG_STRING, &ram_color, "Set the compact RAM usage color (dark colors are brightened)", "RRGGBB" },
+        { "compact-performance-cpu-temp-color", 0, 0, G_OPTION_ARG_STRING, &cpu_temp_color, "Set the compact CPU temperature color (dark colors are brightened)", "RRGGBB" },
+        { "compact-performance-gpu-color", 0, 0, G_OPTION_ARG_STRING, &gpu_color, "Set the compact GPU reading color (dark colors are brightened)", "RRGGBB" },
         { "touchpad-gestures", 0, 0, G_OPTION_ARG_NONE, &touchpad_gestures, "Three-finger swipe: vertical to open/close, horizontal to switch pages", NULL },
         { "ui-scale", 0, 0, G_OPTION_ARG_INT, &p.ui_scale, "Scale the overlay without changing reserved space (85–120; default 100)", "PERCENT" },
         { "background-color", 0, 0, G_OPTION_ARG_STRING, &background_color, "Set a solid background (bright colors are darkened)", "RRGGBB" },
@@ -5422,6 +5493,15 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     }
     if (p.compact_hold_seconds < 5 || p.compact_hold_seconds > 120)
         return config_error(diagnostic, capacity, "--compact-hold-seconds must be 5 to 120.\n");
+    if (!performance_style || g_str_equal(performance_style, "gauges"))
+        p.scene.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+    else if (g_str_equal(performance_style, "minimal"))
+        p.scene.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    else
+        return config_error(diagnostic, capacity, "--compact-performance-style must be gauges or minimal.\n");
+    if (performance_metrics &&
+        !parse_performance_order(&p.scene.compact_performance_order, performance_metrics))
+        return config_error(diagnostic, capacity, "--compact-performance-metrics expects unique comma-separated metrics: cpu, ram, cpu-temp, gpu (or an empty value).\n");
     const char *modes[] = {"auto", "fixed", "pointer", "all", NULL};
     if ((monitor_mode && !g_strv_contains(modes, monitor_mode)) ||
         (connector && (!g_ascii_isalnum(*connector) ||
@@ -5510,6 +5590,14 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         return config_error(diagnostic, capacity, "--background-color expects RRGGBB or #RRGGBB.\n");
     if (!island_theme_parse_color(accent_color, &p.scene.accent_rgb))
         return config_error(diagnostic, capacity, "--accent-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(cpu_color, &p.scene.performance_colors.cpu))
+        return config_error(diagnostic, capacity, "--compact-performance-cpu-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(ram_color, &p.scene.performance_colors.ram))
+        return config_error(diagnostic, capacity, "--compact-performance-ram-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(cpu_temp_color, &p.scene.performance_colors.cpu_temp))
+        return config_error(diagnostic, capacity, "--compact-performance-cpu-temp-color expects RRGGBB or #RRGGBB.\n");
+    if (!island_theme_parse_color(gpu_color, &p.scene.performance_colors.gpu))
+        return config_error(diagnostic, capacity, "--compact-performance-gpu-color expects RRGGBB or #RRGGBB.\n");
     if (p.scene.accent_rgb)
         p.cover_accent = FALSE;
     if (p.ui_scale < MIN_UI_SCALE || p.ui_scale > MAX_UI_SCALE) {
@@ -5582,6 +5670,9 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
                 .low_threshold = p.low_threshold,
                 .compact_hold_seconds = p.compact_hold_seconds,
                 .compact_remember_pin = p.compact_remember_pin,
+                .compact_performance_style = p.scene.compact_performance_style,
+                .compact_performance_order = p.scene.compact_performance_order,
+                .performance_colors = p.scene.performance_colors,
                 .time_tools = p.scene.time_tools,
                 .countdown = countdown, .focus_minutes = focus, .break_minutes = rest,
                 .shelf_capacity = p.panel.capacity,

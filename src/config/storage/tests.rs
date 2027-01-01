@@ -81,13 +81,13 @@ fn every_preference_survives_reopening_even_when_its_parent_is_off() {
                 Domain::Font => "Test Sans",
                 Domain::Csv => "example",
                 Domain::Choice(options) => default.unwrap_or(options[0]),
-                Domain::Alerts | Domain::Pages => default.unwrap(),
+                Domain::Alerts | Domain::Pages | Domain::OrderedSubset(_) => default.unwrap(),
             }),
         };
         draft.set(&key, value.clone()).unwrap();
         expected.insert(key, value.to_string());
     }
-    assert_eq!(expected.len(), 143);
+    assert_eq!(expected.len(), 149);
     assert_missing(&dir.config());
     draft.save().unwrap();
     drop(draft);

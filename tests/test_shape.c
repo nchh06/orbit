@@ -3213,6 +3213,205 @@ static void check_performance_gauges(void)
     cairo_surface_destroy(auto_with_metrics);
 }
 
+static void check_performance_minimal(void)
+{
+    const char *previews = g_getenv("ISLAND_DISPLAY_PREVIEW_DIR");
+    IslandScene s = {
+        .width = 220, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+        .page_progress = 1, .date_time = "18:42", .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+        .display_mode = ORBIT_DISPLAY_MODE_MANUAL,
+        .display_cpu = 8, .display_ram = 42, .display_temp = -1, .display_gpu = -1,
+    };
+    cairo_surface_t *gauges = render_scene(&s);
+    s.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    cairo_surface_t *minimal = render_scene(&s);
+    CHECK(region_changes(gauges, minimal, 17, 10, 203, 30) > 80);
+    s.display_gauges_animated = TRUE;
+    s.display_cpu_gauge = 93;
+    s.display_ram_gauge = 0;
+    cairo_surface_t *tween = render_scene(&s);
+    CHECK(region_changes(minimal, tween, 0, 0, 220, 40) == 0);
+    cairo_surface_destroy(tween);
+
+    s.display_cpu = 100;
+    cairo_surface_t *longer = render_scene(&s);
+    /* A three-digit CPU value must not move RAM, even with a shorter CPU label before it. */
+    CHECK(region_changes(minimal, longer, 17, 10, 122, 30) > 15);
+    CHECK(region_changes(minimal, longer, 122, 0, 220, 40) == 0);
+    cairo_surface_destroy(longer);
+    cairo_surface_destroy(minimal);
+    cairo_surface_destroy(gauges);
+
+    s.width = 192;
+    s.display_cpu = s.display_ram = -1;
+    s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    cairo_surface_t *empty = render_scene(&s);
+    s.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+    cairo_surface_t *old_empty = render_scene(&s);
+    CHECK(region_changes(empty, old_empty, 0, 0, 192, 40) == 0);
+    cairo_surface_destroy(old_empty);
+    s.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    s.display_gpu = 43;
+    cairo_surface_t *cached = render_scene(&s);
+    CHECK(region_changes(empty, cached, 17, 10, 149, 30) > 60);
+    CHECK(region_changes(empty, cached, 149, 0, 192, 40) == 0);
+    cairo_surface_destroy(cached);
+    cairo_surface_destroy(empty);
+    write_scaled_preview(s, previews, "compact-performance-minimal-gpu-at-125.png", 1.25);
+
+    s.height = 256;
+    s.expansion = 1;
+    s.radius = 28;
+    s.display_available = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1;
+    s.display_selected = ORBIT_DISPLAY_PERFORMANCE;
+    s.display_intent_mode = s.display_mode;
+    s.display_cpu = 8;
+    s.display_ram = 42;
+    s.display_temp = 200;
+    const int home_widths[] = {440, 680};
+    for (guint i = 0; i < G_N_ELEMENTS(home_widths); ++i) {
+        const int width = home_widths[i];
+        s.width = width;
+        s.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+        cairo_surface_t *old_home = render_scene(&s);
+        s.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+        cairo_surface_t *home = render_scene(&s);
+        CHECK(region_changes(old_home, home, 110, 206, width - 20, 220) > 100);
+        /* The setting changes only Preview content, not the selector below. */
+        CHECK(region_changes(old_home, home, 0, 0, width, 206) == 0);
+        CHECK(region_changes(old_home, home, 0, 220, width, 256) == 0);
+        cairo_surface_destroy(home);
+        cairo_surface_destroy(old_home);
+    }
+    write_preview(s, previews, "home-performance-minimal.png");
+    s.display_kind = s.display_selected = ORBIT_DISPLAY_AUTO;
+    s.display_mode = s.display_intent_mode = ORBIT_DISPLAY_MODE_AUTO;
+    cairo_surface_t *auto_minimal = render_scene(&s);
+    s.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+    cairo_surface_t *auto_gauges = render_scene(&s);
+    CHECK(region_changes(auto_minimal, auto_gauges, 0, 0, 680, 256) == 0);
+    cairo_surface_destroy(auto_gauges);
+    cairo_surface_destroy(auto_minimal);
+    puts("Minimal Performance: stable readings, cached/missing values, Home preview and unchanged Auto passed");
+}
+
+static void check_performance_order(void)
+{
+    const IslandPerformanceStyle styles[] = {ISLAND_PERFORMANCE_GAUGES, ISLAND_PERFORMANCE_MINIMAL};
+    for (guint i = 0; i < G_N_ELEMENTS(styles); ++i) {
+        IslandScene s = {
+            .width = 296, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+            .page_progress = 1, .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+            .display_mode = ORBIT_DISPLAY_MODE_MANUAL, .compact_performance_style = styles[i],
+            .display_cpu = 14, .display_ram = 71, .display_temp = -1, .display_gpu = 43,
+        };
+        cairo_surface_t *default_order = render_scene(&s);
+        s.compact_performance_order = (IslandPerformanceOrder) {
+            .specified = TRUE, .count = 4, .items = {METRIC_CPU, METRIC_RAM, METRIC_CPU_TEMP, METRIC_GPU},
+        };
+        cairo_surface_t *explicit_default = render_scene(&s);
+        CHECK(region_changes(default_order, explicit_default, 0, 0, 296, 40) == 0);
+        cairo_surface_destroy(explicit_default);
+        s.compact_performance_order = (IslandPerformanceOrder) {
+            .specified = TRUE, .count = 4, .items = {METRIC_GPU, METRIC_RAM, METRIC_CPU_TEMP, METRIC_CPU},
+        };
+        cairo_surface_t *reordered = render_scene(&s);
+        CHECK(region_changes(default_order, reordered, 17, 9, 140, 31) > 75);
+        CHECK(region_changes(default_order, reordered, 152, 9, 279, 31) > 75);
+        cairo_surface_destroy(default_order);
+
+        s.compact_performance_order = (IslandPerformanceOrder) {
+            .specified = TRUE, .count = 3, .items = {METRIC_GPU, METRIC_RAM, METRIC_CPU},
+        };
+        cairo_surface_t *without_unavailable = render_scene(&s);
+        CHECK(region_changes(reordered, without_unavailable, 0, 0, 296, 40) == 0);
+        cairo_surface_destroy(without_unavailable);
+        cairo_surface_destroy(reordered);
+
+        s.width = 440;
+        s.height = 256;
+        s.radius = 28;
+        s.expansion = 1;
+        s.display_available = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1;
+        s.display_intent_mode = ORBIT_DISPLAY_MODE_MANUAL;
+        s.display_selected = ORBIT_DISPLAY_PERFORMANCE;
+        cairo_surface_t *reordered_home = render_scene(&s);
+        s.compact_performance_order = (IslandPerformanceOrder){0};
+        cairo_surface_t *default_home = render_scene(&s);
+        CHECK(region_changes(reordered_home, default_home, 110, 206, 420, 220) > 75);
+        CHECK(region_changes(reordered_home, default_home, 0, 220, 440, 256) == 0);
+        cairo_surface_destroy(default_home);
+        cairo_surface_destroy(reordered_home);
+    }
+    puts("Card metrics: default, reordered and missing readings match in both styles and Home preview");
+}
+
+static void check_performance_colors(void)
+{
+    IslandScene s = {
+        .width = 440, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+        .page_progress = 1, .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+        .display_mode = ORBIT_DISPLAY_MODE_PINNED, .display_intent_mode = ORBIT_DISPLAY_MODE_PINNED,
+        .display_selected = ORBIT_DISPLAY_PERFORMANCE, .display_available = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1,
+        .display_cpu = 35, .display_ram = 42, .display_temp = 55, .display_gpu = 63,
+        .background_rgb = 0x01ffffff, /* Clamped to the brightest supported dark surface. */
+    };
+    guint32 *const colors[] = {&s.performance_colors.cpu, &s.performance_colors.ram,
+                              &s.performance_colors.cpu_temp, &s.performance_colors.gpu};
+    const guint32 custom[] = {0x01000000, 0x01ffe734, 0x0100ff00, 0x01ffe0f0};
+    const IslandPerformanceStyle styles[] = {ISLAND_PERFORMANCE_GAUGES, ISLAND_PERFORMANCE_MINIMAL};
+    for (guint i = 0; i < G_N_ELEMENTS(styles); ++i) {
+        s.compact_performance_style = styles[i];
+        for (int expanded = 0; expanded <= 1; ++expanded) {
+            s.expansion = expanded;
+            s.height = expanded ? 256 : 40;
+            s.radius = expanded ? 28 : 20;
+            const int y0 = expanded ? 206 : 8, y1 = expanded ? 220 : 32;
+            const int x0 = expanded ? 110 : 17, x1 = expanded ? 420 : 397;
+            cairo_surface_t *base = render_scene(&s);
+            for (guint j = 0; j < G_N_ELEMENTS(colors); ++j) {
+                *colors[j] = custom[j];
+                cairo_surface_t *tinted = render_scene(&s);
+                CHECK(region_changes(base, tinted, x0, y0, x1, y1) > 20);
+                CHECK(region_changes(base, tinted, 0, 0, 440, y0) == 0);
+                CHECK(region_changes(base, tinted, 0, y1, 440, s.height) == 0);
+                CHECK(region_changes(base, tinted, 0, y0, x0, y1) == 0);
+                CHECK(region_changes(base, tinted, x1, y0, 440, y1) == 0);
+                if (j == 0) {
+                    /* Explicit black must render light enough for normal text, not as unset. */
+                    unsigned peak = 0;
+                    for (int y = y0; y < y1; ++y)
+                        for (int x = x0; x < x1; ++x) {
+                            const guint32 pixel = pixel_at(tinted, x, y);
+                            const unsigned gray = pixel & 255;
+                            if ((pixel & 0xffffff) == gray * 0x010101 && pixel != pixel_at(base, x, y))
+                                peak = MAX(peak, gray);
+                        }
+                    if (peak < 190)
+                        fprintf(stderr, "Performance color grayscale peak: %u (style %d, Home preview %d)\n",
+                                peak, styles[i], expanded);
+                    CHECK(peak >= 190);
+                }
+                cairo_surface_destroy(tinted);
+                *colors[j] = 0;
+            }
+            cairo_surface_destroy(base);
+        }
+    }
+
+    IslandQuick quick = {.metrics = METRICS_ALL, .values = {35, 42, 55, 63, 50, 20}};
+    s.page = PAGE_QUICK;
+    s.quick = &quick;
+    cairo_surface_t *quick_default = render_scene(&s);
+    for (guint i = 0; i < G_N_ELEMENTS(colors); ++i)
+        *colors[i] = custom[i];
+    cairo_surface_t *quick_custom = render_scene(&s);
+    CHECK(region_changes(quick_default, quick_custom, 0, 0, s.width, s.height) == 0);
+    cairo_surface_destroy(quick_custom);
+    cairo_surface_destroy(quick_default);
+    puts("Performance colors: per-metric ink, readable black, Preview only on Home and unchanged Quick Tools passed");
+}
+
 int main(void)
 {
     check_custom_colors();
@@ -3221,6 +3420,9 @@ int main(void)
     check_settings_shortcut();
     check_display_row();
     check_performance_gauges();
+    check_performance_minimal();
+    check_performance_order();
+    check_performance_colors();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();

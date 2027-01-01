@@ -16,6 +16,10 @@ In the **Rust build**, open **Home** and click a card in the bottom row. **Previ
 
 The compact bar changes width to fit the card. **Performance** shows available CPU usage, RAM usage and CPU temperature while the card or its preview is visible. If you enabled `--gpu-probe` and opened Quick Tools, Orbit can also show its last GPU reading for up to one minute. The card never queries the GPU itself.
 
+Under **General → Compact bar**, choose **Gauges** or **Minimal**, select and reorder the readings, or change their colors. Blank colors use the original palette. The card only uses readings that Quick Tools allows; changing these options never starts a GPU probe.
+
+![The Performance card with Gauges above and Minimal below, using the same sample readings](images/performance-preferences.png)
+
 **Notifications** shows only the unread count. If a pinned source disappears, Orbit uses Auto until it returns. Critical battery warnings and timer alerts can still appear. Ordinary app banners are hidden while a choice is active; notification history and Do Not Disturb keep their usual behavior.
 
 ## Navigate the Time page

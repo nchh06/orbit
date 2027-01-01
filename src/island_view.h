@@ -51,6 +51,24 @@ typedef enum {
     ISLAND_AUDIO_FEEDBACK_INPUT,
 } IslandAudioFeedback;
 
+typedef enum {
+    ISLAND_PERFORMANCE_GAUGES,
+    ISLAND_PERFORMANCE_MINIMAL,
+} IslandPerformanceStyle;
+
+enum { ISLAND_PERFORMANCE_METRIC_COUNT = 4 };
+
+typedef struct {
+    /* An explicit empty CSV disables the card; zero-init inherits the default. */
+    gboolean specified;
+    guint count;
+    IslandMetric items[ISLAND_PERFORMANCE_METRIC_COUNT];
+} IslandPerformanceOrder;
+/* Zero keeps each style's palette; explicit RGB uses the theme parser's tag. */
+typedef struct {
+    guint32 cpu, ram, cpu_temp, gpu;
+} IslandPerformanceColors;
+
 typedef struct {
     double x, y, width, height;
     double radius;
@@ -85,6 +103,9 @@ typedef struct {
     guint display_available; /* (1u << kind), including Auto; zero hides the Home row. */
     int display_selected, display_intent_mode; /* Raw Orbit display selection and mode. */
     int display_cpu, display_ram, display_temp, display_gpu; /* Percentages, except temp in °C; < 0 unavailable. */
+    IslandPerformanceStyle compact_performance_style;
+    IslandPerformanceOrder compact_performance_order;
+    IslandPerformanceColors performance_colors;
     gboolean display_gauges_animated;
     double display_cpu_gauge, display_ram_gauge; /* Interpolated percentages, not the numerical labels. */
     gboolean round_top; /* Floating when away from the top edge. */
@@ -183,6 +204,8 @@ IslandHit island_view_hit(const IslandScene *scene, double x, double y,
 /* Expanded Home, surface coordinates: -1 none, 0–5 display kind, 6 pin/unpin. */
 enum { DISPLAY_PIN = 6 };
 int island_view_display_hit(const IslandScene *s, double x, double y);
+const IslandPerformanceOrder *island_view_performance_order(const IslandScene *s);
+int island_view_performance_count(const IslandScene *s);
 /* Surface coordinates: 0 none, 1 volume, 2 brightness. */
 int island_view_slider_hover(const IslandScene *s, double x, double y);
 /* Center of a visible auto-slider icon in scene-local coordinates. */

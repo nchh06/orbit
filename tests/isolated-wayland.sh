@@ -147,7 +147,8 @@ exec env -i PATH=/usr/bin HOME=/tmp/home LC_ALL=C.UTF-8 XDG_RUNTIME_DIR=/tmp/r \
         printf "MemTotal: 1000 kB\nMemAvailable: 360 kB\n" >"$ISLAND_CONTROLS_PROC_ROOT/meminfo"
         echo x86_pkg_temp >"$zone/type"
         echo 53000 >"$zone/temp"
-        exec env G_DEBUG=fatal-warnings /test-bin/test-smart-display -p /interaction/smart-display
+        exec env G_DEBUG=fatal-warnings /test-bin/test-smart-display \
+            -p /interaction/smart-display -p /interaction/performance-metrics
     elif [[ $1 == ui ]]; then
         G_DEBUG=fatal-warnings /build/test-interaction -p /interaction/soak | tee /tmp/ui.log
         grep -qx "ok 1 /interaction/soak" /tmp/ui.log

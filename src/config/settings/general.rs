@@ -118,6 +118,75 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-performance-style",
+        Text(Some("gauges"), Domain::Choice(&["gauges", "minimal"])),
+        &[],
+        ["Performance card style", "Kiểu hiển thị hiệu năng"],
+        [
+            "Use Gauges or choose Minimal to show only labels and values on the compact Performance card.",
+            "Chọn Đồng hồ đo hoặc Tối giản (chỉ tên và giá trị) cho thẻ Hiệu năng thu gọn.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-metrics",
+        Text(
+            Some("cpu,ram,cpu-temp,gpu"),
+            Domain::OrderedSubset(&["cpu", "ram", "cpu-temp", "gpu"]),
+        ),
+        &[],
+        ["Card metrics", "Chỉ số trên thẻ"],
+        [
+            "Choose and reorder readings for the Performance card. This won’t enable readings that are off in Quick Tools.",
+            "Chọn và sắp xếp chỉ số trên thẻ Hiệu năng. Thay đổi ở đây không bật các chỉ số đã tắt trong Tiện ích nhanh.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-cpu-color",
+        Text(None, Domain::Color),
+        &[],
+        ["CPU color", "Màu CPU"],
+        [
+            "Set the CPU usage color on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu mức sử dụng CPU trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-ram-color",
+        Text(None, Domain::Color),
+        &[],
+        ["RAM color", "Màu RAM"],
+        [
+            "Set the RAM usage color on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu mức sử dụng RAM trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-cpu-temp-color",
+        Text(None, Domain::Color),
+        &[],
+        ["CPU temperature color", "Màu nhiệt độ CPU"],
+        [
+            "Set the CPU temperature color on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu nhiệt độ CPU trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
+        Group::General,
+        "compact-performance-gpu-color",
+        Text(None, Domain::Color),
+        &[],
+        ["GPU color", "Màu GPU"],
+        [
+            "Set the color of the last GPU reading on the compact Performance card. Leave it blank to use the default.",
+            "Đặt màu số đo GPU gần nhất trên thẻ Hiệu năng thu gọn. Để trống để dùng màu mặc định.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

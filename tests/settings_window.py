@@ -185,6 +185,11 @@ with tempfile.TemporaryDirectory(prefix="orbit-settings-", dir="/tmp") as direct
     config = work / "config"
     settings_case("missing")
     (config / "orbit").mkdir()
-    (config / "orbit" / "config.toml").write_text("motion = [\n")
+    prefs = config / "orbit" / "config.toml"
+    prefs.write_text('compact_performance_metrics = "gpu,cpu-temp"\n')
+    settings_case("ordered card metrics")
+    prefs.write_text('compact_performance_metrics = ""\n')
+    settings_case("empty card metrics")
+    prefs.write_text("motion = [\n")
     # Leave the malformed file writable so a destructive rewrite is detectable.
     settings_case("malformed")

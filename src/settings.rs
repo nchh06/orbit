@@ -52,7 +52,7 @@ fn string(text: &str) -> CString {
 impl Control {
     fn new(item: &'static Setting) -> Self {
         let choices = match item.kind {
-            Kind::Text(_, Domain::Choice(list)) => list.join(","),
+            Kind::Text(_, Domain::Choice(list) | Domain::OrderedSubset(list)) => list.join(","),
             Kind::Numbers(_, list) => list
                 .iter()
                 .map(i32::to_string)

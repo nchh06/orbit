@@ -927,7 +927,7 @@ static void test_smart_display(void)
     p.tools.view.values[METRIC_GPU] = 42;
     p.tools.view.gpu_sample_us = g_get_monotonic_time();
     p.scene.quick = &p.tools.view;
-    g_assert_cmpuint(display_metric_mask(&p) & METRICS_GPU, ==, 0);
+    g_assert_cmpuint(display_metric_mask(&p) & METRICS_GPU, ==, METRIC_BIT(METRIC_GPU));
     select_card(&p, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_nonnull(p.display_metrics);
@@ -960,7 +960,7 @@ static void test_smart_display(void)
     g_assert_cmpfloat(satellite.width, ==, 400);
     g_assert_cmpfloat(satellite.x + satellite.width / 2, ==, viewport_width(&satellite) / 2.);
     p.tools.view.gpu_sample_us -= 61 * G_USEC_PER_SEC;
-    update_display_metrics(&p);
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
     g_assert_cmpint(p.scene.display_gpu, ==, -1);
     p.motion = MOTION_OFF;
     set_gauge_targets(&p, 1, 71);
@@ -971,6 +971,14 @@ static void test_smart_display(void)
     set_gauge_targets(&p, -1, -1);
     g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).width, ==, 192);
     p.motion = MOTION_DYNAMIC;
+    p.scene.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    set_gauge_targets(&p, 8, 24);
+    const Geometry low = compact_geometry(&p, FALSE, 0);
+    set_gauge_targets(&p, 100, 99);
+    g_assert_false(p.scene.display_gauges_animated);
+    g_assert_cmpint(p.gauge_started, ==, 0);
+    g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).width, ==, low.width);
+    g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).height, ==, low.height);
     fire_timer(&p.hover_id);
     g_assert_true(p.expanded);
     g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
@@ -985,6 +993,82 @@ static void test_smart_display(void)
     g_assert_true(p.panel.drop_active);
     g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_AUTO);
+    clear_preview(&p);
+}
+
+static void test_performance_metrics(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    p.scene.demo_media = TRUE;
+    IslandQuick *q = &p.tools.view;
+    q->metrics = METRIC_BIT(METRIC_RAM) | METRIC_BIT(METRIC_GPU);
+    q->gpu_probe = TRUE;
+    q->values[METRIC_GPU] = 43;
+    q->gpu_sample_us = g_get_monotonic_time();
+    p.scene.quick = q;
+    orbit_display_restore_pin(&p.display, ORBIT_DISPLAY_PERFORMANCE);
+
+    char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-performance-metrics=gpu", NULL};
+    PolicyReload fixture = {.args = args};
+    p.reload = reload_policy;
+    p.reload_data = &fixture;
+    gboolean expanded;
+    OrbitApplyResult applied;
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_cmpint(p.scene.display_gpu, ==, 43);
+    g_assert_null(p.display_metrics);
+    g_assert_null(p.tools.controls);
+    g_assert_cmpuint(display_metric_mask(&p), ==, METRIC_BIT(METRIC_GPU));
+    g_assert_cmpint(cached_display_gpu(q, display_metric_mask(&p),
+        q->gpu_sample_us + 60 * G_USEC_PER_SEC - 1), ==, 43);
+    g_assert_cmpint(cached_display_gpu(q, display_metric_mask(&p),
+        q->gpu_sample_us + 60 * G_USEC_PER_SEC), ==, -1);
+    p.expanded = TRUE;
+    p.scene.page = PAGE_SHELF; /* Another output can still show the compact card. */
+    q->gpu_sample_us -= 61 * G_USEC_PER_SEC;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_cmpint(island_view_performance_count(&p.scene), ==, 0);
+    IslandScene passive = p.scene;
+    compact_scene(&p, &passive);
+    g_assert_cmpint(passive.display_gpu, ==, -1);
+    g_assert_null(p.display_metrics);
+    p.expanded = FALSE;
+    p.scene.page = PAGE_HOME;
+
+    args[3] = "--compact-performance-metrics=gpu,gpu";
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpuint(island_view_performance_order(&p.scene)->count, ==, 1);
+
+    args[3] = "--compact-performance-metrics=";
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpint(p.display.selected, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_null(p.display_metrics);
+
+    /* A selected source disabled by Quick Tools must not create a sampler. */
+    args[3] = "--compact-performance-metrics=cpu,gpu";
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    q->gpu_probe = FALSE;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    g_assert_null(p.display_metrics);
+    q->gpu_probe = TRUE;
+    q->gpu_sample_us = g_get_monotonic_time();
+    q->values[METRIC_GPU] = 54;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpint(p.scene.display_gpu, ==, 54);
+    g_assert_cmpuint(display_metric_mask(&p), ==, METRIC_BIT(METRIC_GPU));
+    g_assert_null(p.display_metrics);
+    g_assert_null(p.tools.controls);
     clear_preview(&p);
 }
 
@@ -1013,7 +1097,10 @@ static void test_compact_preferences(void)
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 
     char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-hold-seconds=5",
-                    "--compact-remember-pin", NULL};
+                    "--compact-remember-pin", "--compact-performance-style=minimal",
+                    "--compact-performance-cpu-color=#000000", "--compact-performance-ram-color=FF1122",
+                    "--compact-performance-cpu-temp-color=#123456", "--compact-performance-gpu-color=AA8822",
+                    NULL};
     PolicyReload fixture = {.args = args};
     p.reload = reload_policy;
     p.reload_data = &fixture;
@@ -1021,9 +1108,19 @@ static void test_compact_preferences(void)
     OrbitApplyResult applied;
     g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
     g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
+    g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_MINIMAL);
+    g_assert_cmphex(p.scene.performance_colors.cpu, ==, 0x01000000);
+    g_assert_cmphex(p.scene.performance_colors.ram, ==, 0x01ff1122);
+    g_assert_cmphex(p.scene.performance_colors.cpu_temp, ==, 0x01123456);
+    g_assert_cmphex(p.scene.performance_colors.gpu, ==, 0x01aa8822);
     g_assert_cmpint(p.display.deadline_us, ==, deadline);
     g_assert_cmpuint(p.display_deadline_id, ==, timeout);
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
+    args[6] = "--compact-performance-cpu-color=#ff1122";
+    args[9] = "--compact-performance-gpu-color=bad";
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmphex(p.scene.performance_colors.cpu, ==, 0x01000000);
+    g_assert_cmphex(p.scene.performance_colors.gpu, ==, 0x01aa8822);
     const gint64 before = g_get_monotonic_time();
     select_card(&p, ORBIT_DISPLAY_MEDIA);
     g_assert_cmpint(p.display.deadline_us, >=, before + 5 * G_USEC_PER_SEC);
@@ -1047,12 +1144,18 @@ static void test_compact_preferences(void)
     g_assert_cmpint(applied, ==, ORBIT_APPLY_PIN_STORE);
     g_assert_true(p.compact_remember_pin);
     g_assert_cmpint(p.compact_hold_seconds, ==, 5);
+    g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_MINIMAL);
     g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_MEDIA);
     p.pin_state_home = root;
     g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
     g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_false(p.compact_remember_pin);
     g_assert_cmpint(p.compact_hold_seconds, ==, 120);
+    g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_GAUGES);
+    g_assert_cmphex(p.scene.performance_colors.cpu, ==, 0);
+    g_assert_cmphex(p.scene.performance_colors.ram, ==, 0);
+    g_assert_cmphex(p.scene.performance_colors.cpu_temp, ==, 0);
+    g_assert_cmphex(p.scene.performance_colors.gpu, ==, 0);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
     g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_AUTO);
     select_card(&p, DISPLAY_PIN);
@@ -4653,6 +4756,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/hot/output-settings", test_reload_output_settings);
 #ifdef ORBIT_RUST_ENTRY
     g_test_add_func("/interaction/smart-display", test_smart_display);
+    g_test_add_func("/interaction/performance-metrics", test_performance_metrics);
     g_test_add_func("/interaction/compact-preferences", test_compact_preferences);
 #endif
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);
