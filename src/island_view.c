@@ -2879,8 +2879,16 @@ static void notch_clock(PangoLayout *layout, cairo_t *cr, const IslandScene *s,
     const double width = fmax(1, floor(s->width) - 2 * inset);
     const gboolean customized = plain_layout(layout, cr, date, width, 14,
         PANGO_WEIGHT_SEMIBOLD, PANGO_ALIGN_CENTER, ISLAND_NOTCH_CLOCK_FAMILY);
-    if (s->display_kind == ORBIT_DISPLAY_CLOCK)
-        fit_display_text(layout, cr, width, 14, PANGO_WEIGHT_SEMIBOLD, ISLAND_NOTCH_CLOCK_FAMILY);
+    if (pango_layout_is_ellipsized(layout)) {
+        /* update_clock puts the time after the date. Keep the requested text
+         * size and the capsule width by dropping the date before any minutes. */
+        const char separator[] = " · ";
+        const char *time = g_strrstr(date, separator);
+        if (time)
+            pango_layout_set_text(layout, time + sizeof separator - 1, -1);
+        if (pango_layout_is_ellipsized(layout) && (time || s->display_kind == ORBIT_DISPLAY_CLOCK))
+            fit_display_text(layout, cr, width, 14, PANGO_WEIGHT_SEMIBOLD, ISLAND_NOTCH_CLOCK_FAMILY);
+    }
     PangoRectangle logical;
     pango_layout_get_pixel_extents(layout, NULL, &logical);
     ink(cr, 0xf7f7f7, alpha);
