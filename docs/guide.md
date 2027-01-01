@@ -18,6 +18,8 @@ The compact bar changes width to fit the card. **Performance** shows available C
 
 Under **General → Compact bar**, choose **Gauges** or **Minimal**, select and reorder the readings, or change their colors. Blank colors use the original palette. The card only uses readings that Quick Tools allows; changing these options never starts a GPU probe.
 
+![The Performance card with Gauges above and Minimal below, using the same sample readings](images/performance-preferences.png)
+
 **Notifications** shows only the unread count. If a pinned source disappears, Orbit uses Auto until it returns. Critical battery warnings and timer alerts can still appear. Ordinary app banners are hidden while a choice is active; notification history and Do Not Disturb keep their usual behavior.
 
 ## Navigate the Time page
