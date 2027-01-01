@@ -118,6 +118,47 @@ static void check_dynamic_content(void)
     cairo_surface_destroy(opening);
 }
 
+static void check_compact_clock_minutes(void)
+{
+    const char *labels[] = {"Thứ Sáu 01/01 · 08:17", "Friday 01/01 · 08:17"};
+    for (guint i = 0; i < G_N_ELEMENTS(labels); ++i) {
+        IslandScene s = {
+            .width = 192, .height = 36, .radius = 18, .round_top = TRUE,
+            .page_progress = 1, .hide_border = TRUE, .date_time = labels[i],
+            .clock_font = "monospace", .font_scale = 120,
+        };
+        /* Both labels exceed the text width at 120% in a monospace font. */
+        for (int pinned = 0; pinned <= 1; ++pinned) {
+            s.width = pinned ? 220 : 192;
+            s.display_kind = pinned ? ORBIT_DISPLAY_CLOCK : ORBIT_DISPLAY_AUTO;
+            s.display_mode = pinned ? ORBIT_DISPLAY_MODE_PINNED : ORBIT_DISPLAY_MODE_AUTO;
+            s.date_time = labels[i];
+            cairo_surface_t *clock = render_scene(&s);
+            s.date_time = "08:17";
+            cairo_surface_t *time_only = render_scene(&s);
+            CHECK(region_changes(clock, time_only, 0, 0, s.width, s.height) == 0);
+            s.date_time = "08:13";
+            cairo_surface_t *earlier = render_scene(&s);
+            CHECK(region_changes(clock, earlier, 0, 0, s.width, s.height) > 0);
+            cairo_surface_destroy(earlier);
+            cairo_surface_destroy(time_only);
+            cairo_surface_destroy(clock);
+        }
+
+        /* When there is room, keep the full label instead of dropping the date. */
+        s.width = 248;
+        s.display_kind = ORBIT_DISPLAY_AUTO;
+        s.display_mode = ORBIT_DISPLAY_MODE_AUTO;
+        s.date_time = labels[i];
+        cairo_surface_t *full = render_scene(&s);
+        s.date_time = "08:17";
+        cairo_surface_t *time_only = render_scene(&s);
+        CHECK(region_changes(full, time_only, 0, 0, s.width, s.height) > 100);
+        cairo_surface_destroy(time_only);
+        cairo_surface_destroy(full);
+    }
+}
+
 static void check_display_selection(void)
 {
     IslandScene s = {
@@ -3416,6 +3457,7 @@ int main(void)
 {
     check_custom_colors();
     check_dynamic_content();
+    check_compact_clock_minutes();
     check_display_selection();
     check_settings_shortcut();
     check_display_row();
