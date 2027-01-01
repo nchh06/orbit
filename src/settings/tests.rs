@@ -6,14 +6,14 @@ use std::ptr;
 fn bridge_exposes_the_catalog_and_rejects_invalid_requests() {
     let mut window = Window::new(Err(Error::Invalid("Invalid TOML near line 2".into())));
     let ctx = (&raw mut window).cast();
-    assert_eq!(orbit_settings_count(ctx), 143);
+    assert_eq!(orbit_settings_count(ctx), 144);
     assert_eq!(orbit_settings_writable(ctx), 0);
     assert_eq!(orbit_settings_dirty(ctx), 0);
     for lang in 0..=1 {
         // SAFETY: no action invalidates the borrowed strings during this loop.
         let error = unsafe { CStr::from_ptr(orbit_settings_error(ctx, lang)) };
         assert!(error.to_str().unwrap().contains('2'));
-        for i in 0..143 {
+        for i in 0..144 {
             let mut row = std::mem::MaybeUninit::uninit();
             assert_eq!(orbit_settings_row(ctx, i, lang, row.as_mut_ptr()), 1);
             // SAFETY: the successful call initialized all fields.
@@ -181,12 +181,17 @@ fn review_tracks_only_edits_including_resets_and_explicit_defaults() {
     assert!(rows(&f).is_empty());
     f.set("offset_y", c"45");
     f.set("persist_shelf", c"true");
+    f.set("compact_performance_style", c"minimal");
     let edits = rows(&f);
-    assert_eq!(edits.len(), 2);
+    assert_eq!(edits.len(), 3);
     assert_eq!(edits["offset_y"], ("45".into(), 0, "45".into(), 1, 1));
     assert_eq!(
         edits["persist_shelf"],
         ("false".into(), 0, "true".into(), 1, 0)
+    );
+    assert_eq!(
+        edits["compact_performance_style"],
+        ("gauges".into(), 0, "minimal".into(), 1, 1)
     );
     assert!(!path.exists());
     f.action(SAVE, 0, c"");
@@ -200,6 +205,10 @@ fn review_tracks_only_edits_including_resets_and_explicit_defaults() {
         ("true".into(), 1, "false".into(), 0, 0)
     );
     assert_eq!(rows(&f)["offset_y"], ("45".into(), 1, "45".into(), 0, 1));
+    assert_eq!(
+        rows(&f)["compact_performance_style"],
+        ("minimal".into(), 1, "gauges".into(), 0, 1)
+    );
     f.action(DISCARD, 0, c"");
     assert!(rows(&f).is_empty());
     assert!(!path.with_extension("toml.bak").exists());
@@ -253,7 +262,7 @@ fn availability_covers_the_catalog_without_locking_independent_controls() {
         .iter()
         .map(|c| c.key().to_owned())
         .collect();
-    assert_eq!(keys.len(), 143);
+    assert_eq!(keys.len(), 144);
     for (key, value) in [
         ("monitor_mode", c"fixed"),
         ("reserve_space", c"true"),

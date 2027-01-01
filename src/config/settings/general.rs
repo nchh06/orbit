@@ -118,6 +118,17 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-performance-style",
+        Text(Some("gauges"), Domain::Choice(&["gauges", "minimal"])),
+        &[],
+        ["Performance card style", "Kiểu hiển thị hiệu năng"],
+        [
+            "Use Gauges or choose Minimal to show only labels and values on the compact Performance card.",
+            "Chọn Đồng hồ đo hoặc Tối giản (chỉ tên và giá trị) cho thẻ Hiệu năng thu gọn.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

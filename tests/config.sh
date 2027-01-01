@@ -105,6 +105,13 @@ page_order = \"home,time,shelf,calendar,notifications,quick\""
     config_case incomplete-page-order 2 "page_order = \"home,time,shelf,calendar,quick\""
     config_case duplicate-time-page 2 "page_order = \"home,time,shelf,calendar,quick,time\""
     config_case cli-motion-wins 0 "motion = \"wrong\"" --motion smooth
+    config_case compact-style-minimal 0 "compact_performance_style = \"minimal\""
+    config_case compact-style-gauges 0 "compact_performance_style = \"gauges\""
+    config_case compact-style-invalid 2 "compact_performance_style = \"graph\""
+    grep -q -- "--compact-performance-style must be gauges or minimal" orbit.stderr
+    config_case compact-style-cli-wins 0 "compact_performance_style = \"graph\"" --compact-performance-style gauges
+    config_case compact-style-cli-invalid 2 "compact_performance_style = \"gauges\"" --compact-performance-style=Minimal
+    config_case compact-style-wrong-type 2 "compact_performance_style = false"
     config_case cli-inline-wins 0 "offset_y = -1" --offset-y=0
     config_case config-is-not-a-command 0 "game_apps = \"--allow-noctalia-handoff\""
     config_case explicit-consent-required 2 "allow_noctalia_handoff = \"true\""

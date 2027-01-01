@@ -971,6 +971,14 @@ static void test_smart_display(void)
     set_gauge_targets(&p, -1, -1);
     g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).width, ==, 192);
     p.motion = MOTION_DYNAMIC;
+    p.scene.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    set_gauge_targets(&p, 8, 24);
+    const Geometry low = compact_geometry(&p, FALSE, 0);
+    set_gauge_targets(&p, 100, 99);
+    g_assert_false(p.scene.display_gauges_animated);
+    g_assert_cmpint(p.gauge_started, ==, 0);
+    g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).width, ==, low.width);
+    g_assert_cmpfloat(compact_geometry(&p, FALSE, 0).height, ==, low.height);
     fire_timer(&p.hover_id);
     g_assert_true(p.expanded);
     g_assert_cmpint(p.scene.page, ==, PAGE_HOME);
@@ -1013,7 +1021,7 @@ static void test_compact_preferences(void)
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
 
     char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-hold-seconds=5",
-                    "--compact-remember-pin", NULL};
+                    "--compact-remember-pin", "--compact-performance-style=minimal", NULL};
     PolicyReload fixture = {.args = args};
     p.reload = reload_policy;
     p.reload_data = &fixture;
@@ -1021,6 +1029,7 @@ static void test_compact_preferences(void)
     OrbitApplyResult applied;
     g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
     g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
+    g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_MINIMAL);
     g_assert_cmpint(p.display.deadline_us, ==, deadline);
     g_assert_cmpuint(p.display_deadline_id, ==, timeout);
     g_assert_false(g_file_test(dir, G_FILE_TEST_EXISTS));
@@ -1047,12 +1056,14 @@ static void test_compact_preferences(void)
     g_assert_cmpint(applied, ==, ORBIT_APPLY_PIN_STORE);
     g_assert_true(p.compact_remember_pin);
     g_assert_cmpint(p.compact_hold_seconds, ==, 5);
+    g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_MINIMAL);
     g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_MEDIA);
     p.pin_state_home = root;
     g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
     g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
     g_assert_false(p.compact_remember_pin);
     g_assert_cmpint(p.compact_hold_seconds, ==, 120);
+    g_assert_cmpint(p.scene.compact_performance_style, ==, ISLAND_PERFORMANCE_GAUGES);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
     g_assert_cmpint(orbit_pin_load(root, display), ==, ORBIT_DISPLAY_AUTO);
     select_card(&p, DISPLAY_PIN);

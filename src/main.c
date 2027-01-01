@@ -95,6 +95,7 @@ typedef struct LiveSettings {
     int close_delay_ms, low_threshold, banner_seconds;
     int compact_hold_seconds;
     gboolean compact_remember_pin;
+    IslandPerformanceStyle compact_performance_style;
     gboolean no_brightness, no_brightness_control, no_caps, no_extra_locks, no_keyboard_light;
     gboolean no_layout, no_fcitx, no_profile, no_camera_alerts, no_capture_alerts, no_sharing_alerts;
     gboolean no_wifi, no_bluetooth, no_headset, no_hide_fullscreen, no_hide_games;
@@ -696,7 +697,8 @@ static void set_gauge_targets(Preview *p, int cpu, int ram)
         (s->display_gauges_animated ? s->display_ram_gauge : s->display_ram);
     s->display_cpu = cpu;
     s->display_ram = ram;
-    s->display_gauges_animated = !p->expanded && p->motion != MOTION_OFF &&
+    s->display_gauges_animated = s->compact_performance_style == ISLAND_PERFORMANCE_GAUGES &&
+        !p->expanded && p->motion != MOTION_OFF &&
         (p->gauge_cpu_from != cpu || p->gauge_ram_from != ram);
     p->gauge_started = 0;
     if (s->display_gauges_animated) {
@@ -4598,6 +4600,11 @@ static void apply_settings(Preview *p, const LiveSettings *live, PreparedLiveSet
     if (p->compact_remember_pin != live->compact_remember_pin)
         p->scene.pin_store_failed = FALSE;
     p->compact_remember_pin = live->compact_remember_pin;
+    p->scene.compact_performance_style = live->compact_performance_style;
+    if (live->compact_performance_style == ISLAND_PERFORMANCE_MINIMAL) {
+        p->gauge_started = 0;
+        p->scene.display_gauges_animated = FALSE;
+    }
     const gboolean radius_changed = p->corner_radius != live->corner_radius;
     const gboolean blur_changed = p->blur_enabled != live->blur_enabled;
     const gboolean motion_changed = p->motion != live->motion;
@@ -5210,6 +5217,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     int offset = 45, opacity = 100;
     g_autofree char *background_color = NULL, *accent_color = NULL;
     g_autofree char *family = NULL, *clock_font = NULL, *weight = NULL, *shape = NULL;
+    g_autofree char *performance_style = NULL;
     p.scene.font_scale = p.scene.cover_scale = 100;
     p.scene.cover_radius = 20;
     gboolean no_artwork = FALSE, no_media_volume = FALSE;
@@ -5326,6 +5334,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
         { "default-page", 0, 0, G_OPTION_ARG_STRING, &default_page, "Page to open when not resuming or following content", "PAGE" },
         { "compact-hold-seconds", 0, 0, G_OPTION_ARG_INT, &p.compact_hold_seconds, "Duration of a manual compact selection (5–120 seconds; Rust only)", "SECONDS" },
         { "compact-remember-pin", 0, 0, G_OPTION_ARG_NONE, &p.compact_remember_pin, "Restore the pinned compact card after restarting (Rust only)", NULL },
+        { "compact-performance-style", 0, 0, G_OPTION_ARG_STRING, &performance_style, "Compact Performance card style (default gauges; Rust only)", "{gauges,minimal}" },
         { "touchpad-gestures", 0, 0, G_OPTION_ARG_NONE, &touchpad_gestures, "Three-finger swipe: vertical to open/close, horizontal to switch pages", NULL },
         { "ui-scale", 0, 0, G_OPTION_ARG_INT, &p.ui_scale, "Scale the overlay without changing reserved space (85–120; default 100)", "PERCENT" },
         { "background-color", 0, 0, G_OPTION_ARG_STRING, &background_color, "Set a solid background (bright colors are darkened)", "RRGGBB" },
@@ -5422,6 +5431,12 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
     }
     if (p.compact_hold_seconds < 5 || p.compact_hold_seconds > 120)
         return config_error(diagnostic, capacity, "--compact-hold-seconds must be 5 to 120.\n");
+    if (!performance_style || g_str_equal(performance_style, "gauges"))
+        p.scene.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+    else if (g_str_equal(performance_style, "minimal"))
+        p.scene.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    else
+        return config_error(diagnostic, capacity, "--compact-performance-style must be gauges or minimal.\n");
     const char *modes[] = {"auto", "fixed", "pointer", "all", NULL};
     if ((monitor_mode && !g_strv_contains(modes, monitor_mode)) ||
         (connector && (!g_ascii_isalnum(*connector) ||
@@ -5582,6 +5597,7 @@ static int run_or_check(int argc, char **argv, OrbitReload reload, gpointer relo
                 .low_threshold = p.low_threshold,
                 .compact_hold_seconds = p.compact_hold_seconds,
                 .compact_remember_pin = p.compact_remember_pin,
+                .compact_performance_style = p.scene.compact_performance_style,
                 .time_tools = p.scene.time_tools,
                 .countdown = countdown, .focus_minutes = focus, .break_minutes = rest,
                 .shelf_capacity = p.panel.capacity,

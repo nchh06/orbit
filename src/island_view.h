@@ -51,6 +51,11 @@ typedef enum {
     ISLAND_AUDIO_FEEDBACK_INPUT,
 } IslandAudioFeedback;
 
+typedef enum {
+    ISLAND_PERFORMANCE_GAUGES,
+    ISLAND_PERFORMANCE_MINIMAL,
+} IslandPerformanceStyle;
+
 typedef struct {
     double x, y, width, height;
     double radius;
@@ -85,6 +90,7 @@ typedef struct {
     guint display_available; /* (1u << kind), including Auto; zero hides the Home row. */
     int display_selected, display_intent_mode; /* Raw Orbit display selection and mode. */
     int display_cpu, display_ram, display_temp, display_gpu; /* Percentages, except temp in °C; < 0 unavailable. */
+    IslandPerformanceStyle compact_performance_style;
     gboolean display_gauges_animated;
     double display_cpu_gauge, display_ram_gauge; /* Interpolated percentages, not the numerical labels. */
     gboolean round_top; /* Floating when away from the top edge. */

@@ -97,6 +97,7 @@ pub(crate) fn is_live(name: &str) -> bool {
         "reserve-space"
             | "compact-hold-seconds"
             | "compact-remember-pin"
+            | "compact-performance-style"
             | "offset-y"
             | "resume-page"
             | "page-order"

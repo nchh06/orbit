@@ -453,6 +453,7 @@ static const char *choice_label(const Field *field, const char *value)
         { "square", "Square", "Vuông" }, { "rounded", "Rounded", "Bo góc" },
         { "circle", "Circle", "Tròn" }, { "native", "Receive directly", "Nhận trực tiếp" },
         { "mirror", "Read from existing service", "Đọc từ dịch vụ hiện có" },
+        { "gauges", "Gauges", "Đồng hồ đo" }, { "minimal", "Minimal", "Tối giản" },
     };
     if (!*value)
         return tr(ui, "Not set", "Chưa đặt");
@@ -915,7 +916,8 @@ static gboolean key_is(const Field *field, const char *key);
 
 static gboolean compact_field(const Field *field)
 {
-    return key_is(field, "compact-hold-seconds") || key_is(field, "compact-remember-pin");
+    return key_is(field, "compact-hold-seconds") || key_is(field, "compact-remember-pin") ||
+        key_is(field, "compact-performance-style");
 }
 
 #include "settings_hybrid.h"

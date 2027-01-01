@@ -2983,6 +2983,13 @@ static void display_metric_label(char *label, gsize size, DisplayMetric metric)
         g_snprintf(label, size, "%s %d%%", metric.name, MIN(metric.value, 100));
 }
 
+static DisplayMetric display_metric_summary(DisplayMetric metric)
+{
+    if (metric.kind == DISPLAY_GPU)
+        metric.name = notice_vi() ? "GPU gần nhất" : "GPU last";
+    return metric;
+}
+
 static double performance_text_width(PangoLayout *layout, cairo_t *cr, const char *label,
                                       double size, PangoWeight weight)
 {
@@ -2992,6 +2999,55 @@ static double performance_text_width(PangoLayout *layout, cairo_t *cr, const cha
     pango_layout_set_width(layout, -1);
     pango_layout_get_pixel_size(layout, &width, NULL);
     return width + 2;
+}
+
+static void minimal_performance(PangoLayout *layout, cairo_t *cr, const DisplayMetric *metrics,
+                                int count, double x, double cy, double span, double size,
+                                PangoAlignment alignment, double alpha)
+{
+    const PangoWeight weight = PANGO_WEIGHT_MEDIUM;
+    if (!count) {
+        text(layout, cr, notice_vi() ? "Chưa có số liệu" : "No metrics yet", x, cy, span,
+             size, weight, alignment, 0xc3ccc6, alpha);
+        return;
+    }
+
+    g_autoptr(PangoAttrList) attrs = pango_attr_list_new();
+    pango_attr_list_insert(attrs, pango_attr_font_features_new("tnum"));
+    pango_layout_set_attributes(layout, attrs);
+    const double separator = performance_text_width(layout, cr, " · ", size, weight);
+    double total = (count - 1) * separator, widths[4];
+    char labels[4][48];
+    for (int i = 0; i < count; ++i) {
+        DisplayMetric metric = display_metric_summary(metrics[i]);
+        display_metric_label(labels[i], sizeof labels[i], metric);
+        char widest[48];
+        /* Reserve three digits for every reading, including 0–200°C. The
+         * fitting, separator positions and following labels don't jump. */
+        g_snprintf(widest, sizeof widest, "%s %s", metric.name,
+                   metric.kind == DISPLAY_TEMP ? "888°C" : "888%");
+        widths[i] = performance_text_width(layout, cr, widest, size, weight);
+        total += widths[i];
+    }
+
+    const double scale = fmin(1, span / total);
+    const double offset = alignment == PANGO_ALIGN_CENTER ? (span - total * scale) / 2 : 0;
+    cairo_save(cr);
+    cairo_translate(cr, x + offset, cy);
+    cairo_scale(cr, scale, scale);
+    pango_cairo_update_layout(cr, layout);
+    double at = 0;
+    for (int i = 0; i < count; ++i) {
+        if (i > 0) {
+            text(layout, cr, "·", at, 0, separator, size, weight, PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
+            at += separator;
+        }
+        text(layout, cr, labels[i], at, 0, widths[i], size, weight, PANGO_ALIGN_LEFT, 0xf4f6f5, alpha);
+        at += widths[i];
+    }
+    cairo_restore(cr);
+    pango_cairo_update_layout(cr, layout);
+    pango_layout_set_attributes(layout, NULL);
 }
 
 static double performance_gauge(const IslandScene *s, DisplayMetric metric)
@@ -3061,6 +3117,11 @@ static void compact_performance(PangoLayout *layout, cairo_t *cr, const IslandSc
     const double span = fmax(1, right - margin);
     DisplayMetric metrics[4];
     const int count = display_metrics(s, metrics);
+    if (s->compact_performance_style == ISLAND_PERFORMANCE_MINIMAL) {
+        minimal_performance(layout, cr, metrics, count, margin, cy, span, value_size,
+                            PANGO_ALIGN_CENTER, alpha);
+        return;
+    }
     if (!count) {
         text(layout, cr, notice_vi() ? "Chưa có số liệu" : "No metrics yet", margin, cy, span,
              12, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_CENTER, 0xc3ccc6, alpha);
@@ -3485,9 +3546,7 @@ static const char *display_preview_text(char *value, gsize size, const IslandSce
             g_strlcpy(value, vi ? "Chưa có số liệu" : "No metrics yet", size);
         for (int i = 0; i < count; ++i) {
             char label[48];
-            if (metrics[i].kind == DISPLAY_GPU)
-                metrics[i].name = vi ? "GPU gần nhất" : "GPU last";
-            display_metric_label(label, sizeof label, metrics[i]);
+            display_metric_label(label, sizeof label, display_metric_summary(metrics[i]));
             if (i)
                 g_strlcat(value, "  ·  ", size);
             g_strlcat(value, label, size);
@@ -3521,23 +3580,31 @@ static void display_row(PangoLayout *layout, cairo_t *cr, const IslandScene *s, 
     ink(cr, 0xffffff, .085);
     rounded(cr, preview_x, 206, preview_width, 14, 7);
     cairo_fill(cr);
-    char value[320] = "";
-    int preview_kind;
-    const char *preview = display_preview_text(value, sizeof value, s, &preview_kind);
-    if (s->pin_store_failed)
-        preview = vi ? "Không cập nhật được ghim đã lưu" : "Couldn’t update saved pin";
-    display_symbol(cr, preview_kind, preview_x + 11, 213, .85, accent, 1);
-    /* Let Pango ellipsize whole characters; external titles may contain
-     * malformed UTF-8 and are never copied into the fixed summary buffer. */
-    g_autofree char *valid = g_utf8_make_valid(preview, -1);
-    const double width = preview_width - 28;
-    plain_layout(layout, cr, valid, width, 10, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, NULL);
-    if (preview_kind != ORBIT_DISPLAY_MEDIA)
-        fit_display_text(layout, cr, width, 10, PANGO_WEIGHT_MEDIUM, NULL);
     PangoRectangle logical;
-    pango_layout_get_pixel_extents(layout, NULL, &logical);
-    ink(cr, 0xf4f6f5, 1);
-    show_text_at(layout, cr, preview_x + 21, 213 - logical.y - logical.height / 2.0, width, TRUE);
+    if (s->compact_performance_style == ISLAND_PERFORMANCE_MINIMAL &&
+        s->display_kind == ORBIT_DISPLAY_PERFORMANCE && !s->pin_store_failed) {
+        DisplayMetric metrics[4];
+        const int count = display_metrics(s, metrics);
+        minimal_performance(layout, cr, metrics, count, preview_x + 8, 213,
+                            fmax(1, preview_width - 16), 10, PANGO_ALIGN_LEFT, 1);
+    } else {
+        char value[320] = "";
+        int preview_kind;
+        const char *preview = display_preview_text(value, sizeof value, s, &preview_kind);
+        if (s->pin_store_failed)
+            preview = vi ? "Không cập nhật được ghim đã lưu" : "Couldn’t update saved pin";
+        display_symbol(cr, preview_kind, preview_x + 11, 213, .85, accent, 1);
+        /* Let Pango ellipsize whole characters; external titles may contain
+         * malformed UTF-8 and are never copied into the fixed summary buffer. */
+        g_autofree char *valid = g_utf8_make_valid(preview, -1);
+        const double width = preview_width - 28;
+        plain_layout(layout, cr, valid, width, 10, PANGO_WEIGHT_MEDIUM, PANGO_ALIGN_LEFT, NULL);
+        if (preview_kind != ORBIT_DISPLAY_MEDIA)
+            fit_display_text(layout, cr, width, 10, PANGO_WEIGHT_MEDIUM, NULL);
+        pango_layout_get_pixel_extents(layout, NULL, &logical);
+        ink(cr, 0xf4f6f5, 1);
+        show_text_at(layout, cr, preview_x + 21, 213 - logical.y - logical.height / 2.0, width, TRUE);
+    }
 
     const int selected = s->display_intent_mode == ORBIT_DISPLAY_MODE_AUTO
         ? ORBIT_DISPLAY_AUTO : s->display_selected;

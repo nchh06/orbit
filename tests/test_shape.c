@@ -3213,6 +3213,88 @@ static void check_performance_gauges(void)
     cairo_surface_destroy(auto_with_metrics);
 }
 
+static void check_performance_minimal(void)
+{
+    const char *previews = g_getenv("ISLAND_DISPLAY_PREVIEW_DIR");
+    IslandScene s = {
+        .width = 220, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+        .page_progress = 1, .date_time = "18:42", .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+        .display_mode = ORBIT_DISPLAY_MODE_MANUAL,
+        .display_cpu = 8, .display_ram = 42, .display_temp = -1, .display_gpu = -1,
+    };
+    cairo_surface_t *gauges = render_scene(&s);
+    s.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    cairo_surface_t *minimal = render_scene(&s);
+    CHECK(region_changes(gauges, minimal, 17, 10, 203, 30) > 80);
+    s.display_gauges_animated = TRUE;
+    s.display_cpu_gauge = 93;
+    s.display_ram_gauge = 0;
+    cairo_surface_t *tween = render_scene(&s);
+    CHECK(region_changes(minimal, tween, 0, 0, 220, 40) == 0);
+    cairo_surface_destroy(tween);
+
+    s.display_cpu = 100;
+    cairo_surface_t *longer = render_scene(&s);
+    /* A three-digit CPU value must not move RAM, even with a shorter CPU label before it. */
+    CHECK(region_changes(minimal, longer, 17, 10, 122, 30) > 15);
+    CHECK(region_changes(minimal, longer, 122, 0, 220, 40) == 0);
+    cairo_surface_destroy(longer);
+    cairo_surface_destroy(minimal);
+    cairo_surface_destroy(gauges);
+
+    s.width = 192;
+    s.display_cpu = s.display_ram = -1;
+    s.display_mode = ORBIT_DISPLAY_MODE_PINNED;
+    cairo_surface_t *empty = render_scene(&s);
+    s.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+    cairo_surface_t *old_empty = render_scene(&s);
+    CHECK(region_changes(empty, old_empty, 0, 0, 192, 40) == 0);
+    cairo_surface_destroy(old_empty);
+    s.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+    s.display_gpu = 43;
+    cairo_surface_t *cached = render_scene(&s);
+    CHECK(region_changes(empty, cached, 17, 10, 149, 30) > 60);
+    CHECK(region_changes(empty, cached, 149, 0, 192, 40) == 0);
+    cairo_surface_destroy(cached);
+    cairo_surface_destroy(empty);
+    write_scaled_preview(s, previews, "compact-performance-minimal-gpu-at-125.png", 1.25);
+
+    s.height = 256;
+    s.expansion = 1;
+    s.radius = 28;
+    s.display_available = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1;
+    s.display_selected = ORBIT_DISPLAY_PERFORMANCE;
+    s.display_intent_mode = s.display_mode;
+    s.display_cpu = 8;
+    s.display_ram = 42;
+    s.display_temp = 200;
+    const int home_widths[] = {440, 680};
+    for (guint i = 0; i < G_N_ELEMENTS(home_widths); ++i) {
+        const int width = home_widths[i];
+        s.width = width;
+        s.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+        cairo_surface_t *old_home = render_scene(&s);
+        s.compact_performance_style = ISLAND_PERFORMANCE_MINIMAL;
+        cairo_surface_t *home = render_scene(&s);
+        CHECK(region_changes(old_home, home, 110, 206, width - 20, 220) > 100);
+        /* The setting changes only Preview content, not the selector below. */
+        CHECK(region_changes(old_home, home, 0, 0, width, 206) == 0);
+        CHECK(region_changes(old_home, home, 0, 220, width, 256) == 0);
+        cairo_surface_destroy(home);
+        cairo_surface_destroy(old_home);
+    }
+    write_preview(s, previews, "home-performance-minimal.png");
+    s.display_kind = s.display_selected = ORBIT_DISPLAY_AUTO;
+    s.display_mode = s.display_intent_mode = ORBIT_DISPLAY_MODE_AUTO;
+    cairo_surface_t *auto_minimal = render_scene(&s);
+    s.compact_performance_style = ISLAND_PERFORMANCE_GAUGES;
+    cairo_surface_t *auto_gauges = render_scene(&s);
+    CHECK(region_changes(auto_minimal, auto_gauges, 0, 0, 680, 256) == 0);
+    cairo_surface_destroy(auto_gauges);
+    cairo_surface_destroy(auto_minimal);
+    puts("Minimal Performance: stable readings, cached/missing values, Home preview and unchanged Auto passed");
+}
+
 int main(void)
 {
     check_custom_colors();
@@ -3221,6 +3303,7 @@ int main(void)
     check_settings_shortcut();
     check_display_row();
     check_performance_gauges();
+    check_performance_minimal();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();
