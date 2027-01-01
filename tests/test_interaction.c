@@ -927,7 +927,7 @@ static void test_smart_display(void)
     p.tools.view.values[METRIC_GPU] = 42;
     p.tools.view.gpu_sample_us = g_get_monotonic_time();
     p.scene.quick = &p.tools.view;
-    g_assert_cmpuint(display_metric_mask(&p) & METRICS_GPU, ==, 0);
+    g_assert_cmpuint(display_metric_mask(&p) & METRICS_GPU, ==, METRIC_BIT(METRIC_GPU));
     select_card(&p, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
     g_assert_nonnull(p.display_metrics);
@@ -960,7 +960,7 @@ static void test_smart_display(void)
     g_assert_cmpfloat(satellite.width, ==, 400);
     g_assert_cmpfloat(satellite.x + satellite.width / 2, ==, viewport_width(&satellite) / 2.);
     p.tools.view.gpu_sample_us -= 61 * G_USEC_PER_SEC;
-    update_display_metrics(&p);
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
     g_assert_cmpint(p.scene.display_gpu, ==, -1);
     p.motion = MOTION_OFF;
     set_gauge_targets(&p, 1, 71);
@@ -993,6 +993,75 @@ static void test_smart_display(void)
     g_assert_true(p.panel.drop_active);
     g_assert_cmpint(p.scene.page, ==, PAGE_SHELF);
     g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_AUTO);
+    clear_preview(&p);
+}
+
+static void test_performance_metrics(void)
+{
+    Preview p;
+    init_preview(&p, MOTION_OFF);
+    p.scene.demo_media = TRUE;
+    IslandQuick *q = &p.tools.view;
+    q->metrics = METRIC_BIT(METRIC_RAM) | METRIC_BIT(METRIC_GPU);
+    q->gpu_probe = TRUE;
+    q->values[METRIC_GPU] = 43;
+    q->gpu_sample_us = g_get_monotonic_time();
+    p.scene.quick = q;
+    orbit_display_restore_pin(&p.display, ORBIT_DISPLAY_PERFORMANCE);
+
+    char *args[] = {"orbit", "--motion=off", "--demo-media", "--compact-performance-metrics=gpu", NULL};
+    PolicyReload fixture = {.args = args};
+    p.reload = reload_policy;
+    p.reload_data = &fixture;
+    gboolean expanded;
+    OrbitApplyResult applied;
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpint(applied, ==, ORBIT_APPLY_CONFIRMED);
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_cmpint(p.scene.display_gpu, ==, 43);
+    g_assert_null(p.display_metrics);
+    g_assert_null(p.tools.controls);
+    g_assert_cmpuint(display_metric_mask(&p), ==, METRIC_BIT(METRIC_GPU));
+    g_assert_cmpint(cached_display_gpu(q, display_metric_mask(&p),
+        q->gpu_sample_us + 60 * G_USEC_PER_SEC - 1), ==, 43);
+    g_assert_cmpint(cached_display_gpu(q, display_metric_mask(&p),
+        q->gpu_sample_us + 60 * G_USEC_PER_SEC), ==, -1);
+    q->gpu_sample_us -= 61 * G_USEC_PER_SEC;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_cmpint(island_view_performance_count(&p.scene), ==, 0);
+    g_assert_null(p.display_metrics);
+
+    args[3] = "--compact-performance-metrics=gpu,gpu";
+    g_assert_nonnull(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    g_assert_cmpuint(island_view_performance_order(&p.scene)->count, ==, 1);
+
+    args[3] = "--compact-performance-metrics=";
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    g_assert_cmpint(p.display.mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpint(p.display.selected, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_null(p.display_metrics);
+
+    /* A selected source disabled by Quick Tools must not create a sampler. */
+    args[3] = "--compact-performance-metrics=cpu,gpu";
+    g_assert_null(control_command(ORBIT_RELOAD, &expanded, &applied, NULL, &p));
+    q->gpu_probe = FALSE;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_AUTO);
+    g_assert_null(p.display_metrics);
+    q->gpu_probe = TRUE;
+    q->gpu_sample_us = g_get_monotonic_time();
+    q->values[METRIC_GPU] = 54;
+    retarget_geometry(&p, (IslandMediaSnapshot){0}, 0);
+    g_assert_cmpint(p.scene.display_kind, ==, ORBIT_DISPLAY_PERFORMANCE);
+    g_assert_cmpint(p.scene.display_mode, ==, ORBIT_DISPLAY_MODE_PINNED);
+    g_assert_cmpint(p.scene.display_gpu, ==, 54);
+    g_assert_cmpuint(display_metric_mask(&p), ==, METRIC_BIT(METRIC_GPU));
+    g_assert_null(p.display_metrics);
+    g_assert_null(p.tools.controls);
     clear_preview(&p);
 }
 
@@ -4664,6 +4733,7 @@ int main(int argc, char **argv)
     g_test_add_func("/interaction/hot/output-settings", test_reload_output_settings);
 #ifdef ORBIT_RUST_ENTRY
     g_test_add_func("/interaction/smart-display", test_smart_display);
+    g_test_add_func("/interaction/performance-metrics", test_performance_metrics);
     g_test_add_func("/interaction/compact-preferences", test_compact_preferences);
 #endif
     g_test_add_func("/interaction/hover-recovery", test_hover_recovery);

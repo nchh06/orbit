@@ -129,6 +129,20 @@ pub(super) const ITEMS: &[Setting] = &[
         ],
     ),
     setting(
+        Group::General,
+        "compact-performance-metrics",
+        Text(
+            Some("cpu,ram,cpu-temp,gpu"),
+            Domain::OrderedSubset(&["cpu", "ram", "cpu-temp", "gpu"]),
+        ),
+        &[],
+        ["Card metrics", "Chỉ số trên thẻ"],
+        [
+            "Choose and reorder readings for the Performance card. This won’t enable readings that are off in Quick Tools.",
+            "Chọn và sắp xếp chỉ số trên thẻ Hiệu năng. Thay đổi ở đây không bật các chỉ số đã tắt trong Tiện ích nhanh.",
+        ],
+    ),
+    setting(
         Group::Appearance,
         "no-expanded-clock",
         Bool,

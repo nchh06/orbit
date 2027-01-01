@@ -194,6 +194,18 @@ fn native_parser_accepts_catalog_defaults_and_checks_control_limits() {
                         }
                         check("invalid", false);
                     }
+                    Domain::OrderedSubset(values) => {
+                        check("", true);
+                        for value in values {
+                            check(value, true);
+                        }
+                        check(
+                            &values.iter().rev().copied().collect::<Vec<_>>().join(","),
+                            true,
+                        );
+                        check(&format!("{0},{0}", values[0]), false);
+                        check("invalid", false);
+                    }
                     Domain::Color => {
                         check("#112233", true);
                         check("12345", false);

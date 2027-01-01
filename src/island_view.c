@@ -2960,19 +2960,39 @@ typedef struct {
     DisplayMetricKind kind;
 } DisplayMetric;
 
+const IslandPerformanceOrder *island_view_performance_order(const IslandScene *s)
+{
+    static const IslandPerformanceOrder defaults = {
+        .count = ISLAND_PERFORMANCE_METRIC_COUNT,
+        .items = {METRIC_CPU, METRIC_RAM, METRIC_CPU_TEMP, METRIC_GPU},
+    };
+    return s->compact_performance_order.specified ? &s->compact_performance_order : &defaults;
+}
+
 static int display_metrics(const IslandScene *s, DisplayMetric *metrics)
 {
     const DisplayMetric candidates[] = {
-        {"CPU", s->display_cpu, DISPLAY_CPU},
-        {"RAM", s->display_ram, DISPLAY_RAM},
-        {notice_vi() ? "Nhiệt CPU" : "CPU temp", s->display_temp, DISPLAY_TEMP},
-        {"GPU", s->display_gpu, DISPLAY_GPU},
+        [METRIC_CPU] = {"CPU", s->display_cpu, DISPLAY_CPU},
+        [METRIC_RAM] = {"RAM", s->display_ram, DISPLAY_RAM},
+        [METRIC_CPU_TEMP] = {metrics && notice_vi() ? "Nhiệt CPU" : "CPU temp", s->display_temp, DISPLAY_TEMP},
+        [METRIC_GPU] = {"GPU", s->display_gpu, DISPLAY_GPU},
     };
+    const IslandPerformanceOrder *order = island_view_performance_order(s);
     int count = 0;
-    for (guint i = 0; i < G_N_ELEMENTS(candidates); ++i)
-        if (candidates[i].value >= 0)
-            metrics[count++] = candidates[i];
+    for (guint i = 0; i < order->count; ++i) {
+        const DisplayMetric metric = candidates[order->items[i]];
+        if (metric.value < 0)
+            continue;
+        if (metrics)
+            metrics[count] = metric;
+        ++count;
+    }
     return count;
+}
+
+int island_view_performance_count(const IslandScene *s)
+{
+    return display_metrics(s, NULL);
 }
 
 static void display_metric_label(char *label, gsize size, DisplayMetric metric)

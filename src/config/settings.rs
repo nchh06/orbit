@@ -23,6 +23,7 @@ pub(crate) enum Group {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Domain {
     Choice(&'static [&'static str]),
+    OrderedSubset(&'static [&'static str]),
     Csv,
     Color,
     Pages,
@@ -98,6 +99,7 @@ pub(crate) fn is_live(name: &str) -> bool {
             | "compact-hold-seconds"
             | "compact-remember-pin"
             | "compact-performance-style"
+            | "compact-performance-metrics"
             | "offset-y"
             | "resume-page"
             | "page-order"

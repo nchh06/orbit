@@ -454,6 +454,9 @@ static const char *choice_label(const Field *field, const char *value)
         { "circle", "Circle", "Tròn" }, { "native", "Receive directly", "Nhận trực tiếp" },
         { "mirror", "Read from existing service", "Đọc từ dịch vụ hiện có" },
         { "gauges", "Gauges", "Đồng hồ đo" }, { "minimal", "Minimal", "Tối giản" },
+        { "cpu", "CPU", "CPU" }, { "ram", "RAM", "RAM" },
+        { "cpu-temp", "CPU temperature", "Nhiệt độ CPU" },
+        { "gpu", "Last GPU reading", "GPU gần nhất" },
     };
     if (!*value)
         return tr(ui, "Not set", "Chưa đặt");
@@ -464,6 +467,11 @@ static const char *choice_label(const Field *field, const char *value)
         if (strcmp(value, choices[i].value) == 0)
             return tr(ui, choices[i].en, choices[i].vi);
     return value;
+}
+
+static gboolean compact_metrics_field(const Field *field)
+{
+    return g_str_equal(field->key, "compact_performance_metrics");
 }
 
 static char *pending_reason(const Field *field)
@@ -529,7 +537,21 @@ static GtkWidget *review_value(const Field *field, const OrbitSettingRow *row, g
     const Settings *ui = field->ui;
     const char *value = saved ? row->saved_value : row->value;
     const gboolean explicit_value = saved ? row->saved_explicit : row->explicit_value;
-    if (!value || !*value)
+    g_autoptr(GString) metrics = NULL;
+    if (compact_metrics_field(field)) {
+        if (value && *value) {
+            g_auto(GStrv) names = g_strsplit(value, ",", -1);
+            metrics = g_string_new(NULL);
+            for (guint i = 0; names[i]; ++i) {
+                if (i)
+                    g_string_append(metrics, " · ");
+                g_string_append(metrics, choice_label(field, names[i]));
+            }
+            value = metrics->str;
+        } else {
+            value = tr(ui, "No metrics selected", "Không chọn chỉ số");
+        }
+    } else if (!value || !*value)
         value = tr(ui, "Not set", "Chưa đặt");
     else if (row->kind == 0)
         value = strcmp(value, "true") == 0 ? tr(ui, "On", "Bật") : tr(ui, "Off", "Tắt");
@@ -784,7 +806,8 @@ static void set_field(Field *field, const char *raw)
     OrbitSettingRow row = {0};
     if (orbit_settings_row(ui->ctx, field->index, ui->vi, &row) &&
         g_strcmp0(row.value, value) != 0) {
-        int action = (!*value && (field->kind == 2 || field->kind == 3)) ? SETTINGS_RESET : SETTINGS_SET;
+        int action = (!*value && (field->kind == 2 || field->kind == 3) &&
+                      !compact_metrics_field(field)) ? SETTINGS_RESET : SETTINGS_SET;
         if (!orbit_settings_action(ui->ctx, action, field->index,
                                    action == SETTINGS_SET ? value : NULL)) {
             field->pending = g_strdup(raw);
@@ -917,7 +940,7 @@ static gboolean key_is(const Field *field, const char *key);
 static gboolean compact_field(const Field *field)
 {
     return key_is(field, "compact-hold-seconds") || key_is(field, "compact-remember-pin") ||
-        key_is(field, "compact-performance-style");
+        key_is(field, "compact-performance-style") || compact_metrics_field(field);
 }
 
 #include "settings_hybrid.h"

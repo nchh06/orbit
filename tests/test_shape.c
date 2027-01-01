@@ -3295,6 +3295,57 @@ static void check_performance_minimal(void)
     puts("Minimal Performance: stable readings, cached/missing values, Home preview and unchanged Auto passed");
 }
 
+static void check_performance_order(void)
+{
+    const IslandPerformanceStyle styles[] = {ISLAND_PERFORMANCE_GAUGES, ISLAND_PERFORMANCE_MINIMAL};
+    for (guint i = 0; i < G_N_ELEMENTS(styles); ++i) {
+        IslandScene s = {
+            .width = 296, .height = 40, .radius = 20, .round_top = TRUE, .hide_border = TRUE,
+            .page_progress = 1, .display_kind = ORBIT_DISPLAY_PERFORMANCE,
+            .display_mode = ORBIT_DISPLAY_MODE_MANUAL, .compact_performance_style = styles[i],
+            .display_cpu = 14, .display_ram = 71, .display_temp = -1, .display_gpu = 43,
+        };
+        cairo_surface_t *default_order = render_scene(&s);
+        s.compact_performance_order = (IslandPerformanceOrder) {
+            .specified = TRUE, .count = 4, .items = {METRIC_CPU, METRIC_RAM, METRIC_CPU_TEMP, METRIC_GPU},
+        };
+        cairo_surface_t *explicit_default = render_scene(&s);
+        CHECK(region_changes(default_order, explicit_default, 0, 0, 296, 40) == 0);
+        cairo_surface_destroy(explicit_default);
+        s.compact_performance_order = (IslandPerformanceOrder) {
+            .specified = TRUE, .count = 4, .items = {METRIC_GPU, METRIC_RAM, METRIC_CPU_TEMP, METRIC_CPU},
+        };
+        cairo_surface_t *reordered = render_scene(&s);
+        CHECK(region_changes(default_order, reordered, 17, 9, 140, 31) > 75);
+        CHECK(region_changes(default_order, reordered, 152, 9, 279, 31) > 75);
+        cairo_surface_destroy(default_order);
+
+        s.compact_performance_order = (IslandPerformanceOrder) {
+            .specified = TRUE, .count = 3, .items = {METRIC_GPU, METRIC_RAM, METRIC_CPU},
+        };
+        cairo_surface_t *without_unavailable = render_scene(&s);
+        CHECK(region_changes(reordered, without_unavailable, 0, 0, 296, 40) == 0);
+        cairo_surface_destroy(without_unavailable);
+        cairo_surface_destroy(reordered);
+
+        s.width = 440;
+        s.height = 256;
+        s.radius = 28;
+        s.expansion = 1;
+        s.display_available = (1u << (ORBIT_DISPLAY_PERFORMANCE + 1)) - 1;
+        s.display_intent_mode = ORBIT_DISPLAY_MODE_MANUAL;
+        s.display_selected = ORBIT_DISPLAY_PERFORMANCE;
+        cairo_surface_t *reordered_home = render_scene(&s);
+        s.compact_performance_order = (IslandPerformanceOrder){0};
+        cairo_surface_t *default_home = render_scene(&s);
+        CHECK(region_changes(reordered_home, default_home, 110, 206, 420, 220) > 75);
+        CHECK(region_changes(reordered_home, default_home, 0, 220, 440, 256) == 0);
+        cairo_surface_destroy(default_home);
+        cairo_surface_destroy(reordered_home);
+    }
+    puts("Card metrics: default, reordered and missing readings match in both styles and Home preview");
+}
+
 int main(void)
 {
     check_custom_colors();
@@ -3304,6 +3355,7 @@ int main(void)
     check_display_row();
     check_performance_gauges();
     check_performance_minimal();
+    check_performance_order();
     check_compact_volume();
     check_system_notice();
     check_notch_shape();

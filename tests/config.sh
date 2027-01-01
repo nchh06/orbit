@@ -112,6 +112,15 @@ page_order = \"home,time,shelf,calendar,notifications,quick\""
     config_case compact-style-cli-wins 0 "compact_performance_style = \"graph\"" --compact-performance-style gauges
     config_case compact-style-cli-invalid 2 "compact_performance_style = \"gauges\"" --compact-performance-style=Minimal
     config_case compact-style-wrong-type 2 "compact_performance_style = false"
+    config_case compact-metrics-reordered 0 "compact_performance_metrics = \"gpu,cpu-temp,ram\""
+    config_case compact-metrics-empty 0 "compact_performance_metrics = \"\""
+    config_case compact-metrics-duplicate 2 "compact_performance_metrics = \"cpu,cpu\""
+    grep -q -- "--compact-performance-metrics expects unique" orbit.stderr
+    config_case compact-metrics-unknown 2 "compact_performance_metrics = \"cpu,vram\""
+    config_case compact-metrics-trailing-separator 2 "compact_performance_metrics = \"gpu,\""
+    config_case compact-metrics-wrong-type 2 "compact_performance_metrics = [\"cpu\"]"
+    config_case compact-metrics-cli-empty-wins 0 "compact_performance_metrics = \"cpu,cpu\"" --compact-performance-metrics=
+    config_case compact-metrics-cli-override 0 "compact_performance_metrics = \"cpu,cpu\"" --compact-performance-metrics gpu,cpu
     config_case cli-inline-wins 0 "offset_y = -1" --offset-y=0
     config_case config-is-not-a-command 0 "game_apps = \"--allow-noctalia-handoff\""
     config_case explicit-consent-required 2 "allow_noctalia_handoff = \"true\""

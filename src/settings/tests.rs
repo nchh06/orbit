@@ -6,14 +6,14 @@ use std::ptr;
 fn bridge_exposes_the_catalog_and_rejects_invalid_requests() {
     let mut window = Window::new(Err(Error::Invalid("Invalid TOML near line 2".into())));
     let ctx = (&raw mut window).cast();
-    assert_eq!(orbit_settings_count(ctx), 144);
+    assert_eq!(orbit_settings_count(ctx), 145);
     assert_eq!(orbit_settings_writable(ctx), 0);
     assert_eq!(orbit_settings_dirty(ctx), 0);
     for lang in 0..=1 {
         // SAFETY: no action invalidates the borrowed strings during this loop.
         let error = unsafe { CStr::from_ptr(orbit_settings_error(ctx, lang)) };
         assert!(error.to_str().unwrap().contains('2'));
-        for i in 0..144 {
+        for i in 0..145 {
             let mut row = std::mem::MaybeUninit::uninit();
             assert_eq!(orbit_settings_row(ctx, i, lang, row.as_mut_ptr()), 1);
             // SAFETY: the successful call initialized all fields.
@@ -229,6 +229,28 @@ fn review_checks_combined_constraints_without_saving() {
 }
 
 #[test]
+fn compact_metrics_keeps_order_and_saves_empty_without_resetting() {
+    let mut f = Fixture::new("compact-metrics");
+    let key = "compact_performance_metrics";
+    let path = f.dir.join("orbit/config.toml");
+    assert_eq!(f.value(key), "cpu,ram,cpu-temp,gpu");
+    for metrics in [c"gpu,cpu-temp,ram", c""] {
+        f.set(key, metrics);
+        assert_eq!(f.value(key), metrics.to_str().unwrap());
+        f.action(SAVE, 0, c"");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            format!("{key} = {:?}\n", metrics.to_str().unwrap())
+        );
+    }
+    f.action(RESET, f.index(key), c"");
+    assert_eq!(f.value(key), "cpu,ram,cpu-temp,gpu");
+    f.set(key, c"cpu,cpu");
+    assert_eq!(orbit_settings_review_valid((&raw mut f.window).cast()), 0);
+    assert!(fs::read_to_string(&path).unwrap().contains("\"\""));
+}
+
+#[test]
 fn retry_checks_snapshot_without_writing_or_discarding_edits() {
     let mut f = Fixture::new("retry");
     let ready = |f: &mut Fixture| orbit_settings_can_retry((&raw mut f.window).cast()) != 0;
@@ -262,7 +284,7 @@ fn availability_covers_the_catalog_without_locking_independent_controls() {
         .iter()
         .map(|c| c.key().to_owned())
         .collect();
-    assert_eq!(keys.len(), 144);
+    assert_eq!(keys.len(), 145);
     for (key, value) in [
         ("monitor_mode", c"fixed"),
         ("reserve_space", c"true"),
