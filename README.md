@@ -96,9 +96,11 @@ Search by label or TOML key across nine categories. **Bar appearance** controls 
 
 Use the language menu at the top to choose English, Vietnamese or the system default. The window remembers your language, mode and palette immediately, without **Save**. It keeps them in `settings-language`, `settings-theme` and `settings-palette` under `$XDG_STATE_HOME/orbit/` (usually `~/.local/state/orbit/`), separate from the TOML file. Settings loads Geist privately with Pango 1.56.4 or newer and falls back to local fonts otherwise.
 
-**Save** writes `~/.config/orbit/config.toml` and backs up an existing file as `config.toml.bak`. If you set `XDG_CONFIG_HOME` to an absolute path, look under `$XDG_CONFIG_HOME/orbit/` instead. Saving does not restart Orbit.
-
-Turn on the bar border and click **Save**. Settings asks the running bar to apply your changes and shows **Saved and applied** when Orbit confirms. If any change needs a restart, Orbit keeps the file but applies none of the changes yet. **⋮ → Reload file** reads the file back into the editor and discards your draft. See [TOML examples and reload rules](docs/guide.md#save-your-settings).
+Try changing the bar border. Open **Review changes** to compare your draft
+with the saved value, then click **Save**. **Saved and applied** means the
+running bar confirmed the update. Saving never restarts Orbit.
+See [what happens when you save](docs/guide.md#reload-settings-without-restarting)
+or [how to edit the TOML file directly](docs/guide.md#edit-the-toml-file).
 
 ### Optional launcher entry
 
