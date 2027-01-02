@@ -1115,6 +1115,8 @@ static const char *catalog_heading(const Settings *ui, const Field *field)
     return NULL;
 }
 
+#include "settings_image_colors.h"
+
 static void clear_search(Settings *ui);
 static void render_page(Settings *ui, gboolean from_top);
 
@@ -1200,6 +1202,7 @@ static void render_page(Settings *ui, gboolean from_top)
             "clock-font", "font-scale", "font-weight"
         };
         if (group == 1 && !ui->searching) {
+            Field *background = NULL;
             for (guint k = 0; k < G_N_ELEMENTS(appearance); k++) {
                 for (int i = 0; i < ui->count; i++) {
                     Field *field = &ui->fields[i];
@@ -1209,6 +1212,10 @@ static void render_page(Settings *ui, gboolean from_top)
                     if (!card || heading)
                         card = section_card(ui->page, heading ? heading : group_name(ui, group));
                     add_field(ui, field, card);
+                    if (key_is(field, "background-color"))
+                        background = field;
+                    else if (background && key_is(field, "accent-color"))
+                        add_image_colors(ui, card, background, field);
                     break;
                 }
             }

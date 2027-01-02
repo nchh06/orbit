@@ -78,6 +78,12 @@ In **General**, drag a page to reorder it, pick a position number or use
 swatch or enter a hex value such as `#6C55DF`. **Choose** updates the
 draft; **Cancel** leaves the color unchanged.
 
+To pick both bar colors from a local PNG or JPEG, open **Colors from an
+image…** in **Bar appearance**. Preview the bar, then choose **Use these
+colors** to add the background and accent to your draft. You can still
+adjust either color before saving. Orbit saves only the color values,
+not the image or its path. It does not change or track your wallpaper.
+
 Use **⋮ → Reset group…** or **Reset all settings…** to restore defaults
 in your draft. The file does not change until you save. **⋮ → Reload file**
 replaces your draft with the current file if it is valid. It does not apply
