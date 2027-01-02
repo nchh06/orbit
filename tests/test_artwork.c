@@ -65,19 +65,24 @@ static char *file_uri(const char *path, const char *host)
     return uri;
 }
 
-static void write_image(const char *path, const char *type, int width, int height,
-                        guint32 color, gboolean alpha)
+static void save_pixbuf(const char *path, const char *type, GdkPixbuf *pixbuf)
 {
     g_autoptr(GError) error = NULL;
-    g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, alpha, 8, width, height);
     g_autofree char *bytes = NULL;
     gsize size;
-    g_assert_nonnull(pixbuf);
-    gdk_pixbuf_fill(pixbuf, color);
     g_assert_true(gdk_pixbuf_save_to_buffer(pixbuf, &bytes, &size, type, &error, NULL));
     g_assert_no_error(error);
     g_assert_true(g_file_set_contents(path, bytes, (gssize)size, &error));
     g_assert_no_error(error);
+}
+
+static void write_image(const char *path, const char *type, int width, int height,
+                        guint32 color, gboolean alpha)
+{
+    g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, alpha, 8, width, height);
+    g_assert_nonnull(pixbuf);
+    gdk_pixbuf_fill(pixbuf, color);
+    save_pixbuf(path, type, pixbuf);
 }
 
 static gboolean quit_loop(gpointer data)
@@ -267,6 +272,121 @@ static void test_thumbnail(Fixture *fixture, gconstpointer data)
     g_assert_null(island_artwork_thumbnail(path, cancel));
 }
 
+static void test_image_colors_png(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    g_autofree char *path = g_build_filename(fixture->directory, "palette", NULL);
+    g_autoptr(GdkPixbuf) pixbuf = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 32, 10);
+    gdk_pixbuf_fill(pixbuf, 0x00ff0080);
+    g_autoptr(GdkPixbuf) base = gdk_pixbuf_new_subpixbuf(pixbuf, 0, 0, 10, 10);
+    gdk_pixbuf_fill(base, 0x142e78ff);
+    g_autoptr(GdkPixbuf) accent = gdk_pixbuf_new_subpixbuf(pixbuf, 10, 0, 4, 10);
+    gdk_pixbuf_fill(accent, 0xf09131ff);
+    save_pixbuf(path, "png", pixbuf);
+
+    IslandImageColors colors;
+    for (guint i = 0; i < 2; i++) {
+        g_assert_true(island_artwork_image_colors(path, NULL, &colors));
+        g_assert_cmphex(colors.background, ==, 0x142e78);
+        g_assert_cmphex(colors.accent, ==, 0xf09131);
+    }
+}
+
+static void test_image_colors_jpeg(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    g_autofree char *path = g_build_filename(fixture->directory, "palette.jpg", NULL);
+    write_image(path, "jpeg", 256, 128, 0x00ff00ff, FALSE);
+
+    IslandImageColors colors;
+    g_assert_true(island_artwork_image_colors(path, NULL, &colors));
+    g_assert_cmphex(colors.background >> 24, ==, 0);
+    g_assert_cmpuint((colors.background >> 16) & 255, <=, 8);
+    g_assert_cmpuint((colors.background >> 8) & 255, >=, 247);
+    g_assert_cmpuint(colors.background & 255, <=, 8);
+    g_assert_cmphex(colors.accent >> 24, ==, 0);
+    g_assert_cmphex(colors.accent, !=, colors.background);
+}
+
+static void test_image_colors_fallback(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    g_autofree char *path = g_build_filename(fixture->directory, "fallback.png", NULL);
+    const struct { guint32 pixel, background, accent; } cases[] = {
+        { 0xff000000, 0x20242c, 0xc9d3e4 }, /* Invisible RGB has no influence. */
+        { 0x00ff0000, 0x20242c, 0xc9d3e4 },
+        { 0x000000ff, 0x000000, 0x7f7f7f }, /* Zero is a valid raw background. */
+        { 0xffffffff, 0xffffff, 0x9f9f9f },
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        IslandImageColors colors;
+        write_image(path, "png", 8, 8, cases[i].pixel, TRUE);
+        g_assert_true(island_artwork_image_colors(path, NULL, &colors));
+        g_assert_cmphex(colors.background, ==, cases[i].background);
+        g_assert_cmphex(colors.accent, ==, cases[i].accent);
+    }
+}
+
+static void expect_image_colors_rejected(const char *path, GCancellable *cancel)
+{
+    IslandImageColors colors = { 0xaabbccdd, 0x11223344 };
+    g_assert_false(island_artwork_image_colors(path, cancel, &colors));
+    g_assert_cmphex(colors.background, ==, 0xaabbccdd);
+    g_assert_cmphex(colors.accent, ==, 0x11223344);
+}
+
+static void test_image_colors_reject(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    g_autoptr(GCancellable) cancel = g_cancellable_new();
+    g_autofree char *path = g_build_filename(fixture->directory, "local.png", NULL);
+    g_autofree char *remote = file_uri(path, "not-local.invalid");
+    g_autofree char *bad = g_build_filename(fixture->directory, "bad.png", NULL);
+    g_autofree char *broken = g_build_filename(fixture->directory, "broken.jpg", NULL);
+    g_autofree char *link = g_build_filename(fixture->directory, "link", NULL);
+    g_autofree char *fifo = g_build_filename(fixture->directory, "fifo", NULL);
+    write_image(path, "png", 8, 8, 0xff0000ff, FALSE);
+    g_assert_true(g_file_set_contents(bad, "<svg/>", -1, NULL));
+    g_assert_true(g_file_set_contents(broken, "\xff\xd8\xff\xe0", 4, NULL));
+    g_assert_cmpint(symlink(path, link), ==, 0);
+    g_assert_cmpint(mkfifo(fifo, 0600), ==, 0);
+
+    expect_image_colors_rejected(NULL, NULL);
+    expect_image_colors_rejected("https://127.0.0.1:1/image.png", NULL);
+    expect_image_colors_rejected(remote, NULL);
+    expect_image_colors_rejected("relative.png", NULL);
+    expect_image_colors_rejected(bad, NULL);
+    expect_image_colors_rejected(broken, NULL);
+    expect_image_colors_rejected(link, NULL);
+    expect_image_colors_rejected(fifo, NULL);
+    expect_image_colors_rejected(fixture->directory, NULL);
+    g_assert_false(island_artwork_image_colors(path, NULL, NULL));
+    g_cancellable_cancel(cancel);
+    expect_image_colors_rejected(path, cancel);
+}
+
+static void test_image_colors_limits(Fixture *fixture, gconstpointer data)
+{
+    (void)data;
+    g_autofree char *wide = g_build_filename(fixture->directory, "wide.png", NULL);
+    g_autofree char *tall = g_build_filename(fixture->directory, "tall.jpg", NULL);
+    g_autofree char *area = g_build_filename(fixture->directory, "area.png", NULL);
+    g_autofree char *large = g_build_filename(fixture->directory, "large.jpg", NULL);
+    write_image(wide, "png", 8193, 1, 0xff0000ff, FALSE);
+    write_image(tall, "jpeg", 1, 8193, 0xff0000ff, FALSE);
+    write_image(area, "png", 4096, 4097, 0xff0000ff, FALSE);
+    write_image(large, "jpeg", 8, 8, 0xff0000ff, FALSE);
+    int fd = g_open(large, O_WRONLY, 0600);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(ftruncate(fd, 8 * 1024 * 1024 + 1), ==, 0);
+    g_assert_cmpint(close(fd), ==, 0);
+
+    expect_image_colors_rejected(wide, NULL);
+    expect_image_colors_rejected(tall, NULL);
+    expect_image_colors_rejected(area, NULL);
+    expect_image_colors_rejected(large, NULL);
+}
+
 static void test_blur(void)
 {
     g_assert_null(island_artwork_blur(NULL));
@@ -306,6 +426,11 @@ int main(int argc, char **argv)
     g_test_add_func("/artwork/accent", test_accent);
     g_test_add_func("/artwork/blur", test_blur);
     g_test_add("/artwork/thumbnail", Fixture, NULL, setup, test_thumbnail, teardown);
+    g_test_add("/artwork/image-colors/png", Fixture, NULL, setup, test_image_colors_png, teardown);
+    g_test_add("/artwork/image-colors/jpeg", Fixture, NULL, setup, test_image_colors_jpeg, teardown);
+    g_test_add("/artwork/image-colors/fallback", Fixture, NULL, setup, test_image_colors_fallback, teardown);
+    g_test_add("/artwork/image-colors/reject", Fixture, NULL, setup, test_image_colors_reject, teardown);
+    g_test_add("/artwork/image-colors/limits", Fixture, NULL, setup, test_image_colors_limits, teardown);
     g_test_add("/artwork/png-cache", Fixture, NULL, setup, test_png_cache, teardown);
     g_test_add("/artwork/reject", Fixture, NULL, setup, test_reject, teardown);
     g_test_add("/artwork/latest", Fixture, NULL, setup, test_latest, teardown);

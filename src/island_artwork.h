@@ -23,4 +23,14 @@ cairo_surface_t *island_artwork_blur(cairo_surface_t *cover);
  * Caller owns the returned surface. */
 cairo_surface_t *island_artwork_thumbnail(const char *path, GCancellable *cancellable);
 
+typedef struct {
+    guint32 background;
+    guint32 accent;
+} IslandImageColors;
+
+/* Worker only: same file limits as the thumbnail. Writes raw RRGGBB on success;
+ * the renderer remains responsible for contrast. */
+gboolean island_artwork_image_colors(const char *path, GCancellable *cancellable,
+                                     IslandImageColors *colors);
+
 #endif

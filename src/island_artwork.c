@@ -343,6 +343,101 @@ cairo_surface_t *island_artwork_thumbnail(const char *path, GCancellable *cancel
     return decode(path, cancellable, O_NOFOLLOW);
 }
 
+typedef struct {
+    guint count, red, green, blue;
+} ImageColorBin;
+
+static guint32 image_rgb(guint r, guint g, guint b)
+{
+    return (r << 16) | (g << 8) | b;
+}
+
+static guint32 image_fallback_accent(guint r, guint g, guint b)
+{
+    /* For a single tone, keep its hue and move away from its brightness. */
+    const guint target = 2 * r + 7 * g + b >= 1920 ? 64 : 255;
+    return image_rgb((r + target) / 2, (g + target) / 2, (b + target) / 2);
+}
+
+static IslandImageColors image_sample(cairo_surface_t *surface)
+{
+    /* Keep the most common cluster rather than averaging unrelated colours. */
+    ImageColorBin bins[512] = {0};
+    guint opaque = 0;
+    cairo_surface_flush(surface);
+    const guint8 *pixels = cairo_image_surface_get_data(surface);
+    const int stride = cairo_image_surface_get_stride(surface);
+    const int width = cairo_image_surface_get_width(surface);
+    const int height = cairo_image_surface_get_height(surface);
+    for (int y = 0; y < height; y++) {
+        const guint32 *row = (const guint32 *)(pixels + y * stride);
+        for (int x = 0; x < width; x++) {
+            const guint32 pixel = row[x];
+            const guint a = pixel >> 24;
+            if (a < 224)
+                continue;
+            const guint r = (((pixel >> 16) & 255) * 255 + a / 2) / a;
+            const guint g = (((pixel >> 8) & 255) * 255 + a / 2) / a;
+            const guint b = ((pixel & 255) * 255 + a / 2) / a;
+            ImageColorBin *bin = &bins[((r >> 5) << 6) | ((g >> 5) << 3) | (b >> 5)];
+            bin->count++;
+            bin->red += r;
+            bin->green += g;
+            bin->blue += b;
+            opaque++;
+        }
+    }
+    if (!opaque)
+        return (IslandImageColors){ 0x20242c, 0xc9d3e4 };
+
+    /* Fixed bin order makes ties independent of the pixel traversal order. */
+    const ImageColorBin *dominant = &bins[0];
+    for (guint i = 1; i < G_N_ELEMENTS(bins); i++)
+        if (bins[i].count > dominant->count)
+            dominant = &bins[i];
+
+    const int r = dominant->red / dominant->count;
+    const int g = dominant->green / dominant->count;
+    const int b = dominant->blue / dominant->count;
+    IslandImageColors result = { image_rgb(r, g, b), image_fallback_accent(r, g, b) };
+    guint best = 0;
+    for (guint i = 0; i < G_N_ELEMENTS(bins); i++) {
+        const ImageColorBin *bin = &bins[i];
+        /* Ignore specks covering less than 1/64 of the visible content. */
+        if (bin->count < (opaque + 63) / 64)
+            continue;
+        const int red = bin->red / bin->count;
+        const int green = bin->green / bin->count;
+        const int blue = bin->blue / bin->count;
+        const int chroma = MAX(red, MAX(green, blue)) - MIN(red, MIN(green, blue));
+        const int distance = MAX(ABS(red - r), MAX(ABS(green - g), ABS(blue - b)));
+        if (chroma < 26 || distance < 48)
+            continue;
+        const guint score = bin->count * chroma;
+        if (score > best) {
+            best = score;
+            result.accent = image_rgb(red, green, blue);
+        }
+    }
+    return result;
+}
+
+gboolean island_artwork_image_colors(const char *path, GCancellable *cancellable,
+                                     IslandImageColors *colors)
+{
+    if (!colors)
+        return FALSE;
+    cairo_surface_t *surface = island_artwork_thumbnail(path, cancellable);
+    if (!surface)
+        return FALSE;
+    const IslandImageColors sampled = image_sample(surface);
+    cairo_surface_destroy(surface);
+    if (g_cancellable_is_cancelled(cancellable))
+        return FALSE;
+    *colors = sampled;
+    return TRUE;
+}
+
 static void destroy_surface(gpointer surface)
 {
     cairo_surface_destroy(surface);
