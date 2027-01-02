@@ -23,6 +23,8 @@ Orbit runs on **Linux with Wayland and layer-shell**. Hyprland is the primary ta
 
 **Want the Settings window?** [Build with Rust and C17](#build-with-rust-and-c17). The 0.2.0 download uses a TOML file instead.
 
+See the [Orbit 0.3.0 release notes](docs/releases/v0.3.0.md) for the Settings workflow and upgrade instructions. Download published builds from [GitHub Releases](https://github.com/nchh06/orbit/releases).
+
 | Choose a build | Compact view | Preferences |
 | --- | --- | --- |
 | [Linux x86-64 download](#run-the-linux-x86-64-build) · 0.2.0 | Automatic or pinned | TOML and command line |
